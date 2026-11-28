@@ -19,67 +19,52 @@ jobs:
         run: |
           sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y xfce4 xfce4-terminal x11vnc xvfb novnc websockify curl
-
           curl -sSL -o cloudflared.deb https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64.deb
           sudo dpkg -i cloudflared.deb
 
-      - name: Start XFCE (Ultra Small Screen 800x480) & VNC
+      - name: Start XFCE (Small Screen 800x480) & VNC
         run: |
           mkdir -p ~/.vnc
           export DISPLAY=:1
-
           Xvfb :1 -screen 0 800x480x24 &
           sleep 2
-
           xrdb -merge << 'EOF'
           Xft.dpi: 110
           EOF
-
           startxfce4 >/dev/null 2>&1 &
           sleep 3
-
           x11vnc -display :1 -nopw -forever -shared -bg -o ~/.vnc/x11vnc.log
           websockify --web=/usr/share/novnc/ 6080 localhost:5900 > novnc.log 2>&1 &
           sleep 2
 
-      - name: Start Cloudflare Tunnel with Auto-Restart
+      - name: Start Cloudflare Tunnel
         run: |
-          (
-            while true; do
-              : > cf.log
-              cloudflared tunnel --url http://localhost:6080 > cf.log 2>&1 &
-              CF_PID=$!
-              sleep 8
-              DOMAIN=$(grep -oE "https://[a-zA-Z0-9-]+\.trycloudflare\.com" cf.log | head -n 1)
-              if [ -n "$DOMAIN" ]; then
-                echo "=================================================="
-                echo "الرابط النشط الآن:"
-                echo "${DOMAIN}/vnc.html?scaling=remote&resize=remote&autoconnect=true"
-                echo "=================================================="
-              fi
-              wait "$CF_PID" || true
-              echo "انقطع النفق، جاري إعادة التشغيل خلال 3 ثوانٍ..."
-              sleep 3
-            done
-          ) &
+          cloudflared tunnel --url http://localhost:6080 > cf.log 2>&1 &
+          sleep 12
 
-      - name: Keep Session Running for Chosen Minutes (Max 300m / 5h)
+      - name: Display Direct Access Link
+        run: |
+          cat cf.log
+          DOMAIN=$(grep -oE "https://[a-zA-Z0-9-]+\.trycloudflare\.com" cf.log | head -n 1)
+          echo "=================================================="
+          if [ -n "$DOMAIN" ]; then
+            echo "LINK_FOUND: ${DOMAIN}/vnc.html?scaling=remote&resize=remote&autoconnect=true"
+          else
+            echo "لم يتم العثور على الرابط تلقائياً، راجع السجل أعلاه للبحث عن trycloudflare.com"
+          fi
+          echo "=================================================="
+
+      - name: Keep Session Running
         run: |
           MIN="${{ inputs.minutes }}"
-
           if ! [[ "$MIN" =~ ^[0-9]+$ ]]; then
-            echo "قيمة غير صالحة، سيتم استخدام 90 دقيقة افتراضياً."
             MIN=90
           fi
-
           if [ "$MIN" -gt 300 ]; then
-            echo "الحد الأقصى هو 300 دقيقة (5 ساعات). تم ضبط المدة على 300 دقيقة."
             MIN=300
           elif [ "$MIN" -lt 1 ]; then
-            echo "أقل مدة هي دقيقة واحدة. تم ضبط المدة على 1 دقيقة."
             MIN=1
           fi
-
           SECONDS=$((MIN * 60))
-          echo "سيستمر التشغيل لمدة ${MIN} دقيقة (${SECONDS} ثانية)..."
+          echo "سيستمر التشغيل لمدة ${MIN} دقيقة..."
           sleep "$SECONDS"
