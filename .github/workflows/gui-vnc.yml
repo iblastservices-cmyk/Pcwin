@@ -1,4 +1,4 @@
-name: Linux GUI Small Screen + Cloudflare
+name: Linux GUI Mobile Screen + Cloudflare
 
 on:
   workflow_dispatch:
@@ -17,36 +17,35 @@ jobs:
           curl -sSL -o cloudflared.deb https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64.deb
           sudo dpkg -i cloudflared.deb
 
-      - name: Start XFCE (Small Screen Optimized) & VNC
+      - name: Start XFCE (Ultra Small Screen 800x480) & VNC
         run: |
-          mkdir -p ~/.vnc ~/.config/xfce4/xfconf/xfce-perchannel-xml
+          mkdir -p ~/.vnc
           export DISPLAY=:1
 
-          # دقة مناسبة للشاشات الصغيرة (960x540)
-          Xvfb :1 -screen 0 960x540x24 &
+          # تصغير أكثر للعرض والطول (800x480)
+          Xvfb :1 -screen 0 800x480x24 &
           sleep 2
 
-          # تكبير DPI لجعل الخطوط والأيقونات أوضح على الشاشات الصغيرة
+          # ضبط مقياس الأيقونات والخطوط لتكون واضحة جداً باللمس
           xrdb -merge << 'EOF'
-          Xft.dpi: 120
+          Xft.dpi: 110
           EOF
 
           startxfce4 >/dev/null 2>&1 &
           sleep 3
 
-          # ضبط حجم خطوط xfce عبر xfconf إن أمكن
-          xfconf-query -c xsettings -p /Xft/DPI -n -t int -s 120 2>/dev/null || true
-
           x11vnc -display :1 -nopw -forever -shared -bg -o ~/.vnc/x11vnc.log
           websockify --web=/usr/share/novnc/ 6080 localhost:5900 > novnc.log 2>&1 &
           sleep 2
 
-      - name: Start Cloudflare Quick Tunnel
+      - name: Start Cloudflare Tunnel & Print Direct Link
         run: |
           cloudflared tunnel --url http://localhost:6080 > cf.log 2>&1 &
           sleep 8
-          grep -oE "https://[a-zA-Z0-9-]+\.trycloudflare\.com" cf.log || cat cf.log
-
-      - name: Keep Session Running
-        run: |
-          sleep 5100
+          
+          # استخراج الرابط وتجهيزه مع خيارات الشاشة الكاملة والكيبورد والتكيف الآلي
+          DOMAIN=$(grep -oE "https://[a-zA-Z0-9-]+\.trycloudflare\.com" cf.log | head -n 1)
+          echo "=================================================="
+          echo "افتح هذا الرابط المباشر للشاشة الكاملة والكيبورد:"
+          echo "${DOMAIN}/vnc.html?scaling=remote&resize=remote&autoconnect=true"
+          echo "=================================================="
