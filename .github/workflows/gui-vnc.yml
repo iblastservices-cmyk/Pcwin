@@ -2,11 +2,17 @@ name: Linux GUI Mobile Screen + Cloudflare
 
 on:
   workflow_dispatch:
+    inputs:
+      minutes:
+        description: 'مدة التشغيل بالدقائق (من 1 إلى 300 دقيقة = 5 ساعات)'
+        required: true
+        default: '90'
+        type: string
 
 jobs:
   desktop-gui:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 310
 
     steps:
       - name: Install XFCE, VNC, noVNC, and cloudflared
@@ -22,11 +28,9 @@ jobs:
           mkdir -p ~/.vnc
           export DISPLAY=:1
 
-          # تصغير أكثر للعرض والطول (800x480)
           Xvfb :1 -screen 0 800x480x24 &
           sleep 2
 
-          # ضبط مقياس الأيقونات والخطوط لتكون واضحة جداً باللمس
           xrdb -merge << 'EOF'
           Xft.dpi: 110
           EOF
@@ -38,14 +42,44 @@ jobs:
           websockify --web=/usr/share/novnc/ 6080 localhost:5900 > novnc.log 2>&1 &
           sleep 2
 
-      - name: Start Cloudflare Tunnel & Print Direct Link
+      - name: Start Cloudflare Tunnel with Auto-Restart
         run: |
-          cloudflared tunnel --url http://localhost:6080 > cf.log 2>&1 &
-          sleep 8
-          
-          # استخراج الرابط وتجهيزه مع خيارات الشاشة الكاملة والكيبورد والتكيف الآلي
-          DOMAIN=$(grep -oE "https://[a-zA-Z0-9-]+\.trycloudflare\.com" cf.log | head -n 1)
-          echo "=================================================="
-          echo "افتح هذا الرابط المباشر للشاشة الكاملة والكيبورد:"
-          echo "${DOMAIN}/vnc.html?scaling=remote&resize=remote&autoconnect=true"
-          echo "=================================================="
+          (
+            while true; do
+              : > cf.log
+              cloudflared tunnel --url http://localhost:6080 > cf.log 2>&1 &
+              CF_PID=$!
+              sleep 8
+              DOMAIN=$(grep -oE "https://[a-zA-Z0-9-]+\.trycloudflare\.com" cf.log | head -n 1)
+              if [ -n "$DOMAIN" ]; then
+                echo "=================================================="
+                echo "الرابط النشط الآن:"
+                echo "${DOMAIN}/vnc.html?scaling=remote&resize=remote&autoconnect=true"
+                echo "=================================================="
+              fi
+              wait "$CF_PID" || true
+              echo "انقطع النفق، جاري إعادة التشغيل خلال 3 ثوانٍ..."
+              sleep 3
+            done
+          ) &
+
+      - name: Keep Session Running for Chosen Minutes (Max 300m / 5h)
+        run: |
+          MIN="${{ inputs.minutes }}"
+
+          if ! [[ "$MIN" =~ ^[0-9]+$ ]]; then
+            echo "قيمة غير صالحة، سيتم استخدام 90 دقيقة افتراضياً."
+            MIN=90
+          fi
+
+          if [ "$MIN" -gt 300 ]; then
+            echo "الحد الأقصى هو 300 دقيقة (5 ساعات). تم ضبط المدة على 300 دقيقة."
+            MIN=300
+          elif [ "$MIN" -lt 1 ]; then
+            echo "أقل مدة هي دقيقة واحدة. تم ضبط المدة على 1 دقيقة."
+            MIN=1
+          fi
+
+          SECONDS=$((MIN * 60))
+          echo "سيستمر التشغيل لمدة ${MIN} دقيقة (${SECONDS} ثانية)..."
+          sleep "$SECONDS"
