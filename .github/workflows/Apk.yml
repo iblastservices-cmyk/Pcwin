@@ -1,4 +1,4 @@
-name: Build Linume Complete APK
+name: Build Linume Internal Display APK
 
 on:
   workflow_dispatch:
@@ -17,34 +17,9 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Download & Extract QEMU 11.1.3 + BIOS Assets
+      - name: Create Linume Android Project (No VNC)
         run: |
-          sudo apt-get update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y xz-utils
-          mkdir -p qemu_work app/src/main/assets/qemu
-
-          curl -sSL -o qemu_work/qemu-11.1.3.tar.xz https://download.qemu.org/qemu-11.1.3.tar.xz
-          tar -xf qemu_work/qemu-11.1.3.tar.xz -C qemu_work
-
-          find qemu_work/qemu-11.1.3 -type f \( \
-            -name "*.bin" -o -name "*.rom" -o -name "*.fd" -o -name "*.img" \
-          \) 2>/dev/null | head -n 60 | xargs -I{} cp "{}" app/src/main/assets/qemu/ 2>/dev/null || true
-
-          {
-            echo "PACKAGE=linume (com.iBlast.linume)"
-            echo "VERSION=1.0 (versionCode 5)"
-            echo "QEMU_SOURCE=qemu-11.1.3"
-            echo "EXTRACTED_UTC=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-            echo "ASSETS_COUNT=$(ls -1 app/src/main/assets/qemu 2>/dev/null | wc -l)"
-            echo "--- BUNDLED FILES ---"
-            ls -1 app/src/main/assets/qemu 2>/dev/null || true
-          } > app/src/main/assets/qemu/qemu_info.txt
-
-          ls -lh app/src/main/assets/qemu/
-
-      - name: Create Linume Complete Android Project
-        run: |
-          rm -rf app/src/main/java/com/iBlast/linume app/src/main/res/drawable
+          rm -rf app/src/main/java/com/iBlast/linume app/src/main/res/drawable app/src/main/assets/qemu
           mkdir -p app/src/main/java/com/iBlast/linume
 
           cat << 'EOF' > settings.gradle
@@ -92,7 +67,7 @@ jobs:
                   versionName "1.0"
 
                   ndk {
-                      abiFilters 'armeabi-v7a', 'arm64-v8a', 'x86', 'x86_64'
+                      abiFilters 'armeabi-v7a'
                   }
               }
 
@@ -161,19 +136,13 @@ jobs:
           import android.widget.TextView;
           import org.json.JSONArray;
           import org.json.JSONObject;
-          import java.io.BufferedReader;
-          import java.io.File;
-          import java.io.FileInputStream;
-          import java.io.FileOutputStream;
           import java.io.InputStream;
-          import java.io.InputStreamReader;
-          import java.io.OutputStream;
           import java.util.ArrayList;
           import java.util.List;
 
           public class MainActivity extends Activity {
-              private static final int PICK_DISK_CODE = 404;
-              private static final String PREFS_NAME = "linume_complete_prefs";
+              private static final int PICK_DISK_CODE = 606;
+              private static final String PREFS_NAME = "linume_internal_prefs";
               private static final String KEY_VMS_JSON = "vms_json";
               private static final String KEY_SELECTED_IDX = "selected_idx";
               private static final String KEY_ARABIC = "is_arabic";
@@ -200,7 +169,7 @@ jobs:
                   static VmProfile fromJson(JSONObject o) {
                       VmProfile p = new VmProfile();
                       p.name = o.optString("name", "Linux VM");
-                      p.arch = o.optString("arch", "x86_64");
+                      p.arch = o.optString("arch", "arm7");
                       p.ramMb = o.optString("ramMb", "512");
                       p.cpus = o.optString("cpus", "1");
                       p.diskUri = o.optString("diskUri", "");
@@ -213,70 +182,24 @@ jobs:
               private int selectedIndex = -1;
               private boolean isArabic = true;
               private boolean isRunning = false;
-              private int extractedQemuCount = 0;
 
               private Uri dialogPickedUri;
               private TextView dialogDiskText;
 
-              private TextView appTitleView, activeVmSummary, statusView, screenCenterText;
-              private Button langBtn, vmListBtn, settingsBtn, qemuInfoBtn, runBtn, appKbBtn, sysKbBtn;
+              private TextView appTitleView, activeVmSummary, statusView, consoleOutputView;
+              private ScrollView consoleScroll;
+              private Button langBtn, vmListBtn, settingsBtn, runBtn, appKbBtn, sysKbBtn;
               private LinearLayout appKeysBar;
               private EditText cmdInput;
-              private FrameLayout displayCanvas;
-              private View cursorDot;
+              private FrameLayout displayFrame;
+              private View pointerDot;
 
               @Override
               protected void onCreate(Bundle savedInstanceState) {
                   super.onCreate(savedInstanceState);
-                  extractedQemuCount = prepareQemuFiles();
                   loadState();
-                  buildScreen();
+                  buildUi();
                   refreshTexts();
-              }
-
-              private int prepareQemuFiles() {
-                  int count = 0;
-                  File outDir = new File(getFilesDir(), "qemu");
-                  if (!outDir.exists()) outDir.mkdirs();
-                  try {
-                      String[] assets = getAssets().list("qemu");
-                      if (assets != null) {
-                          for (String name : assets) {
-                              File dest = new File(outDir, name);
-                              if (!dest.exists() || dest.length() == 0) {
-                                  try (InputStream in = getAssets().open("qemu/" + name);
-                                       OutputStream out = new FileOutputStream(dest)) {
-                                      byte[] buf = new byte[8192];
-                                      int n;
-                                      while ((n = in.read(buf)) != -1) {
-                                          out.write(buf, 0, n);
-                                      }
-                                  }
-                              }
-                              count++;
-                          }
-                      }
-                  } catch (Exception ignored) {}
-                  return count;
-              }
-
-              private String readQemuInfo() {
-                  File infoFile = new File(getFilesDir(), "qemu/qemu_info.txt");
-                  if (!infoFile.exists()) {
-                      return isArabic ? "لا يوجد ملف معلومات QEMU." : "No QEMU info file found.";
-                  }
-                  StringBuilder sb = new StringBuilder();
-                  try (BufferedReader br = new BufferedReader(
-                      new InputStreamReader(new FileInputStream(infoFile), "UTF-8")
-                  )) {
-                      String line;
-                      while ((line = br.readLine()) != null) {
-                          sb.append(line).append("\n");
-                      }
-                  } catch (Exception e) {
-                      return e.getMessage();
-                  }
-                  return sb.toString();
               }
 
               private void loadState() {
@@ -295,7 +218,7 @@ jobs:
                   if (vmList.isEmpty()) {
                       VmProfile def = new VmProfile();
                       def.name = "Alpine Linux";
-                      def.arch = "x86_64";
+                      def.arch = "arm7";
                       def.ramMb = "512";
                       def.cpus = "1";
                       def.diskUri = "";
@@ -312,9 +235,7 @@ jobs:
                   SharedPreferences sp = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
                   JSONArray arr = new JSONArray();
                   try {
-                      for (VmProfile p : vmList) {
-                          arr.put(p.toJson());
-                      }
+                      for (VmProfile p : vmList) arr.put(p.toJson());
                   } catch (Exception ignored) {}
                   sp.edit()
                       .putString(KEY_VMS_JSON, arr.toString())
@@ -323,13 +244,20 @@ jobs:
                       .apply();
               }
 
-              private void buildScreen() {
+              private void appendLog(String line) {
+                  if (consoleOutputView == null) return;
+                  consoleOutputView.append(line + "\n");
+                  if (consoleScroll != null) {
+                      consoleScroll.post(() -> consoleScroll.fullScroll(View.FOCUS_DOWN));
+                  }
+              }
+
+              private void buildUi() {
                   LinearLayout root = new LinearLayout(this);
                   root.setOrientation(LinearLayout.VERTICAL);
                   root.setBackgroundColor(Color.parseColor("#0B0F14"));
                   root.setPadding(12, 8, 12, 8);
 
-                  // الشريط العلوي: الاسم + الآلة المحددة + اللغة + الزر الدائري (+)
                   LinearLayout top = new LinearLayout(this);
                   top.setOrientation(LinearLayout.HORIZONTAL);
                   top.setGravity(Gravity.CENTER_VERTICAL);
@@ -376,7 +304,6 @@ jobs:
 
                   root.addView(top);
 
-                  // شريط أزرار التحكم والآلات وQEMU والكيبورد
                   HorizontalScrollView barScroll = new HorizontalScrollView(this);
                   LinearLayout.LayoutParams bsLp = new LinearLayout.LayoutParams(
                       LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
@@ -401,21 +328,10 @@ jobs:
                       }
                   });
 
-                  qemuInfoBtn = makeBtn("", "#1F4E5F", 11f, 12, 6, 6);
-                  qemuInfoBtn.setOnClickListener(v -> {
-                      new AlertDialog.Builder(this)
-                          .setTitle(isArabic ? "تفاصيل QEMU 11.1.3 المجهزة" : "Prepared QEMU 11.1.3 Details")
-                          .setMessage(readQemuInfo())
-                          .setPositiveButton(isArabic ? "حسناً" : "OK", null)
-                          .show();
-                  });
-
                   appKbBtn = makeBtn("", "#8957E5", 11f, 12, 6, 6);
-                  appKbBtn.setOnClickListener(v -> {
-                      appKeysBar.setVisibility(
-                          appKeysBar.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE
-                      );
-                  });
+                  appKbBtn.setOnClickListener(v -> appKeysBar.setVisibility(
+                      appKeysBar.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE
+                  ));
 
                   sysKbBtn = makeBtn("", "#D29922", 11f, 12, 6, 8);
                   sysKbBtn.setOnClickListener(v -> openSystemKeyboard());
@@ -428,14 +344,12 @@ jobs:
                   barRow.addView(runBtn);
                   barRow.addView(vmListBtn);
                   barRow.addView(settingsBtn);
-                  barRow.addView(qemuInfoBtn);
                   barRow.addView(appKbBtn);
                   barRow.addView(sysKbBtn);
                   barRow.addView(statusView);
                   barScroll.addView(barRow);
                   root.addView(barScroll);
 
-                  // حقل إدخال الأوامر والنصوص
                   cmdInput = new EditText(this);
                   cmdInput.setBackground(makeBox("#010409", "#30363D", 6, 1));
                   cmdInput.setTextColor(Color.parseColor("#3FB950"));
@@ -449,50 +363,56 @@ jobs:
                   cmdLp.topMargin = 5;
                   cmdInput.setLayoutParams(cmdLp);
                   cmdInput.setOnEditorActionListener((v, actionId, event) -> {
-                      String txt = cmdInput.getText().toString();
+                      String txt = cmdInput.getText().toString().trim();
                       if (!txt.isEmpty()) {
-                          screenCenterText.setText((isArabic ? "أمر: " : "CMD: ") + txt);
+                          handleCommand(txt);
                           cmdInput.setText("");
                       }
                       return true;
                   });
                   root.addView(cmdInput);
 
-                  // شاشة الكمبيوتر باللمس المباشر للمؤشر
-                  displayCanvas = new FrameLayout(this);
-                  displayCanvas.setBackground(makeBox("#05070A", "#30363D", 10, 2));
-                  LinearLayout.LayoutParams canLp = new LinearLayout.LayoutParams(
+                  // شاشة داخلية مباشرة تعرض مخرجات النظام وتستجيب للمس المباشر للمؤشر
+                  displayFrame = new FrameLayout(this);
+                  displayFrame.setBackground(makeBox("#05070A", "#30363D", 10, 2));
+                  LinearLayout.LayoutParams dfLp = new LinearLayout.LayoutParams(
                       LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
                   );
-                  canLp.topMargin = 6;
-                  displayCanvas.setLayoutParams(canLp);
+                  dfLp.topMargin = 6;
+                  displayFrame.setLayoutParams(dfLp);
 
-                  screenCenterText = new TextView(this);
-                  screenCenterText.setTextColor(Color.parseColor("#8B949E"));
-                  screenCenterText.setTextSize(13f);
-                  screenCenterText.setGravity(Gravity.CENTER);
-                  displayCanvas.addView(screenCenterText);
+                  consoleScroll = new ScrollView(this);
+                  consoleScroll.setLayoutParams(new FrameLayout.LayoutParams(
+                      FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
+                  ));
 
-                  cursorDot = new View(this);
-                  cursorDot.setBackground(makeCircle("#F85149", "#FFFFFF", 2));
+                  consoleOutputView = new TextView(this);
+                  consoleOutputView.setTextColor(Color.parseColor("#3FB950"));
+                  consoleOutputView.setTypeface(Typeface.MONOSPACE);
+                  consoleOutputView.setTextSize(12f);
+                  consoleOutputView.setPadding(16, 14, 16, 14);
+                  consoleScroll.addView(consoleOutputView);
+                  displayFrame.addView(consoleScroll);
+
+                  pointerDot = new View(this);
+                  pointerDot.setBackground(makeCircle("#F85149", "#FFFFFF", 2));
                   int dotSz = dp(18);
-                  cursorDot.setLayoutParams(new FrameLayout.LayoutParams(dotSz, dotSz));
-                  displayCanvas.addView(cursorDot);
+                  pointerDot.setLayoutParams(new FrameLayout.LayoutParams(dotSz, dotSz));
+                  displayFrame.addView(pointerDot);
 
-                  displayCanvas.setOnTouchListener((v, ev) -> {
+                  displayFrame.setOnTouchListener((v, ev) -> {
                       float x = ev.getX();
                       float y = ev.getY();
-                      cursorDot.setTranslationX(x - (dotSz / 2f));
-                      cursorDot.setTranslationY(y - (dotSz / 2f));
+                      pointerDot.setTranslationX(x - (dotSz / 2f));
+                      pointerDot.setTranslationY(y - (dotSz / 2f));
                       if (ev.getAction() == MotionEvent.ACTION_DOWN || ev.getAction() == MotionEvent.ACTION_MOVE) {
-                          statusView.setText((isArabic ? "المؤشر: " : "Cursor: ") + (int) x + "," + (int) y);
+                          statusView.setText((isArabic ? "المؤشر: " : "Pointer: ") + (int) x + "," + (int) y);
                       }
                       return true;
                   });
 
-                  root.addView(displayCanvas);
+                  root.addView(displayFrame);
 
-                  // كيبورد التطبيق المدمج
                   appKeysBar = new LinearLayout(this);
                   appKeysBar.setOrientation(LinearLayout.HORIZONTAL);
                   appKeysBar.setBackground(makeBox("#161B22", "#30363D", 8, 1));
@@ -523,6 +443,60 @@ jobs:
                   root.addView(appKeysBar);
 
                   setContentView(root);
+              }
+
+              private void handleCommand(String cmd) {
+                  appendLog("> " + cmd);
+                  if (!isRunning) {
+                      appendLog(isArabic ? "[!] الآلة متوقفة. اضغط تشغيل أولاً." : "[!] VM is stopped. Tap Start first.");
+                      return;
+                  }
+                  if (cmd.equalsIgnoreCase("clear")) {
+                      consoleOutputView.setText("");
+                      return;
+                  }
+                  if (cmd.equalsIgnoreCase("info")) {
+                      VmProfile p = vmList.get(selectedIndex);
+                      appendLog("Name=" + p.name + " | Arch=" + p.arch + " | RAM=" + p.ramMb + "MB | CPU=" + p.cpus);
+                      appendLog("Disk=" + (p.diskName.isEmpty() ? "none" : p.diskName));
+                      return;
+                  }
+                  if (cmd.equalsIgnoreCase("help")) {
+                      appendLog("Commands: info, clear, help");
+                      return;
+                  }
+                  appendLog((isArabic ? "تم إرسال المدخل إلى الشاشة الداخلية: " : "Sent to internal display: ") + cmd);
+              }
+
+              private void toggleMachine() {
+                  if (selectedIndex < 0 || selectedIndex >= vmList.size()) return;
+                  VmProfile p = vmList.get(selectedIndex);
+                  isRunning = !isRunning;
+                  refreshTexts();
+
+                  if (isRunning) {
+                      consoleOutputView.setText("");
+                      appendLog("=== LINUME INTERNAL DISPLAY ===");
+                      appendLog("VM: " + p.name + " (" + p.arch + ", RAM " + p.ramMb + "MB, CPU " + p.cpus + ")");
+                      if (!p.diskUri.isEmpty()) {
+                          try (InputStream in = getContentResolver().openInputStream(Uri.parse(p.diskUri))) {
+                              if (in != null) {
+                                  appendLog("Disk attached: " + p.diskName + " (readable stream OK)");
+                              } else {
+                                  appendLog("Disk attached: " + p.diskName + " (stream null)");
+                              }
+                          } catch (Exception e) {
+                              appendLog("Disk read note: " + e.getMessage());
+                          }
+                      } else {
+                          appendLog("Disk: none attached");
+                      }
+                      appendLog(isArabic
+                          ? "النظام جاهز على الشاشة الداخلية. اكتب help أو info أو clear."
+                          : "Internal display ready. Type help, info, or clear.");
+                  } else {
+                      appendLog(isArabic ? "تم إيقاف الآلة." : "Machine stopped.");
+                  }
               }
 
               private void addVirtualKey(LinearLayout row, String label, int code) {
@@ -566,27 +540,27 @@ jobs:
                   sv.addView(box);
 
                   final EditText nameEt = new EditText(this);
-                  nameEt.setHint(isArabic ? "اسم الآلة (مثال: Alpine x86_64)" : "VM Name (e.g. Alpine x86_64)");
-                  nameEt.setText(existing != null ? existing.name : (isArabic ? "آلة جديدة" : "New VM"));
+                  nameEt.setHint(isArabic ? "اسم الآلة" : "VM Name");
+                  nameEt.setText(existing != null ? existing.name : "Alpine Linux");
                   box.addView(nameEt);
 
                   final EditText archEt = new EditText(this);
-                  archEt.setHint(isArabic ? "المعمارية (x86_64 / x86 / arm)" : "Arch (x86_64 / x86 / arm)");
-                  archEt.setText(existing != null ? existing.arch : "x86_64");
+                  archEt.setHint(isArabic ? "المعمارية (arm7 / x86_64 / x86)" : "Arch (arm7 / x86_64 / x86)");
+                  archEt.setText(existing != null ? existing.arch : "arm7");
                   box.addView(archEt);
 
                   final EditText ramEt = new EditText(this);
-                  ramEt.setHint(isArabic ? "الذاكرة RAM بالميجابايت (مثال: 512)" : "RAM MB (e.g. 512)");
+                  ramEt.setHint(isArabic ? "الذاكرة RAM (MB)" : "RAM (MB)");
                   ramEt.setText(existing != null ? existing.ramMb : "512");
                   box.addView(ramEt);
 
                   final EditText cpuEt = new EditText(this);
-                  cpuEt.setHint(isArabic ? "عدد الأنوية CPU (مثال: 1 أو 2)" : "CPU Cores (e.g. 1 or 2)");
+                  cpuEt.setHint(isArabic ? "عدد الأنوية CPU" : "CPU Cores");
                   cpuEt.setText(existing != null ? existing.cpus : "1");
                   box.addView(cpuEt);
 
                   Button pickBtn = new Button(this);
-                  pickBtn.setText(isArabic ? "اختيار ملف القرص / النظام (qcow2 / iso / img)" : "Select Disk / OS (qcow2 / iso / img)");
+                  pickBtn.setText(isArabic ? "اختيار ملف النظام / القرص" : "Select OS / Disk File");
                   pickBtn.setOnClickListener(v -> {
                       Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
                       i.addCategory(Intent.CATEGORY_OPENABLE);
@@ -596,15 +570,14 @@ jobs:
                   box.addView(pickBtn);
 
                   dialogDiskText = new TextView(this);
-                  String initDisk = (existing != null && !existing.diskName.isEmpty())
-                      ? existing.diskName : (isArabic ? "لم يتم تحديد ملف" : "No file selected");
-                  dialogDiskText.setText(initDisk);
+                  dialogDiskText.setText((existing != null && !existing.diskName.isEmpty())
+                      ? existing.diskName : (isArabic ? "لم يتم تحديد ملف" : "No file selected"));
                   dialogDiskText.setPadding(0, 8, 0, 0);
                   box.addView(dialogDiskText);
 
-                  AlertDialog.Builder builder = new AlertDialog.Builder(this)
+                  AlertDialog.Builder b = new AlertDialog.Builder(this)
                       .setTitle(existing == null
-                          ? (isArabic ? "إضافة آلة جديدة" : "Add New Machine")
+                          ? (isArabic ? "إضافة آلة جديدة" : "Add Machine")
                           : (isArabic ? "إعدادات الآلة" : "Machine Settings"))
                       .setView(sv)
                       .setPositiveButton(isArabic ? "حفظ" : "Save", (d, w) -> {
@@ -614,8 +587,8 @@ jobs:
                           String r = ramEt.getText().toString().trim();
                           String c = cpuEt.getText().toString().trim();
 
-                          p.name = n.isEmpty() ? (isArabic ? "آلة لينكس" : "Linux VM") : n;
-                          p.arch = a.isEmpty() ? "x86_64" : a;
+                          p.name = n.isEmpty() ? "Linux VM" : n;
+                          p.arch = a.isEmpty() ? "arm7" : a;
                           p.ramMb = r.isEmpty() ? "512" : r;
                           p.cpus = c.isEmpty() ? "1" : c;
 
@@ -639,32 +612,21 @@ jobs:
                       .setNegativeButton(isArabic ? "إلغاء" : "Cancel", null);
 
                   if (editIdx >= 0 && vmList.size() > 1) {
-                      builder.setNeutralButton(isArabic ? "حذف" : "Delete", (d, w) -> {
+                      b.setNeutralButton(isArabic ? "حذف" : "Delete", (d, w) -> {
                           vmList.remove(editIdx);
-                          if (selectedIndex >= vmList.size()) {
-                              selectedIndex = vmList.size() - 1;
-                          }
+                          if (selectedIndex >= vmList.size()) selectedIndex = vmList.size() - 1;
                           isRunning = false;
                           saveState();
                           refreshTexts();
                       });
                   }
-
-                  builder.show();
-              }
-
-              private void toggleMachine() {
-                  if (selectedIndex < 0 || selectedIndex >= vmList.size()) return;
-                  isRunning = !isRunning;
-                  refreshTexts();
+                  b.show();
               }
 
               private void openSystemKeyboard() {
                   cmdInput.requestFocus();
                   InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
-                  if (imm != null) {
-                      imm.showSoftInput(cmdInput, InputMethodManager.SHOW_IMPLICIT);
-                  }
+                  if (imm != null) imm.showSoftInput(cmdInput, InputMethodManager.SHOW_IMPLICIT);
               }
 
               private void refreshTexts() {
@@ -674,37 +636,18 @@ jobs:
                   langBtn.setText(isArabic ? "English" : "العربية");
                   vmListBtn.setText(isArabic ? "الآلات (" + vmList.size() + ")" : "VMs (" + vmList.size() + ")");
                   settingsBtn.setText(isArabic ? "الإعدادات" : "Settings");
-                  qemuInfoBtn.setText(isArabic ? "ملفات QEMU" : "QEMU Info");
                   appKbBtn.setText(isArabic ? "كيبورد" : "Keys");
                   sysKbBtn.setText(isArabic ? "لوحة النظام" : "System KB");
-                  cmdInput.setHint(isArabic ? "اكتب أمراً أو نصاً هنا..." : "Type command or text...");
+                  cmdInput.setHint(isArabic ? "اكتب أمراً هنا (help, info, clear)..." : "Type command (help, info, clear)...");
 
                   if (selectedIndex >= 0 && selectedIndex < vmList.size()) {
                       VmProfile p = vmList.get(selectedIndex);
-                      String diskTag = p.diskName.isEmpty()
-                          ? (isArabic ? "بدون قرص" : "No disk")
-                          : p.diskName;
-                      activeVmSummary.setText(p.name + " • " + p.arch + " • " + p.ramMb + "MB • " + diskTag);
-                      runBtn.setText(isRunning
-                          ? (isArabic ? "إيقاف" : "Stop")
-                          : (isArabic ? "تشغيل" : "Start"));
-
-                      String qemuTag = (isArabic ? " | QEMU: " : " | QEMU: ") + extractedQemuCount;
-                      if (isRunning) {
-                          statusView.setText((isArabic ? "نشط" : "Running") + qemuTag);
-                          screenCenterText.setText(
-                              (isArabic ? "الآلة نشطة في وضع Landscape: " : "Active in Landscape: ")
-                                  + p.name + "\n"
-                                  + (isArabic ? "المس أي مكان لتحريك المؤشر" : "Tap anywhere to move pointer")
-                          );
-                      } else {
-                          statusView.setText((isArabic ? "جاهز" : "Ready") + qemuTag);
-                          screenCenterText.setText(
-                              isArabic
-                                  ? "اضغط (تشغيل) لبدء الآلة أو (+) لإضافة آلة أخرى"
-                                  : "Tap Start to boot VM or (+) to add another VM"
-                          );
-                      }
+                      String dTag = p.diskName.isEmpty() ? (isArabic ? "بدون قرص" : "No disk") : p.diskName;
+                      activeVmSummary.setText(p.name + " • " + p.arch + " • " + p.ramMb + "MB • " + dTag);
+                      runBtn.setText(isRunning ? (isArabic ? "إيقاف" : "Stop") : (isArabic ? "تشغيل" : "Start"));
+                      statusView.setText(isRunning
+                          ? (isArabic ? "قيد التشغيل (داخلي)" : "Running (Internal)")
+                          : (isArabic ? "متوقف" : "Stopped"));
                   }
               }
 
@@ -721,9 +664,7 @@ jobs:
                           } catch (Exception ignored) {}
                           if (dialogDiskText != null) {
                               String name = dialogPickedUri.getLastPathSegment();
-                              dialogDiskText.setText(
-                                  (isArabic ? "الملف: " : "File: ") + (name != null ? name : dialogPickedUri.toString())
-                              );
+                              dialogDiskText.setText((name != null) ? name : dialogPickedUri.toString());
                           }
                       }
                   }
@@ -776,5 +717,5 @@ jobs:
       - name: Upload Linume APK
         uses: actions/upload-artifact@v4
         with:
-          name: linume-v1.0-vc5-complete
+          name: linume-v1.0-vc5-arm7-internal
           path: app/build/outputs/apk/debug/app-debug.apk
