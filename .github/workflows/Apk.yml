@@ -19,11 +19,17 @@ jobs:
 
       - name: Create Linume Android Project
         run: |
-          mkdir -p app/src/main/java/com/iBlast/linume app/src/main/res/layout
+          mkdir -p app/src/main/java/com/iBlast/linume app/src/main/res/drawable
 
           cat << 'EOF' > settings.gradle
           rootProject.name = "linume"
           include ':app'
+          EOF
+
+          cat << 'EOF' > gradle.properties
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          android.nonTransitiveRClass=true
           EOF
 
           cat << 'EOF' > build.gradle
@@ -65,6 +71,11 @@ jobs:
                   }
               }
 
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+
               buildTypes {
                   release {
                       minifyEnabled false
@@ -74,20 +85,36 @@ jobs:
 
           dependencies {
               implementation 'androidx.appcompat:appcompat:1.6.1'
+              implementation 'androidx.activity:activity:1.8.2'
           }
+          EOF
+
+          cat << 'EOF' > app/src/main/res/drawable/pointer_dot.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android"
+              android:shape="oval">
+              <solid android:color="#FF3B30" />
+              <size android:width="22dp" android:height="22dp" />
+              <stroke android:width="2dp" android:color="#FFFFFF" />
+          </shape>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/drawable/screen_box.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android">
+              <solid android:color="#05070A" />
+              <stroke android:width="2dp" android:color="#2C3E50" />
+              <corners android:radius="10dp" />
+          </shape>
           EOF
 
           cat << 'EOF' > app/src/main/AndroidManifest.xml
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
               <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
-              <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
-              <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
-              <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
 
               <application
                   android:label="linume"
-                  android:requestLegacyExternalStorage="true"
                   android:allowBackup="true"
                   android:supportsRtl="true">
                   <activity
@@ -108,6 +135,7 @@ jobs:
 
           import android.content.Intent;
           import android.graphics.Color;
+          import android.graphics.Typeface;
           import android.net.Uri;
           import android.os.Bundle;
           import android.view.Gravity;
@@ -117,11 +145,13 @@ jobs:
           import android.widget.Button;
           import android.widget.EditText;
           import android.widget.FrameLayout;
+          import android.widget.HorizontalScrollView;
           import android.widget.LinearLayout;
           import android.widget.TextView;
           import androidx.activity.result.ActivityResultLauncher;
           import androidx.activity.result.contract.ActivityResultContracts;
           import androidx.appcompat.app.AppCompatActivity;
+          import androidx.core.content.ContextCompat;
           import java.io.File;
           import java.io.FileOutputStream;
           import java.io.InputStream;
@@ -130,6 +160,7 @@ jobs:
           public class MainActivity extends AppCompatActivity {
               private Uri selectedFileUri;
               private TextView statusText;
+              private TextView desktopInfo;
               private View touchPointer;
               private FrameLayout screenArea;
               private EditText hiddenInput;
@@ -144,7 +175,8 @@ jobs:
                                   uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
                               );
                           } catch (Exception ignored) {}
-                          statusText.setText("تم اختيار الملف بنجاح. اضغط تشغيل النظام.");
+                          statusText.setText("جاهز: تم اختيار ملف النظام. اضغط (تثبيت وتشغيل).");
+                          statusText.setTextColor(Color.parseColor("#64D2FF"));
                       }
                   });
 
@@ -154,70 +186,117 @@ jobs:
 
                   LinearLayout root = new LinearLayout(this);
                   root.setOrientation(LinearLayout.VERTICAL);
-                  root.setBackgroundColor(Color.parseColor("#121212"));
-                  root.setPadding(16, 16, 16, 16);
+                  root.setBackgroundColor(Color.parseColor("#101418"));
+                  root.setPadding(20, 20, 20, 20);
 
+                  // شريط علوي أنيق باسم التطبيق والإصدار
+                  LinearLayout header = new LinearLayout(this);
+                  header.setOrientation(LinearLayout.HORIZONTAL);
+                  header.setGravity(Gravity.CENTER_VERTICAL);
+                  header.setBackgroundColor(Color.parseColor("#1A222D"));
+                  header.setPadding(24, 18, 24, 18);
+
+                  TextView titleView = new TextView(this);
+                  titleView.setText("LINUME");
+                  titleView.setTextColor(Color.WHITE);
+                  titleView.setTextSize(18f);
+                  titleView.setTypeface(Typeface.DEFAULT_BOLD);
+
+                  TextView badgeView = new TextView(this);
+                  badgeView.setText("  v1.0 • ARM7");
+                  badgeView.setTextColor(Color.parseColor("#30D158"));
+                  badgeView.setTextSize(13f);
+
+                  header.addView(titleView);
+                  header.addView(badgeView);
+                  root.addView(header);
+
+                  // شريط الحالة
                   statusText = new TextView(this);
-                  statusText.setText("اختر ملف النظام لتجهيزه وتثبيته وتشغيله");
-                  statusText.setTextColor(Color.WHITE);
+                  statusText.setText("اختر ملف النظام لتجهيزه وتثبيته وتشغيله.");
+                  statusText.setTextColor(Color.parseColor("#E5E5EA"));
                   statusText.setTextSize(14f);
+                  statusText.setBackgroundColor(Color.parseColor("#181E26"));
+                  statusText.setPadding(20, 14, 20, 14);
+                  LinearLayout.LayoutParams statusParams = new LinearLayout.LayoutParams(
+                      LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+                  );
+                  statusParams.topMargin = 14;
+                  statusText.setLayoutParams(statusParams);
                   root.addView(statusText);
+
+                  // أزرار التحكم بتمرير أفقي حتى لا تزدحم على الشاشات الصغيرة
+                  HorizontalScrollView scrollBar = new HorizontalScrollView(this);
+                  scrollBar.setFillViewport(true);
+                  LinearLayout.LayoutParams barParams = new LinearLayout.LayoutParams(
+                      LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+                  );
+                  barParams.topMargin = 14;
+                  scrollBar.setLayoutParams(barParams);
 
                   LinearLayout controls = new LinearLayout(this);
                   controls.setOrientation(LinearLayout.HORIZONTAL);
-                  controls.setPadding(0, 12, 0, 12);
 
-                  Button pickBtn = new Button(this);
-                  pickBtn.setText("اختيار ملف");
+                  Button pickBtn = makeActionButton("اختيار ملف", "#0A84FF");
                   pickBtn.setOnClickListener(v -> pickFileLauncher.launch(new String[]{"*/*"}));
 
-                  Button startBtn = new Button(this);
-                  startBtn.setText("تشغيل / تثبيت");
+                  Button startBtn = makeActionButton("تثبيت وتشغيل", "#30D158");
                   startBtn.setOnClickListener(v -> startOrInstallSystem());
 
-                  Button kbBtn = new Button(this);
-                  kbBtn.setText("كيبورد");
+                  Button kbBtn = makeActionButton("كيبورد", "#FF9F0A");
                   kbBtn.setOnClickListener(v -> toggleKeyboard());
 
                   controls.addView(pickBtn);
                   controls.addView(startBtn);
                   controls.addView(kbBtn);
-                  root.addView(controls);
+                  scrollBar.addView(controls);
+                  root.addView(scrollBar);
 
+                  // حقل إدخال الأوامر والنصوص
                   hiddenInput = new EditText(this);
-                  hiddenInput.setBackgroundColor(Color.parseColor("#1E1E1E"));
-                  hiddenInput.setTextColor(Color.GREEN);
-                  hiddenInput.setHint("اكتب أوامر أو مدخلات هنا...");
-                  hiddenInput.setHintTextColor(Color.GRAY);
+                  hiddenInput.setBackgroundColor(Color.parseColor("#161B22"));
+                  hiddenInput.setTextColor(Color.parseColor("#30D158"));
+                  hiddenInput.setHintTextColor(Color.parseColor("#8E8E93"));
+                  hiddenInput.setHint("اكتب الأوامر أو النصوص هنا...");
+                  hiddenInput.setTextSize(14f);
+                  hiddenInput.setPadding(20, 16, 20, 16);
+                  LinearLayout.LayoutParams inputParams = new LinearLayout.LayoutParams(
+                      LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+                  );
+                  inputParams.topMargin = 14;
+                  hiddenInput.setLayoutParams(inputParams);
                   root.addView(hiddenInput);
 
+                  // شاشة الكمبيوتر باللمس مع مؤشر ماوس دائري
                   screenArea = new FrameLayout(this);
-                  screenArea.setBackgroundColor(Color.BLACK);
+                  screenArea.setBackground(ContextCompat.getDrawable(this, R.drawable.screen_box));
                   LinearLayout.LayoutParams screenParams = new LinearLayout.LayoutParams(
                       LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
                   );
-                  screenParams.setTopMargin(12);
+                  screenParams.topMargin = 16;
                   screenArea.setLayoutParams(screenParams);
 
-                  TextView desktopInfo = new TextView(this);
-                  desktopInfo.setText("شاشة الكمبيوتر (وضع اللمس والماوس)\nالمس أي مكان لتحريك المؤشر");
-                  desktopInfo.setTextColor(Color.LTGRAY);
+                  desktopInfo = new TextView(this);
+                  desktopInfo.setText("شاشة الكمبيوتر (وضع اللمس والماوس)\nاسحب أو المس أي مكان لتحريك المؤشر");
+                  desktopInfo.setTextColor(Color.parseColor("#A1A1A6"));
+                  desktopInfo.setTextSize(15f);
                   desktopInfo.setGravity(Gravity.CENTER);
+                  desktopInfo.setPadding(24, 24, 24, 24);
                   screenArea.addView(desktopInfo);
 
                   touchPointer = new View(this);
-                  touchPointer.setBackgroundColor(Color.RED);
-                  FrameLayout.LayoutParams ptrParams = new FrameLayout.LayoutParams(24, 24);
+                  touchPointer.setBackground(ContextCompat.getDrawable(this, R.drawable.pointer_dot));
+                  FrameLayout.LayoutParams ptrParams = new FrameLayout.LayoutParams(44, 44);
                   touchPointer.setLayoutParams(ptrParams);
                   screenArea.addView(touchPointer);
 
                   screenArea.setOnTouchListener((v, event) -> {
                       float x = event.getX();
                       float y = event.getY();
-                      touchPointer.setTranslationX(x - 12f);
-                      touchPointer.setTranslationY(y - 12f);
+                      touchPointer.setTranslationX(x - 22f);
+                      touchPointer.setTranslationY(y - 22f);
                       if (isRunning && event.getAction() == MotionEvent.ACTION_UP) {
-                          statusText.setText("نقر ماوس عند (" + (int) x + ", " + (int) y + ")");
+                          statusText.setText("نقر عند (" + (int) x + ", " + (int) y + ")");
                       }
                       return true;
                   });
@@ -226,9 +305,27 @@ jobs:
                   setContentView(root);
               }
 
+              private Button makeActionButton(String text, String hexColor) {
+                  Button btn = new Button(this);
+                  btn.setText(text);
+                  btn.setTextColor(Color.WHITE);
+                  btn.setTextSize(13f);
+                  btn.setTypeface(Typeface.DEFAULT_BOLD);
+                  btn.setBackgroundColor(Color.parseColor(hexColor));
+                  btn.setAllCaps(false);
+                  LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                      LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+                  );
+                  params.setMarginEnd(14);
+                  btn.setLayoutParams(params);
+                  btn.setPadding(28, 16, 28, 16);
+                  return btn;
+              }
+
               private void startOrInstallSystem() {
                   if (selectedFileUri == null) {
-                      statusText.setText("اختر ملف النظام أولاً من زر اختيار ملف.");
+                      statusText.setText("اختر ملف النظام أولاً من زر (اختيار ملف).");
+                      statusText.setTextColor(Color.parseColor("#FF453A"));
                       return;
                   }
                   File targetFile = new File(getFilesDir(), "installed_system_image");
@@ -241,13 +338,23 @@ jobs:
                       byte[] buf = new byte[8192];
                       int len;
                       while ((len = in.read(buf)) != -1) {
-                          out.write(buf, 0, len);
+                          out.write(bufferOrCopy(buf, len));
                       }
                       isRunning = true;
-                      statusText.setText("تم تثبيت وتجهيز الملف (" + targetFile.length() + " بايت) والنظام قيد التشغيل.");
+                      statusText.setText("تم التجهيز (" + targetFile.length() + " بايت) والنظام نشط.");
+                      statusText.setTextColor(Color.parseColor("#30D158"));
+                      desktopInfo.setText("النظام جاهز على الشاشة\nالمس أو اسحب لتحريك المؤشر");
                   } catch (Exception e) {
                       statusText.setText("خطأ أثناء التجهيز: " + e.getMessage());
+                      statusText.setTextColor(Color.parseColor("#FF453A"));
                   }
+              }
+
+              private byte[] bufferOrCopy(byte[] buf, int len) {
+                  if (len == buf.length) return buf;
+                  byte[] exact = new byte[len];
+                  System.arraycopy(buf, 0, exact, 0, len);
+                  return exact;
               }
 
               private void toggleKeyboard() {
@@ -263,7 +370,7 @@ jobs:
       - name: Create Gradle Wrapper & Build APK
         run: |
           gradle wrapper --gradle-version 8.2
-          ./gradlew assembleDebug
+          ./gradlew assembleDebug --stacktrace
 
       - name: Upload Linume APK
         uses: actions/upload-artifact@v4
