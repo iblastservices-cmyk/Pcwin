@@ -1,13 +1,18 @@
-name: Build Linume Offline APK
+name: Build Linume APK
 
 on:
   push:
     branches: [ "main" ]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -15,8 +20,7 @@ jobs:
       - name: Create project files
         run: |
           mkdir -p app/src/main/java/com/iBlast/linume
-          mkdir -p app/src/main/jniLibs/arm64-v8a
-          mkdir -p app/src/main/jniLibs/x86_64
+          mkdir -p app/src/main/jniLibs
           mkdir -p app/src/main/assets/qemu
 
           cat > settings.gradle.kts <<'EOF'
@@ -79,7 +83,6 @@ jobs:
           cat > app/src/main/AndroidManifest.xml <<'EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-              <uses-permission android:name="android.permission.INTERNET" />
               <application
                   android:label="Linume"
                   android:supportsRtl="true"
@@ -159,6 +162,7 @@ jobs:
           import android.content.Intent
           import android.graphics.Color
           import android.os.Bundle
+          import android.text.InputType
           import android.text.TextUtils
           import android.view.Gravity
           import android.view.View
@@ -302,12 +306,12 @@ jobs:
                   }
                   val ram = EditText(this).apply {
                       hint = t("RAM (MB)", "الذاكرة (MB)")
-                      inputType = android.text.InputType.TYPE_CLASS_NUMBER
+                      inputType = InputType.TYPE_CLASS_NUMBER
                       setText((existing?.ram ?: 1024).toString())
                   }
                   val cpu = EditText(this).apply {
                       hint = t("CPU cores", "عدد الأنوية")
-                      inputType = android.text.InputType.TYPE_CLASS_NUMBER
+                      inputType = InputType.TYPE_CLASS_NUMBER
                       setText((existing?.cpu ?: 2).toString())
                   }
                   val disk = EditText(this).apply {
@@ -345,9 +349,9 @@ jobs:
           import android.app.Activity
           import android.content.Context
           import android.graphics.Color
+          import android.graphics.Typeface
           import android.os.Bundle
           import android.text.InputType
-          import android.view.KeyEvent
           import android.view.View
           import android.view.ViewGroup
           import android.view.inputmethod.InputMethodManager
@@ -429,7 +433,7 @@ jobs:
 
                   log = TextView(this).apply {
                       setTextColor(Color.rgb(120, 255, 120))
-                      typeface = android.graphics.Typeface.MONOSPACE
+                      typeface = Typeface.MONOSPACE
                       textSize = 13f
                   }
                   logScroll = ScrollView(this).apply { addView(log) }
@@ -518,9 +522,12 @@ jobs:
                   if (vm.disk.isNotBlank()) {
                       val disk = File(vm.disk)
                       if (disk.exists()) {
-                          if (disk.name.endsWith(".iso")) args += listOf("-cdrom", disk.absolutePath)
-                          else args += listOf("-drive",
-                              "file=${disk.absolutePath},format=${if (disk.name.endsWith(".qcow2")) "qcow2" else "raw"}")
+                          if (disk.name.endsWith(".iso")) {
+                              args += listOf("-cdrom", disk.absolutePath)
+                          } else {
+                              val fmt = if (disk.name.endsWith(".qcow2")) "qcow2" else "raw"
+                              args += listOf("-drive", "file=${disk.absolutePath},format=$fmt")
+                          }
                       } else {
                           appendLog("disk not found: ${vm.disk}")
                       }
@@ -537,7 +544,9 @@ jobs:
                               p.inputStream.bufferedReader().forEachLine { line ->
                                   runOnUiThread { appendLog(line) }
                               }
-                          } catch (_: Exception) { }
+                          } catch (e: Exception) {
+                              runOnUiThread { appendLog("read error: ${e.message}") }
+                          }
                           runOnUiThread {
                               appendLog("process exited (${p.waitFor()})")
                               process = null
@@ -571,19 +580,24 @@ jobs:
           }
           EOF
 
-      - name: Copy QEMU binaries into jniLibs (optional)
+          echo "Project files:"
+          find app -type f | sort
+
+      - name: Copy optional QEMU binaries and BIOS files
         run: |
           if [ -d qemu-prebuilt ]; then
-            cp -r qemu-prebuilt/. app/src/main/jniLibs/ || true
-            echo "QEMU binaries copied"
+            for abi_dir in qemu-prebuilt/*/; do
+              name=$(basename "$abi_dir")
+              if [ "$name" = "bios" ]; then
+                cp -r "$abi_dir". app/src/main/assets/qemu/
+              else
+                mkdir -p "app/src/main/jniLibs/$name"
+                cp -r "$abi_dir". "app/src/main/jniLibs/$name/"
+              fi
+            done
+            echo "QEMU files copied"
           else
             echo "::warning::qemu-prebuilt/ not found; APK will build without QEMU"
-          fi
-
-      - name: Copy BIOS/ROM files into assets (optional)
-        run: |
-          if [ -d qemu-prebuilt/bios ]; then
-            cp -r qemu-prebuilt/bios/. app/src/main/assets/qemu/
           fi
 
       - name: Set up JDK 17
@@ -592,20 +606,27 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Accept Android SDK licenses and install platform
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+            "$SDKMANAGER" "platforms;android-34" "build-tools;34.0.0" || true
+          else
+            echo "::warning::sdkmanager not found at $SDKMANAGER"
+          fi
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.7"
 
-      - name: Build offline APK
+      - name: Build debug APK
         run: gradle assembleDebug --stacktrace
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: linume-offline-apk
+          name: linume-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
