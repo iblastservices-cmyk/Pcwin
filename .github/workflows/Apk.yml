@@ -11,7 +11,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 150
 
     steps:
       - name: Checkout Linume
@@ -30,27 +30,50 @@ jobs:
           sed -i 's/docker run -ti/docker run/g' build.sh
           ./build.sh || echo "::warning::libqemu-build failed"
 
-      - name: Inspect build output
+      - name: Get Limbo native libraries (all ABIs)
         run: |
-          echo "=== all files in build/out ==="
-          find libqemu-build -path "*build/out*" -type f -exec file {} \; || true
-          echo "=== all .so anywhere ==="
-          find libqemu-build -name "*.so*" -type f -exec file {} \; || true
+          mkdir -p limbo-src
+          if [ -f limbo.zip ]; then
+            unzip -q limbo.zip -d limbo-src
+          else
+            curl -fL --retry 3 -o limbo.apk \
+              "https://github.com/limboemu/limbo/releases/download/v4.1.0-LimboEmulator/limbo-android-arm-release-ARM-4.1.0.apk" \
+              || echo "::warning::Limbo APK download failed"
+            [ -f limbo.apk ] && unzip -q limbo.apk -d limbo-src || true
+          fi
 
-      - name: Collect Android arm64 libraries into jniLibs
+      - name: Collect all native libraries into jniLibs
         run: |
           rm -rf app/src/main/jniLibs
-          mkdir -p app/src/main/jniLibs/arm64-v8a
-          count=0
+          mkdir -p app/src/main/jniLibs/{arm64-v8a,armeabi-v7a,x86_64,x86}
+
+          # 1) مكتبات Limbo: المجلد يحدد المعمارية
+          for abi in arm64-v8a armeabi-v7a x86_64 x86; do
+            find limbo-src -type d -name "$abi" | while read -r d; do
+              find "$d" -maxdepth 1 -name "*.so" -exec cp -n {} "app/src/main/jniLibs/$abi/" \;
+            done
+          done
+
+          # 2) مكتبات libqemu-build: تُصنَّف حسب بنية الملف الفعلية
           while IFS= read -r f; do
-            if file "$f" | grep -qiE "ELF 64-bit.*ARM aarch64"; then
-              cp -n "$f" app/src/main/jniLibs/arm64-v8a/
-              count=$((count+1))
-            fi
-          done < <(find libqemu-build -type f \( -name "*.so" -o -name "*.so.*" \) 2>/dev/null)
-          echo "Copied $count arm64 libraries"
-          if [ "$count" -eq 0 ]; then
-            echo "::warning::No arm64 shared libraries produced by libqemu-build"
+            info=$(file -b "$f")
+            case "$info" in
+              *"ELF 64-bit"*"ARM aarch64"*)   dst=arm64-v8a ;;
+              *"ELF 32-bit"*"ARM"*)           dst=armeabi-v7a ;;
+              *"ELF 64-bit"*"x86-64"*)        dst=x86_64 ;;
+              *"ELF 32-bit"*"Intel 80386"*)   dst=x86 ;;
+              *) continue ;;
+            esac
+            cp -n "$f" "app/src/main/jniLibs/$dst/"
+          done < <(find libqemu-build -type f \( -name "*.so" -o -name "*.so.*" -o -path "*build/out*" \) 2>/dev/null)
+
+          # احذف المجلدات الفارغة حتى لا تُعرض معماريات غير موجودة
+          find app/src/main/jniLibs -mindepth 1 -maxdepth 1 -type d -empty -delete
+
+          echo "=== jniLibs ==="
+          find app/src/main/jniLibs -type f | sort
+          if [ -z "$(find app/src/main/jniLibs -type f 2>/dev/null)" ]; then
+            echo "::warning::No native libraries found; APK will have no emulator"
           fi
 
       - name: Create project files
@@ -78,6 +101,7 @@ jobs:
           cat > gradle.properties <<'EOF'
           org.gradle.jvmargs=-Xmx2048m
           android.useAndroidX=true
+          android.nonTransitiveRClass=true
           EOF
 
           cat > app/build.gradle.kts <<'EOF'
@@ -92,7 +116,7 @@ jobs:
 
               defaultConfig {
                   applicationId = "com.iBlast.linume"
-                  minSdk = 26
+                  minSdk = 23
                   targetSdk = 34
                   versionCode = 5
                   versionName = "1.0"
@@ -212,10 +236,12 @@ jobs:
           import android.app.Activity
           import android.app.AlertDialog
           import android.content.Intent
+          import android.graphics.Color
           import android.graphics.drawable.GradientDrawable
           import android.os.Bundle
           import android.text.InputType
           import android.text.TextUtils
+          import android.text.TextWatcher
           import android.view.Gravity
           import android.view.View
           import android.view.ViewGroup
@@ -298,7 +324,7 @@ jobs:
                       isSingleLine = true
                       background = roundBg(Theme.card(this@MainActivity), 12)
                       setPadding(dp(16), dp(12), dp(16), dp(12))
-                      addTextChangedListener(object : android.text.TextWatcher {
+                      addTextChangedListener(object : TextWatcher {
                           override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
                           override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {
                               reload(s?.toString()?.trim() ?: "")
@@ -319,14 +345,15 @@ jobs:
                   setContentView(root)
               }
 
-              private fun reload(query: String = search.text.toString().trim()) {
+              private fun reload(query: String = "") {
                   vms.clear()
                   vms.addAll(VmStore.load(this))
                   list.removeAllViews()
 
+                  val q = query.ifEmpty { if (::search.isInitialized) search.text.toString().trim() else "" }
                   val shown = vms.filter {
-                      query.isEmpty() || it.name.contains(query, ignoreCase = true) ||
-                          it.arch.contains(query, ignoreCase = true)
+                      q.isEmpty() || it.name.contains(q, ignoreCase = true) ||
+                          it.arch.contains(q, ignoreCase = true)
                   }
 
                   if (shown.isEmpty()) {
@@ -364,11 +391,12 @@ jobs:
                           orientation = LinearLayout.HORIZONTAL
                           setPadding(0, dp(10), 0, 0)
                       }
-                      listOf(
+                      val actions: List<Pair<String, () -> Unit>> = listOf(
                           t("Start", "تشغيل") to { startActivity(Intent(this@MainActivity, VmActivity::class.java).putExtra("vm_id", vm.id)) },
                           t("Edit", "تعديل") to { showVmDialog(vm) },
                           t("Delete", "حذف") to { confirmDelete(vm) }
-                      ).forEach { (label, action) ->
+                      )
+                      actions.forEach { (label, action) ->
                           row.addView(Button(this).apply {
                               text = label
                               setTextColor(Theme.text(this@MainActivity))
@@ -459,6 +487,7 @@ jobs:
           import android.graphics.Color
           import android.graphics.Typeface
           import android.graphics.drawable.GradientDrawable
+          import android.os.Build
           import android.os.Bundle
           import android.text.InputType
           import android.view.Gravity
@@ -678,18 +707,41 @@ jobs:
                   }
               }
 
+              // المعمارية المطلوبة: auto يقرأ معمارية الجهاز نفسه
+              private fun wantedArch(): String {
+                  if (vm.arch != "auto") return vm.arch
+                  return when (Build.SUPPORTED_ABIS.firstOrNull() ?: "") {
+                      "arm64-v8a" -> "arm64"
+                      "armeabi-v7a", "armeabi" -> "arm"
+                      "x86_64" -> "x86_64"
+                      "x86" -> "x86"
+                      else -> "arm64"
+                  }
+              }
+
+              // يطابق المعمارية مع اسم المحاكي داخل Limbo/QEMU
+              private fun emulatorKeywords(arch: String) = when (arch) {
+                  "arm64" -> listOf("aarch64")
+                  "arm" -> listOf("arm")
+                  "x86_64" -> listOf("x86_64")
+                  "x86" -> listOf("i386", "x86")
+                  else -> listOf("aarch64")
+              }
+
               private fun findEmulator(): File? {
                   val dir = File(applicationInfo.nativeLibraryDir)
-                  return dir.listFiles()
+                  val all = dir.listFiles()
                       ?.filter { it.name.startsWith("libqemu") && it.name.endsWith(".so") }
-                      ?.sortedBy { if (it.name.contains("aarch64")) 0 else 1 }
-                      ?.firstOrNull()
+                      ?: return null
+                  val keys = emulatorKeywords(wantedArch())
+                  // أولاً المحاكي المطابق للمعمارية، وإلا أي محاكي متوفر
+                  return all.firstOrNull { f -> keys.any { f.name.contains(it) } } ?: all.firstOrNull()
               }
 
               private fun startVm() {
                   val bin = findEmulator()
                   if (bin == null) {
-                      log("No QEMU binary found in nativeLibraryDir")
+                      log("No QEMU binary found in nativeLibraryDir (${Build.SUPPORTED_ABIS.joinToString()})")
                       statusText.text = t("Emulator not installed", "المحاكي غير مثبت")
                       return
                   }
@@ -774,7 +826,17 @@ jobs:
           gradle-version: "8.7"
 
       - name: Build debug APK
-        run: gradle assembleDebug --stacktrace
+        run: |
+          set +e
+          gradle assembleDebug --stacktrace --no-daemon > build.log 2>&1
+          code=$?
+          if [ $code -ne 0 ]; then
+            echo "=== Compile/Gradle errors ==="
+            grep -nE "^e:|error:|What went wrong|FAILURE" build.log | head -n 80
+            echo "=== Last 120 lines ==="
+            tail -n 120 build.log
+            exit $code
+          fi
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
