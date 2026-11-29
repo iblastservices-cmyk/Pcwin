@@ -19,7 +19,7 @@ jobs:
 
       - name: Get Limbo native libraries
         run: |
-          mkdir -p limbo-src app/src/main/jniLibs app/src/main/assets/qemu
+          mkdir -p limbo-src app/src/main/jniLibs
           if [ -f limbo.zip ]; then
             unzip -q limbo.zip -d limbo-src
           else
@@ -32,22 +32,20 @@ jobs:
             if [ -n "$src" ]; then
               mkdir -p "app/src/main/jniLibs/$abi"
               cp "$src"/*.so "app/src/main/jniLibs/$abi/"
-            else
-              echo "::warning::$abi not found"
             fi
           done
-          find app/src/main/jniLibs -type f | sort
 
-      - name: Prepare BIOS
+      - name: Verify native libraries
         run: |
-          if [ -f bios.bin-1.10.0 ]; then
-            cp bios.bin-1.10.0 app/src/main/assets/qemu/bios.bin
-          else
-            curl -fL --retry 3 -o bios.gz \
-              "https://www.seabios.org/downloads/bios.bin-1.10.0.gz" \
-              && gunzip -c bios.gz > app/src/main/assets/qemu/bios.bin \
-              || echo "::warning::BIOS not available"
-          fi
+          d=app/src/main/jniLibs/arm64-v8a
+          for f in liblimbo.so libqemu-system-aarch64.so libSDL2.so; do
+            if [ ! -f "$d/$f" ]; then
+              echo "::error::missing $d/$f"
+              exit 1
+            fi
+          done
+          echo "=== JNI exports in liblimbo.so ==="
+          nm -D --defined-only "$d/liblimbo.so" | grep Java_ || true
 
       - name: Create project files
         run: |
@@ -143,7 +141,7 @@ jobs:
           object VMExecutor {
               init { System.loadLibrary("limbo") }
 
-              // التوقيع يجب أن يطابق VMExecutor في Limbo الأصلي. لم يُتحقق منه بعد.
+              // التوقيع غير مؤكد من مصدر Limbo، وقد يسبب UnsatisfiedLinkError إن اختلف.
               @JvmStatic external fun start(args: Array<String>): Int
               @JvmStatic external fun stop(): Int
           }
@@ -154,11 +152,8 @@ jobs:
 
           import android.view.Surface
 
-          // جسر SDL2: يمرر سطح العرض إلى مكتبة libSDL2 الأصلية
           object SDLActivity {
-              init {
-                  System.loadLibrary("SDL2")
-              }
+              init { System.loadLibrary("SDL2") }
 
               @JvmStatic private var surface: Surface? = null
 
@@ -249,7 +244,8 @@ jobs:
 
               private lateinit var list: LinearLayout
               private lateinit var search: EditText
-              private val archs = listOf("arm64", "arm", "x86_64", "x86")
+              // الحزمة تحتوي محاكياً لـ ARM64 فقط
+              private val archs = listOf("arm64")
 
               private fun t(en: String, ar: String) = if (Store.isArabic(this)) ar else en
               private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -390,7 +386,6 @@ jobs:
                   val name = EditText(this).apply { hint = t("Name", "الاسم"); setText(existing?.name ?: "") }
                   val arch = Spinner(this).apply {
                       adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, archs)
-                      setSelection(archs.indexOf(existing?.arch ?: "arm64").coerceAtLeast(0))
                   }
                   val ram = EditText(this).apply {
                       hint = t("RAM (MB)", "الذاكرة (MB)"); inputType = InputType.TYPE_CLASS_NUMBER
@@ -401,7 +396,7 @@ jobs:
                       setText((existing?.cpu ?: 2).toString())
                   }
                   val disk = EditText(this).apply {
-                      hint = t("Disk path (qcow2 / iso / img)", "مسار القرص (qcow2 / iso / img)")
+                      hint = t("Disk path (iso / qcow2 / img)", "مسار القرص (iso / qcow2 / img)")
                       setText(existing?.disk ?: "")
                   }
                   listOf(name, arch, ram, cpu, disk).forEach { form.addView(it) }
@@ -418,8 +413,7 @@ jobs:
                               cpu = cpu.text.toString().toIntOrNull()?.coerceIn(1, 16) ?: 2,
                               disk = disk.text.toString()
                           )
-                          val rest = Store.load(this).filter { it.id != vm.id }
-                          Store.save(this, rest + vm)
+                          Store.save(this, Store.load(this).filter { it.id != vm.id } + vm)
                           reload()
                       }
                       .setNegativeButton(t("Cancel", "إلغاء"), null).show()
@@ -508,17 +502,22 @@ jobs:
                   val surfaceView = SurfaceView(this)
                   surfaceView.holder.addCallback(object : SurfaceHolder.Callback {
                       override fun surfaceCreated(h: SurfaceHolder) {
-                          SDLActivity.setNativeSurface(h.surface)
-                          SDLActivity.onNativeSurfaceChanged()
-                          surfaceReady = true
+                          try {
+                              SDLActivity.setNativeSurface(h.surface)
+                              SDLActivity.onNativeSurfaceChanged()
+                              surfaceReady = true
+                          } catch (e: Throwable) { log("SDL surfaceCreated error: $e") }
                       }
                       override fun surfaceChanged(h: SurfaceHolder, f: Int, w: Int, hgt: Int) {
-                          SDLActivity.onNativeResize(w, hgt, PixelFormat.RGBA_8888, 60f)
+                          try { SDLActivity.onNativeResize(w, hgt, PixelFormat.RGBA_8888, 60f) }
+                          catch (e: Throwable) { log("SDL resize error: $e") }
                       }
                       override fun surfaceDestroyed(h: SurfaceHolder) {
                           surfaceReady = false
-                          SDLActivity.onNativeSurfaceDestroyed()
-                          SDLActivity.setNativeSurface(null)
+                          try {
+                              SDLActivity.onNativeSurfaceDestroyed()
+                              SDLActivity.setNativeSurface(null)
+                          } catch (e: Throwable) { log("SDL destroy error: $e") }
                       }
                   })
                   screen.addView(surfaceView, FrameLayout.LayoutParams(
@@ -553,16 +552,22 @@ jobs:
 
               private fun startVm() {
                   if (!surfaceReady) { log("surface not ready yet"); return }
-                  val args = mutableListOf("qemu-system-x86_64", "-m", vm.ram.toString(), "-smp", vm.cpu.toString())
+                  if (vm.arch != "arm64") { log("only arm64 is supported by the bundled emulator"); return }
+
+                  // أمر ARM64 فقط: الحزمة لا تحتوي محاكياً لـ x86
+                  val args = mutableListOf(
+                      "qemu-system-aarch64",
+                      "-M", "virt",
+                      "-cpu", "cortex-a57",
+                      "-m", vm.ram.toString(),
+                      "-smp", vm.cpu.toString()
+                  )
                   if (vm.disk.isNotBlank()) {
                       val f = File(vm.disk)
                       if (!f.exists()) { log("disk not found: ${vm.disk}"); return }
                       if (f.name.endsWith(".iso")) args += listOf("-cdrom", f.absolutePath)
                       else args += listOf("-drive", "file=${f.absolutePath},format=${if (f.name.endsWith(".qcow2")) "qcow2" else "raw"}")
                   }
-                  val bios = File(filesDir, "bios.bin")
-                  assets.open("qemu/bios.bin").use { i -> bios.outputStream().use { i.copyTo(it) } }
-                  args += listOf("-bios", bios.absolutePath)
 
                   running = true
                   powerBtn.text = t("Stop", "إيقاف")
