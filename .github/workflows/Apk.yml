@@ -1,4 +1,4 @@
-name: Build Linume Internal Display APK
+name: Build Linume SDL APK
 
 on:
   workflow_dispatch:
@@ -17,9 +17,19 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Create Linume Android Project (No VNC)
+      - name: Prepare SDL Info & Assets
         run: |
-          rm -rf app/src/main/java/com/iBlast/linume app/src/main/res/drawable app/src/main/assets/qemu
+          mkdir -p app/src/main/assets/sdl
+          {
+            echo "APP=linume (com.iBlast.linume)"
+            echo "VERSION=1.0 (versionCode 5)"
+            echo "DISPLAY_BACKEND=SDL_SURFACE_VIEW"
+            echo "ORIENTATION=LANDSCAPE"
+          } > app/src/main/assets/sdl/sdl_config.txt
+
+      - name: Create Linume SDL Android Project
+        run: |
+          rm -rf app/src/main/java/com/iBlast/linume app/src/main/res/drawable
           mkdir -p app/src/main/java/com/iBlast/linume
 
           cat << 'EOF' > settings.gradle
@@ -67,7 +77,7 @@ jobs:
                   versionName "1.0"
 
                   ndk {
-                      abiFilters 'armeabi-v7a'
+                      abiFilters 'armeabi-v7a', 'arm64-v8a', 'x86', 'x86_64'
                   }
               }
 
@@ -110,6 +120,176 @@ jobs:
           </manifest>
           EOF
 
+          cat << 'EOF' > app/src/main/java/com/iBlast/linume/SdlSurfaceView.java
+          package com.iBlast.linume;
+
+          import android.content.Context;
+          import android.graphics.Canvas;
+          import android.graphics.Color;
+          import android.graphics.Paint;
+          import android.graphics.RectF;
+          import android.view.MotionEvent;
+          import android.view.SurfaceHolder;
+          import android.view.SurfaceView;
+          import java.util.concurrent.atomic.AtomicBoolean;
+
+          public class SdlSurfaceView extends SurfaceView implements SurfaceHolder.Callback {
+              public interface PointerListener {
+                  void onPointerMoved(int x, int y, boolean pressed);
+              }
+
+              private final AtomicBoolean running = new AtomicBoolean(false);
+              private Thread renderThread;
+
+              private boolean vmActive = false;
+              private String vmTitle = "LINUME SDL";
+              private String vmMeta = "No VM";
+              private String lastInputText = "";
+
+              private float cursorX = 120f;
+              private float cursorY = 120f;
+              private boolean cursorPressed = false;
+
+              private final Paint bgPaint = new Paint();
+              private final Paint panelPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+              private final Paint borderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+              private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+              private final Paint accentPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+              private final Paint cursorPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+              private final Paint cursorRingPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+              private PointerListener pointerListener;
+
+              public SdlSurfaceView(Context context) {
+                  super(context);
+                  getHolder().addCallback(this);
+
+                  bgPaint.setColor(Color.parseColor("#070A0F"));
+                  panelPaint.setColor(Color.parseColor("#121923"));
+                  borderPaint.setColor(Color.parseColor("#2B3A4E"));
+                  borderPaint.setStyle(Paint.Style.STROKE);
+                  borderPaint.setStrokeWidth(3f);
+
+                  textPaint.setColor(Color.parseColor("#E6EDF3"));
+                  textPaint.setTextSize(28f);
+
+                  accentPaint.setColor(Color.parseColor("#3FB950"));
+                  accentPaint.setTextSize(24f);
+
+                  cursorPaint.setColor(Color.parseColor("#FF3B30"));
+                  cursorPaint.setStyle(Paint.Style.FILL);
+
+                  cursorRingPaint.setColor(Color.WHITE);
+                  cursorRingPaint.setStyle(Paint.Style.STROKE);
+                  cursorRingPaint.setStrokeWidth(3f);
+              }
+
+              public void setPointerListener(PointerListener listener) {
+                  this.pointerListener = listener;
+              }
+
+              public void setMachineState(boolean active, String title, String meta) {
+                  this.vmActive = active;
+                  this.vmTitle = title;
+                  this.vmMeta = meta;
+              }
+
+              public void setLastInput(String text) {
+                  this.lastInputText = text;
+              }
+
+              @Override
+              public void surfaceCreated(SurfaceHolder holder) {
+                  running.set(true);
+                  renderThread = new Thread(() -> {
+                      while (running.get()) {
+                          Canvas c = null;
+                          try {
+                              c = holder.lockCanvas();
+                              if (c != null) {
+                                  drawSdlFrame(c);
+                              }
+                          } finally {
+                              if (c != null) {
+                                  holder.unlockCanvasAndPost(c);
+                              }
+                          }
+                          try {
+                              Thread.sleep(33); // ~30 FPS
+                          } catch (InterruptedException ignored) {}
+                      }
+                  }, "linume-sdl-thread");
+                  renderThread.start();
+              }
+
+              @Override
+              public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+                  if (cursorX > width) cursorX = width / 2f;
+                  if (cursorY > height) cursorY = height / 2f;
+              }
+
+              @Override
+              public void surfaceDestroyed(SurfaceHolder holder) {
+                  running.set(false);
+                  try {
+                      if (renderThread != null) {
+                          renderThread.join(500);
+                      }
+                  } catch (InterruptedException ignored) {}
+              }
+
+              private void drawSdlFrame(Canvas canvas) {
+                  int w = canvas.getWidth();
+                  int h = canvas.getHeight();
+                  canvas.drawRect(0, 0, w, h, bgPaint);
+
+                  // شريط سطح المكتب العلوي داخل سطح SDL
+                  float barH = Math.max(54f, h * 0.12f);
+                  canvas.drawRect(0, 0, w, barH, panelPaint);
+                  canvas.drawLine(0, barH, w, barH, borderPaint);
+
+                  canvas.drawText(
+                      (vmActive ? "[SDL LIVE] " : "[SDL IDLE] ") + vmTitle,
+                      20f,
+                      barH * 0.65f,
+                      accentPaint
+                  );
+
+                  // نافذة سطح المكتب الرئيسية داخل SDL
+                  float pad = 24f;
+                  RectF win = new RectF(pad, barH + pad, w - pad, h - pad);
+                  canvas.drawRoundRect(win, 14f, 14f, panelPaint);
+                  canvas.drawRoundRect(win, 14f, 14f, borderPaint);
+
+                  float cx = win.left + 28f;
+                  float cy = win.top + 48f;
+                  canvas.drawText("SDL Desktop Surface (" + w + "x" + h + ")", cx, cy, textPaint);
+                  cy += 42f;
+                  canvas.drawText("Profile: " + vmMeta, cx, cy, accentPaint);
+
+                  if (!lastInputText.isEmpty()) {
+                      cy += 42f;
+                      canvas.drawText("Input: " + lastInputText, cx, cy, textPaint);
+                  }
+
+                  // مؤشر الماوس المباشر لمكان اللمس
+                  canvas.drawCircle(cursorX, cursorY, 16f, cursorPaint);
+                  canvas.drawCircle(cursorX, cursorY, 16f, cursorRingPaint);
+              }
+
+              @Override
+              public boolean onTouchEvent(MotionEvent event) {
+                  cursorX = event.getX();
+                  cursorY = event.getY();
+                  cursorPressed = event.getAction() != MotionEvent.ACTION_UP;
+                  if (pointerListener != null) {
+                      pointerListener.onPointerMoved((int) cursorX, (int) cursorY, cursorPressed);
+                  }
+                  return true;
+              }
+          }
+          EOF
+
           cat << 'EOF' > app/src/main/java/com/iBlast/linume/MainActivity.java
           package com.iBlast.linume;
 
@@ -124,25 +304,22 @@ jobs:
           import android.os.Bundle;
           import android.view.Gravity;
           import android.view.KeyEvent;
-          import android.view.MotionEvent;
           import android.view.View;
           import android.view.inputmethod.InputMethodManager;
           import android.widget.Button;
           import android.widget.EditText;
-          import android.widget.FrameLayout;
           import android.widget.HorizontalScrollView;
           import android.widget.LinearLayout;
           import android.widget.ScrollView;
           import android.widget.TextView;
           import org.json.JSONArray;
           import org.json.JSONObject;
-          import java.io.InputStream;
           import java.util.ArrayList;
           import java.util.List;
 
           public class MainActivity extends Activity {
-              private static final int PICK_DISK_CODE = 606;
-              private static final String PREFS_NAME = "linume_internal_prefs";
+              private static final int PICK_DISK_CODE = 707;
+              private static final String PREFS_NAME = "linume_sdl_prefs";
               private static final String KEY_VMS_JSON = "vms_json";
               private static final String KEY_SELECTED_IDX = "selected_idx";
               private static final String KEY_ARABIC = "is_arabic";
@@ -168,7 +345,7 @@ jobs:
 
                   static VmProfile fromJson(JSONObject o) {
                       VmProfile p = new VmProfile();
-                      p.name = o.optString("name", "Linux VM");
+                      p.name = o.optString("name", "Linux SDL");
                       p.arch = o.optString("arch", "arm7");
                       p.ramMb = o.optString("ramMb", "512");
                       p.cpus = o.optString("cpus", "1");
@@ -186,13 +363,11 @@ jobs:
               private Uri dialogPickedUri;
               private TextView dialogDiskText;
 
-              private TextView appTitleView, activeVmSummary, statusView, consoleOutputView;
-              private ScrollView consoleScroll;
+              private TextView appTitleView, activeVmSummary, statusView;
               private Button langBtn, vmListBtn, settingsBtn, runBtn, appKbBtn, sysKbBtn;
               private LinearLayout appKeysBar;
               private EditText cmdInput;
-              private FrameLayout displayFrame;
-              private View pointerDot;
+              private SdlSurfaceView sdlView;
 
               @Override
               protected void onCreate(Bundle savedInstanceState) {
@@ -217,7 +392,7 @@ jobs:
 
                   if (vmList.isEmpty()) {
                       VmProfile def = new VmProfile();
-                      def.name = "Alpine Linux";
+                      def.name = "Alpine SDL";
                       def.arch = "arm7";
                       def.ramMb = "512";
                       def.cpus = "1";
@@ -244,14 +419,6 @@ jobs:
                       .apply();
               }
 
-              private void appendLog(String line) {
-                  if (consoleOutputView == null) return;
-                  consoleOutputView.append(line + "\n");
-                  if (consoleScroll != null) {
-                      consoleScroll.post(() -> consoleScroll.fullScroll(View.FOCUS_DOWN));
-                  }
-              }
-
               private void buildUi() {
                   LinearLayout root = new LinearLayout(this);
                   root.setOrientation(LinearLayout.VERTICAL);
@@ -265,7 +432,7 @@ jobs:
                   top.setPadding(12, 6, 12, 6);
 
                   appTitleView = new TextView(this);
-                  appTitleView.setText("LINUME");
+                  appTitleView.setText("LINUME SDL");
                   appTitleView.setTextColor(Color.WHITE);
                   appTitleView.setTextSize(15f);
                   appTitleView.setTypeface(Typeface.DEFAULT_BOLD);
@@ -365,53 +532,23 @@ jobs:
                   cmdInput.setOnEditorActionListener((v, actionId, event) -> {
                       String txt = cmdInput.getText().toString().trim();
                       if (!txt.isEmpty()) {
-                          handleCommand(txt);
+                          sdlView.setLastInput(txt);
                           cmdInput.setText("");
                       }
                       return true;
                   });
                   root.addView(cmdInput);
 
-                  // شاشة داخلية مباشرة تعرض مخرجات النظام وتستجيب للمس المباشر للمؤشر
-                  displayFrame = new FrameLayout(this);
-                  displayFrame.setBackground(makeBox("#05070A", "#30363D", 10, 2));
-                  LinearLayout.LayoutParams dfLp = new LinearLayout.LayoutParams(
+                  sdlView = new SdlSurfaceView(this);
+                  sdlView.setPointerListener((x, y, pressed) -> statusView.setText(
+                      (isArabic ? "مؤشر SDL: " : "SDL Pointer: ") + x + "," + y + (pressed ? " [DOWN]" : "")
+                  ));
+                  LinearLayout.LayoutParams sdlLp = new LinearLayout.LayoutParams(
                       LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
                   );
-                  dfLp.topMargin = 6;
-                  displayFrame.setLayoutParams(dfLp);
-
-                  consoleScroll = new ScrollView(this);
-                  consoleScroll.setLayoutParams(new FrameLayout.LayoutParams(
-                      FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
-                  ));
-
-                  consoleOutputView = new TextView(this);
-                  consoleOutputView.setTextColor(Color.parseColor("#3FB950"));
-                  consoleOutputView.setTypeface(Typeface.MONOSPACE);
-                  consoleOutputView.setTextSize(12f);
-                  consoleOutputView.setPadding(16, 14, 16, 14);
-                  consoleScroll.addView(consoleOutputView);
-                  displayFrame.addView(consoleScroll);
-
-                  pointerDot = new View(this);
-                  pointerDot.setBackground(makeCircle("#F85149", "#FFFFFF", 2));
-                  int dotSz = dp(18);
-                  pointerDot.setLayoutParams(new FrameLayout.LayoutParams(dotSz, dotSz));
-                  displayFrame.addView(pointerDot);
-
-                  displayFrame.setOnTouchListener((v, ev) -> {
-                      float x = ev.getX();
-                      float y = ev.getY();
-                      pointerDot.setTranslationX(x - (dotSz / 2f));
-                      pointerDot.setTranslationY(y - (dotSz / 2f));
-                      if (ev.getAction() == MotionEvent.ACTION_DOWN || ev.getAction() == MotionEvent.ACTION_MOVE) {
-                          statusView.setText((isArabic ? "المؤشر: " : "Pointer: ") + (int) x + "," + (int) y);
-                      }
-                      return true;
-                  });
-
-                  root.addView(displayFrame);
+                  sdlLp.topMargin = 6;
+                  sdlView.setLayoutParams(sdlLp);
+                  root.addView(sdlView);
 
                   appKeysBar = new LinearLayout(this);
                   appKeysBar.setOrientation(LinearLayout.HORIZONTAL);
@@ -445,68 +582,21 @@ jobs:
                   setContentView(root);
               }
 
-              private void handleCommand(String cmd) {
-                  appendLog("> " + cmd);
-                  if (!isRunning) {
-                      appendLog(isArabic ? "[!] الآلة متوقفة. اضغط تشغيل أولاً." : "[!] VM is stopped. Tap Start first.");
-                      return;
-                  }
-                  if (cmd.equalsIgnoreCase("clear")) {
-                      consoleOutputView.setText("");
-                      return;
-                  }
-                  if (cmd.equalsIgnoreCase("info")) {
-                      VmProfile p = vmList.get(selectedIndex);
-                      appendLog("Name=" + p.name + " | Arch=" + p.arch + " | RAM=" + p.ramMb + "MB | CPU=" + p.cpus);
-                      appendLog("Disk=" + (p.diskName.isEmpty() ? "none" : p.diskName));
-                      return;
-                  }
-                  if (cmd.equalsIgnoreCase("help")) {
-                      appendLog("Commands: info, clear, help");
-                      return;
-                  }
-                  appendLog((isArabic ? "تم إرسال المدخل إلى الشاشة الداخلية: " : "Sent to internal display: ") + cmd);
-              }
-
-              private void toggleMachine() {
-                  if (selectedIndex < 0 || selectedIndex >= vmList.size()) return;
-                  VmProfile p = vmList.get(selectedIndex);
-                  isRunning = !isRunning;
-                  refreshTexts();
-
-                  if (isRunning) {
-                      consoleOutputView.setText("");
-                      appendLog("=== LINUME INTERNAL DISPLAY ===");
-                      appendLog("VM: " + p.name + " (" + p.arch + ", RAM " + p.ramMb + "MB, CPU " + p.cpus + ")");
-                      if (!p.diskUri.isEmpty()) {
-                          try (InputStream in = getContentResolver().openInputStream(Uri.parse(p.diskUri))) {
-                              if (in != null) {
-                                  appendLog("Disk attached: " + p.diskName + " (readable stream OK)");
-                              } else {
-                                  appendLog("Disk attached: " + p.diskName + " (stream null)");
-                              }
-                          } catch (Exception e) {
-                              appendLog("Disk read note: " + e.getMessage());
-                          }
-                      } else {
-                          appendLog("Disk: none attached");
-                      }
-                      appendLog(isArabic
-                          ? "النظام جاهز على الشاشة الداخلية. اكتب help أو info أو clear."
-                          : "Internal display ready. Type help, info, or clear.");
-                  } else {
-                      appendLog(isArabic ? "تم إيقاف الآلة." : "Machine stopped.");
-                  }
-              }
-
               private void addVirtualKey(LinearLayout row, String label, int code) {
                   Button b = makeBtn(label, "#21262D", 11f, 11, 5, 6);
                   b.setOnClickListener(v -> {
                       cmdInput.requestFocus();
                       cmdInput.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, code));
                       cmdInput.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, code));
+                      sdlView.setLastInput(label);
                   });
                   row.addView(b);
+              }
+
+              private void toggleMachine() {
+                  if (selectedIndex < 0 || selectedIndex >= vmList.size()) return;
+                  isRunning = !isRunning;
+                  refreshTexts();
               }
 
               private void showVmPickerDialog() {
@@ -541,7 +631,7 @@ jobs:
 
                   final EditText nameEt = new EditText(this);
                   nameEt.setHint(isArabic ? "اسم الآلة" : "VM Name");
-                  nameEt.setText(existing != null ? existing.name : "Alpine Linux");
+                  nameEt.setText(existing != null ? existing.name : "Alpine SDL");
                   box.addView(nameEt);
 
                   final EditText archEt = new EditText(this);
@@ -587,7 +677,7 @@ jobs:
                           String r = ramEt.getText().toString().trim();
                           String c = cpuEt.getText().toString().trim();
 
-                          p.name = n.isEmpty() ? "Linux VM" : n;
+                          p.name = n.isEmpty() ? "Linux SDL" : n;
                           p.arch = a.isEmpty() ? "arm7" : a;
                           p.ramMb = r.isEmpty() ? "512" : r;
                           p.cpus = c.isEmpty() ? "1" : c;
@@ -638,16 +728,20 @@ jobs:
                   settingsBtn.setText(isArabic ? "الإعدادات" : "Settings");
                   appKbBtn.setText(isArabic ? "كيبورد" : "Keys");
                   sysKbBtn.setText(isArabic ? "لوحة النظام" : "System KB");
-                  cmdInput.setHint(isArabic ? "اكتب أمراً هنا (help, info, clear)..." : "Type command (help, info, clear)...");
+                  cmdInput.setHint(isArabic ? "اكتب أمراً أو نصاً هنا..." : "Type command or text...");
 
                   if (selectedIndex >= 0 && selectedIndex < vmList.size()) {
                       VmProfile p = vmList.get(selectedIndex);
                       String dTag = p.diskName.isEmpty() ? (isArabic ? "بدون قرص" : "No disk") : p.diskName;
-                      activeVmSummary.setText(p.name + " • " + p.arch + " • " + p.ramMb + "MB • " + dTag);
+                      String meta = p.arch + " • " + p.ramMb + "MB • CPU " + p.cpus + " • " + dTag;
+                      activeVmSummary.setText(p.name + " • " + meta);
                       runBtn.setText(isRunning ? (isArabic ? "إيقاف" : "Stop") : (isArabic ? "تشغيل" : "Start"));
                       statusView.setText(isRunning
-                          ? (isArabic ? "قيد التشغيل (داخلي)" : "Running (Internal)")
+                          ? (isArabic ? "SDL نشط" : "SDL Active")
                           : (isArabic ? "متوقف" : "Stopped"));
+                      if (sdlView != null) {
+                          sdlView.setMachineState(isRunning, p.name, meta);
+                      }
                   }
               }
 
@@ -714,8 +808,8 @@ jobs:
           gradle wrapper --gradle-version 8.2
           ./gradlew assembleDebug
 
-      - name: Upload Linume APK
+      - name: Upload Linume SDL APK
         uses: actions/upload-artifact@v4
         with:
-          name: linume-v1.0-vc5-arm7-internal
+          name: linume-v1.0-vc5-sdl
           path: app/build/outputs/apk/debug/app-debug.apk
