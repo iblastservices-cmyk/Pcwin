@@ -17,24 +17,37 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Extract Limbo ZIP into jniLibs
+      - name: Get Limbo native libraries
         run: |
-          if [ ! -f limbo.zip ]; then
-            echo "::warning::limbo.zip not found; APK will build without emulator"
+          rm -rf limbo-src
+          mkdir -p limbo-src
+
+          if [ -f limbo.zip ]; then
+            echo "Using limbo.zip from repo"
+            unzip -q limbo.zip -d limbo-src
           else
-            rm -rf limbo-extracted
-            unzip -q limbo.zip -d limbo-extracted
-            for abi in arm64-v8a armeabi-v7a; do
-              src="limbo-extracted/lib/lib/$abi"
-              if [ -d "$src" ]; then
-                mkdir -p "app/src/main/jniLibs/$abi"
-                cp "$src"/*.so "app/src/main/jniLibs/$abi/"
-                echo "$abi: $(ls "$src" | wc -l) files"
-              else
-                echo "::warning::$src not found"
-              fi
-            done
+            echo "limbo.zip not found, downloading Limbo APK"
+            curl -fL --retry 3 -o limbo.apk \
+              "https://github.com/limboemu/limbo/releases/download/v4.1.0-LimboEmulator/limbo-android-arm-release-ARM-4.1.0.apk"
+            unzip -q limbo.apk -d limbo-src
           fi
+
+          echo "=== lib folders found ==="
+          find limbo-src -type d -path "*lib/*" -maxdepth 4
+
+          for abi in arm64-v8a armeabi-v7a; do
+            src=$(find limbo-src -type d -name "$abi" | head -n 1)
+            if [ -z "$src" ]; then
+              echo "::error::$abi folder not found"
+              exit 1
+            fi
+            mkdir -p "app/src/main/jniLibs/$abi"
+            find "$src" -name "*.so" -exec cp {} "app/src/main/jniLibs/$abi/" \;
+            echo "$abi: $(ls "app/src/main/jniLibs/$abi" | wc -l) files copied"
+          done
+
+          echo "=== jniLibs ==="
+          find app/src/main/jniLibs -type f
 
       - name: Create project files
         run: |
@@ -607,7 +620,6 @@ jobs:
                   }
               }
 
-              // المحاكي حسب المعمارية: ملفات Limbo الحالية تحتوي arm64 و arm فقط
               private fun emulatorName() = when (vm.arch) {
                   "arm64" -> "libqemu-system-aarch64.so"
                   "arm" -> "libqemu-system-arm.so"
