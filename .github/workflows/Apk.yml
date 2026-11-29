@@ -30,20 +30,27 @@ jobs:
           sed -i 's/docker run -ti/docker run/g' build.sh
           ./build.sh || echo "::warning::libqemu-build failed"
 
-      - name: Collect native libraries into jniLibs
+      - name: Inspect build output
+        run: |
+          echo "=== all files in build/out ==="
+          find libqemu-build -path "*build/out*" -type f -exec file {} \; || true
+          echo "=== all .so anywhere ==="
+          find libqemu-build -name "*.so*" -type f -exec file {} \; || true
+
+      - name: Collect Android arm64 libraries into jniLibs
         run: |
           rm -rf app/src/main/jniLibs
           mkdir -p app/src/main/jniLibs/arm64-v8a
           count=0
-          while IFS= read -r so; do
-            if file "$so" | grep -q "ARM aarch64"; then
-              cp -n "$so" app/src/main/jniLibs/arm64-v8a/
+          while IFS= read -r f; do
+            if file "$f" | grep -qiE "ELF 64-bit.*ARM aarch64"; then
+              cp -n "$f" app/src/main/jniLibs/arm64-v8a/
               count=$((count+1))
             fi
-          done < <(find libqemu-build/build/out -type f -name "*.so" 2>/dev/null)
-          echo "Copied $count Android arm64 .so files"
+          done < <(find libqemu-build -type f \( -name "*.so" -o -name "*.so.*" \) 2>/dev/null)
+          echo "Copied $count arm64 libraries"
           if [ "$count" -eq 0 ]; then
-            echo "::warning::No Android arm64 libraries produced; APK will build without emulator"
+            echo "::warning::No arm64 shared libraries produced by libqemu-build"
           fi
 
       - name: Create project files
@@ -139,6 +146,7 @@ jobs:
           package com.iBlast.linume
 
           import android.content.Context
+          import android.graphics.Color
           import org.json.JSONArray
           import org.json.JSONObject
 
@@ -178,7 +186,23 @@ jobs:
                   prefs(ctx).edit().putBoolean("ar", !isArabic(ctx)).apply()
               }
 
+              fun isDark(ctx: Context) = prefs(ctx).getBoolean("dark", true)
+
+              fun toggleTheme(ctx: Context) {
+                  prefs(ctx).edit().putBoolean("dark", !isDark(ctx)).apply()
+              }
+
               private fun prefs(ctx: Context) = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+          }
+
+          object Theme {
+              fun bg(ctx: Context) = if (VmStore.isDark(ctx)) Color.rgb(18, 18, 24) else Color.rgb(245, 245, 247)
+              fun card(ctx: Context) = if (VmStore.isDark(ctx)) Color.rgb(34, 34, 46) else Color.WHITE
+              fun btn(ctx: Context) = if (VmStore.isDark(ctx)) Color.rgb(44, 44, 50) else Color.rgb(225, 225, 230)
+              fun side(ctx: Context) = if (VmStore.isDark(ctx)) Color.rgb(22, 22, 26) else Color.rgb(235, 235, 240)
+              fun text(ctx: Context) = if (VmStore.isDark(ctx)) Color.WHITE else Color.rgb(20, 20, 20)
+              fun subText(ctx: Context) = if (VmStore.isDark(ctx)) Color.LTGRAY else Color.rgb(90, 90, 100)
+              fun hint(ctx: Context) = if (VmStore.isDark(ctx)) Color.GRAY else Color.rgb(150, 150, 160)
           }
           EOF
 
@@ -188,7 +212,6 @@ jobs:
           import android.app.Activity
           import android.app.AlertDialog
           import android.content.Intent
-          import android.graphics.Color
           import android.graphics.drawable.GradientDrawable
           import android.os.Bundle
           import android.text.InputType
@@ -225,7 +248,7 @@ jobs:
               private fun buildUi() {
                   val root = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
-                      setBackgroundColor(Color.rgb(18, 18, 24))
+                      setBackgroundColor(Theme.bg(this@MainActivity))
                       setPadding(dp(20), dp(14), dp(20), dp(14))
                   }
 
@@ -236,13 +259,23 @@ jobs:
                   bar.addView(TextView(this).apply {
                       text = "Linume"
                       textSize = 22f
-                      setTextColor(Color.WHITE)
+                      setTextColor(Theme.text(this@MainActivity))
                   }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
 
                   bar.addView(Button(this).apply {
+                      text = if (VmStore.isDark(this@MainActivity)) t("White", "أبيض") else t("Dark", "داكن")
+                      setTextColor(Theme.text(this@MainActivity))
+                      background = roundBg(Theme.btn(this@MainActivity))
+                      setOnClickListener {
+                          VmStore.toggleTheme(this@MainActivity)
+                          recreate()
+                      }
+                  })
+
+                  bar.addView(Button(this).apply {
                       text = if (VmStore.isArabic(this@MainActivity)) "EN" else "عربي"
-                      setTextColor(Color.WHITE)
-                      background = roundBg(Color.rgb(44, 44, 50))
+                      setTextColor(Theme.text(this@MainActivity))
+                      background = roundBg(Theme.btn(this@MainActivity))
                       setOnClickListener {
                           VmStore.toggleLanguage(this@MainActivity)
                           recreate()
@@ -260,14 +293,16 @@ jobs:
 
                   search = EditText(this).apply {
                       hint = t("Search machines", "بحث عن الآلات")
-                      setHintTextColor(Color.GRAY)
-                      setTextColor(Color.WHITE)
+                      setHintTextColor(Theme.hint(this@MainActivity))
+                      setTextColor(Theme.text(this@MainActivity))
                       isSingleLine = true
-                      background = roundBg(Color.rgb(34, 34, 46), 12)
+                      background = roundBg(Theme.card(this@MainActivity), 12)
                       setPadding(dp(16), dp(12), dp(16), dp(12))
                       addTextChangedListener(object : android.text.TextWatcher {
                           override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-                          override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) { filter(s?.toString() ?: "") }
+                          override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {
+                              reload(s?.toString()?.trim() ?: "")
+                          }
                           override fun afterTextChanged(s: android.text.Editable?) {}
                       })
                   }
@@ -284,11 +319,7 @@ jobs:
                   setContentView(root)
               }
 
-              private fun filter(query: String) {
-                  reload(query.trim())
-              }
-
-              private fun reload(query: String = "") {
+              private fun reload(query: String = search.text.toString().trim()) {
                   vms.clear()
                   vms.addAll(VmStore.load(this))
                   list.removeAllViews()
@@ -304,7 +335,7 @@ jobs:
                               t("No machines yet. Press + to add one.", "لا توجد آلات بعد. اضغط + لإضافة آلة.")
                           else
                               t("No results", "لا توجد نتائج")
-                          setTextColor(Color.GRAY)
+                          setTextColor(Theme.subText(this@MainActivity))
                           gravity = Gravity.CENTER
                           setPadding(0, dp(80), 0, 0)
                       })
@@ -313,17 +344,17 @@ jobs:
                   shown.forEach { vm ->
                       val card = LinearLayout(this).apply {
                           orientation = LinearLayout.VERTICAL
-                          background = roundBg(Color.rgb(34, 34, 46), 16)
+                          background = roundBg(Theme.card(this@MainActivity), 16)
                           setPadding(dp(18), dp(16), dp(18), dp(14))
                       }
                       card.addView(TextView(this).apply {
                           text = vm.name
                           textSize = 18f
-                          setTextColor(Color.WHITE)
+                          setTextColor(Theme.text(this@MainActivity))
                       })
                       card.addView(TextView(this).apply {
                           text = "${vm.arch} • RAM ${vm.ram}MB • CPU ${vm.cpu}"
-                          setTextColor(Color.LTGRAY)
+                          setTextColor(Theme.subText(this@MainActivity))
                           textSize = 13f
                           ellipsize = TextUtils.TruncateAt.END
                           maxLines = 1
@@ -340,8 +371,8 @@ jobs:
                       ).forEach { (label, action) ->
                           row.addView(Button(this).apply {
                               text = label
-                              setTextColor(Color.WHITE)
-                              background = roundBg(Color.rgb(44, 44, 50), 10)
+                              setTextColor(Theme.text(this@MainActivity))
+                              background = roundBg(Theme.btn(this@MainActivity), 10)
                               setOnClickListener { action() }
                           }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                               setMargins(0, 0, dp(6), 0)
@@ -361,7 +392,7 @@ jobs:
                       .setPositiveButton(t("Yes", "نعم")) { _, _ ->
                           vms.removeAll { it.id == vm.id }
                           VmStore.save(this, vms)
-                          reload(search.text.toString().trim())
+                          reload()
                       }
                       .setNegativeButton(t("No", "لا"), null)
                       .show()
@@ -411,7 +442,7 @@ jobs:
                           if (existing == null) vms.add(vm)
                           else vms[vms.indexOfFirst { it.id == existing.id }] = vm
                           VmStore.save(this, vms)
-                          reload(search.text.toString().trim())
+                          reload()
                       }
                       .setNegativeButton(t("Cancel", "إلغاء"), null)
                       .show()
@@ -503,7 +534,7 @@ jobs:
 
                   val side = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
-                      setBackgroundColor(Color.rgb(22, 22, 26))
+                      setBackgroundColor(Theme.side(this@VmActivity))
                       setPadding(dp(10), dp(12), dp(10), dp(12))
                   }
                   powerBtn = sideBtn(t("Start", "تشغيل")) { togglePower() }
@@ -541,7 +572,7 @@ jobs:
 
                   keysBar = LinearLayout(this).apply {
                       orientation = LinearLayout.HORIZONTAL
-                      setBackgroundColor(Color.rgb(22, 22, 26))
+                      setBackgroundColor(Theme.side(this@VmActivity))
                       setPadding(dp(6), dp(6), dp(6), dp(6))
                       visibility = View.GONE
                   }
@@ -552,8 +583,8 @@ jobs:
                       keysBar.addView(Button(this).apply {
                           text = label
                           textSize = 11f
-                          setTextColor(Color.WHITE)
-                          background = roundBg(Color.rgb(44, 44, 50), 8)
+                          setTextColor(Theme.text(this@VmActivity))
+                          background = roundBg(Theme.btn(this@VmActivity), 8)
                           setOnClickListener { send(seq) }
                       }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                           setMargins(dp(2), 0, dp(2), 0)
@@ -576,10 +607,10 @@ jobs:
 
               private fun sideBtn(label: String, onClick: () -> Unit) = Button(this).apply {
                   text = label
-                  setTextColor(Color.WHITE)
+                  setTextColor(Theme.text(this@VmActivity))
                   textSize = 13f
                   isAllCaps = false
-                  background = roundBg(Color.rgb(44, 44, 50))
+                  background = roundBg(Theme.btn(this@VmActivity))
                   setOnClickListener { onClick() }
                   layoutParams = LinearLayout.LayoutParams(
                       ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
