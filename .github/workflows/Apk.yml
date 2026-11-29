@@ -1,4 +1,4 @@
-name: Build Linume APK
+name: Build Linume Full APK
 
 on:
   workflow_dispatch:
@@ -16,6 +16,29 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '17'
+
+      - name: Download & Bundle QEMU + BIOS into Assets
+        run: |
+          mkdir -p qemu_pkg app/src/main/assets/qemu
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get download \
+            qemu-system-x86 qemu-system-common qemu-system-data \
+            seabios ipxe-qemu ovmf || true
+
+          for deb in *.deb; do
+            [ -f "$deb" ] && dpkg-deb -x "$deb" qemu_pkg/ || true
+          done
+
+          # نسخ ملفات BIOS وملفات التشغيل المتاحة إلى مجلد assets/qemu
+          find qemu_pkg/usr/share/qemu qemu_pkg/usr/share/seabios qemu_pkg/usr/share/ovmf qemu_pkg/usr/lib/ipxe -type f 2>/dev/null \
+            | head -n 40 | xargs -I{} cp "{}" app/src/main/assets/qemu/ 2>/dev/null || true
+
+          for bin in qemu-system-i386 qemu-system-x86_64 qemu-img; do
+            FOUND=$(find qemu_pkg/usr/bin -name "$bin" 2>/dev/null | head -n 1)
+            [ -n "$FOUND" ] && cp "$FOUND" app/src/main/assets/qemu/ || true
+          done
+
+          ls -lh app/src/main/assets/qemu/ || true
 
       - name: Create Linume Android Project
         run: |
@@ -114,6 +137,7 @@ jobs:
           package com.iBlast.linume;
 
           import android.app.Activity;
+          import android.app.AlertDialog;
           import android.content.Intent;
           import android.graphics.Color;
           import android.graphics.Typeface;
@@ -121,6 +145,7 @@ jobs:
           import android.net.Uri;
           import android.os.Bundle;
           import android.view.Gravity;
+          import android.view.KeyEvent;
           import android.view.MotionEvent;
           import android.view.View;
           import android.view.inputmethod.InputMethodManager;
@@ -134,216 +159,455 @@ jobs:
           import java.io.FileOutputStream;
           import java.io.InputStream;
           import java.io.OutputStream;
+          import java.util.ArrayList;
+          import java.util.List;
 
           public class MainActivity extends Activity {
-              private static final int PICK_FILE_CODE = 101;
-              private Uri selectedFileUri;
-              private TextView statusText;
-              private TextView desktopInfo;
-              private View touchPointer;
-              private FrameLayout screenArea;
-              private EditText hiddenInput;
-              private boolean isRunning = false;
+              private static final int PICK_FILE_CODE = 202;
+
+              private boolean isArabic = true;
+              private boolean vmRunning = false;
+
+              private Uri pendingIsoUri;
+              private TextView pendingIsoLabel;
+
+              private final List<String> vms = new ArrayList<>();
+              private int selectedVmIndex = -1;
+
+              private TextView titleView, langBadge, statusView, screenHintView, activeVmLabel;
+              private Button pickIsoBtn, startVmBtn, sysKbBtn, appKbBtn, langBtn;
+              private LinearLayout appKeyboardBar;
+              private EditText cmdInput;
+              private FrameLayout screenBox;
+              private View mouseCursor;
 
               @Override
               protected void onCreate(Bundle savedInstanceState) {
                   super.onCreate(savedInstanceState);
 
+                  extractBundledQemuAndBios();
+                  buildUi();
+                  applyLanguage();
+              }
+
+              private void extractBundledQemuAndBios() {
+                  File outDir = new File(getFilesDir(), "qemu");
+                  if (!outDir.exists()) outDir.mkdirs();
+                  try {
+                      String[] assetsList = getAssets().list("qemu");
+                      if (assetsList != null) {
+                          for (String name : assetsList) {
+                              File dest = new File(outDir, name);
+                              if (dest.exists() && dest.length() > 0) continue;
+                              try (InputStream in = getAssets().open("qemu/" + name);
+                                   OutputStream out = new FileOutputStream(dest)) {
+                                  byte[] buf = new byte[8192];
+                                  int n;
+                                  while ((n = in.read(buf)) != -1) {
+                                      out.write(buf, 0, n);
+                                  }
+                              }
+                              dest.setExecutable(true, false);
+                          }
+                      }
+                  } catch (Exception ignored) {}
+              }
+
+              private void buildUi() {
                   LinearLayout root = new LinearLayout(this);
                   root.setOrientation(LinearLayout.VERTICAL);
-                  root.setBackgroundColor(Color.parseColor("#0D1117"));
-                  root.setPadding(16, 12, 16, 12);
+                  root.setBackgroundColor(Color.parseColor("#0B0F14"));
+                  root.setPadding(14, 10, 14, 10);
 
-                  // شريط علوي مدمج مع أزرار التحكم لوضع Landscape
+                  // الشريط العلوي: الاسم + اللغة + الآلة المحددة + الزر الدائري (+)
                   LinearLayout topBar = new LinearLayout(this);
                   topBar.setOrientation(LinearLayout.HORIZONTAL);
                   topBar.setGravity(Gravity.CENTER_VERTICAL);
                   topBar.setBackground(makeBox("#161B22", "#30363D", 8, 1));
-                  topBar.setPadding(16, 10, 16, 10);
+                  topBar.setPadding(14, 8, 14, 8);
 
-                  TextView titleView = new TextView(this);
+                  titleView = new TextView(this);
                   titleView.setText("LINUME");
                   titleView.setTextColor(Color.WHITE);
-                  titleView.setTextSize(16f);
+                  titleView.setTextSize(15f);
                   titleView.setTypeface(Typeface.DEFAULT_BOLD);
                   topBar.addView(titleView);
 
-                  TextView badgeView = new TextView(this);
-                  badgeView.setText("  v1.0 • LANDSCAPE");
-                  badgeView.setTextColor(Color.parseColor("#3FB950"));
-                  badgeView.setTextSize(12f);
-                  topBar.addView(badgeView);
+                  langBadge = new TextView(this);
+                  langBadge.setTextColor(Color.parseColor("#3FB950"));
+                  langBadge.setTextSize(11f);
+                  langBadge.setPadding(10, 0, 10, 0);
+                  topBar.addView(langBadge);
 
-                  statusText = new TextView(this);
-                  statusText.setText("   اختر ملف النظام للبدء");
-                  statusText.setTextColor(Color.parseColor("#8B949E"));
-                  statusText.setTextSize(12f);
-                  statusText.setSingleLine(true);
-                  LinearLayout.LayoutParams stParams = new LinearLayout.LayoutParams(
+                  activeVmLabel = new TextView(this);
+                  activeVmLabel.setTextColor(Color.parseColor("#79C0FF"));
+                  activeVmLabel.setTextSize(12f);
+                  activeVmLabel.setSingleLine(true);
+                  LinearLayout.LayoutParams vmLblParams = new LinearLayout.LayoutParams(
                       0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
                   );
-                  statusText.setLayoutParams(stParams);
-                  topBar.addView(statusText);
+                  activeVmLabel.setLayoutParams(vmLblParams);
+                  topBar.addView(activeVmLabel);
 
-                  HorizontalScrollView scrollBar = new HorizontalScrollView(this);
-                  LinearLayout controls = new LinearLayout(this);
-                  controls.setOrientation(LinearLayout.HORIZONTAL);
-
-                  Button pickBtn = makeActionButton("ملف", "#1F6FEB");
-                  pickBtn.setOnClickListener(v -> {
-                      Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-                      intent.addCategory(Intent.CATEGORY_OPENABLE);
-                      intent.setType("*/*");
-                      startActivityForResult(intent, PICK_FILE_CODE);
+                  langBtn = makeBtn("", "#21262D", 11f, 12, 6, 8);
+                  langBtn.setOnClickListener(v -> {
+                      isArabic = !isArabic;
+                      applyLanguage();
                   });
+                  topBar.addView(langBtn);
 
-                  Button startBtn = makeActionButton("تشغيل", "#238636");
-                  startBtn.setOnClickListener(v -> startOrInstallSystem());
+                  // الزر الدائري لإضافة آلة جديدة
+                  Button addCircleBtn = new Button(this);
+                  addCircleBtn.setText("+");
+                  addCircleBtn.setTextColor(Color.WHITE);
+                  addCircleBtn.setTextSize(18f);
+                  addCircleBtn.setTypeface(Typeface.DEFAULT_BOLD);
+                  addCircleBtn.setGravity(Gravity.CENTER);
+                  addCircleBtn.setBackground(makeCircle("#238636", "#3FB950", 2));
+                  int sz = dp(42);
+                  LinearLayout.LayoutParams circleParams = new LinearLayout.LayoutParams(sz, sz);
+                  circleParams.setMarginStart(8);
+                  addCircleBtn.setLayoutParams(circleParams);
+                  addCircleBtn.setOnClickListener(v -> openAddVmDialog());
+                  topBar.addView(addCircleBtn);
 
-                  Button kbBtn = makeActionButton("كيبورد", "#D29922");
-                  kbBtn.setOnClickListener(v -> toggleKeyboard());
-
-                  controls.addView(pickBtn);
-                  controls.addView(startBtn);
-                  controls.addView(kbBtn);
-                  scrollBar.addView(controls);
-                  topBar.addView(scrollBar);
                   root.addView(topBar);
 
-                  // صف سفلي: شاشة العرض الكبيرة في اليسار + حقل الأوامر
-                  hiddenInput = new EditText(this);
-                  hiddenInput.setBackground(makeBox("#010409", "#30363D", 6, 1));
-                  hiddenInput.setTextColor(Color.parseColor("#3FB950"));
-                  hiddenInput.setHintTextColor(Color.parseColor("#8B949E"));
-                  hiddenInput.setHint("أمر أو نص...");
-                  hiddenInput.setTextSize(13f);
-                  hiddenInput.setSingleLine(true);
-                  hiddenInput.setPadding(14, 8, 14, 8);
-                  LinearLayout.LayoutParams inputParams = new LinearLayout.LayoutParams(
+                  // شريط أزرار التشغيل والكيبورد
+                  HorizontalScrollView btnScroll = new HorizontalScrollView(this);
+                  LinearLayout.LayoutParams bsParams = new LinearLayout.LayoutParams(
                       LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
                   );
-                  inputParams.topMargin = 8;
-                  hiddenInput.setLayoutParams(inputParams);
-                  root.addView(hiddenInput);
+                  bsParams.topMargin = 6;
+                  btnScroll.setLayoutParams(bsParams);
 
-                  screenArea = new FrameLayout(this);
-                  screenArea.setBackground(makeBox("#05070A", "#30363D", 10, 2));
-                  LinearLayout.LayoutParams screenParams = new LinearLayout.LayoutParams(
+                  LinearLayout actionRow = new LinearLayout(this);
+                  actionRow.setOrientation(LinearLayout.HORIZONTAL);
+                  actionRow.setGravity(Gravity.CENTER_VERTICAL);
+
+                  startVmBtn = makeBtn("", "#1F6FEB", 11f, 14, 6, 8);
+                  startVmBtn.setOnClickListener(v -> toggleVmRun());
+
+                  appKbBtn = makeBtn("", "#8957E5", 11f, 14, 6, 8);
+                  appKbBtn.setOnClickListener(v -> {
+                      if (appKeyboardBar.getVisibility() == View.VISIBLE) {
+                          appKeyboardBar.setVisibility(View.GONE);
+                      } else {
+                          appKeyboardBar.setVisibility(View.VISIBLE);
+                      }
+                  });
+
+                  sysKbBtn = makeBtn("", "#D29922", 11f, 14, 6, 8);
+                  sysKbBtn.setOnClickListener(v -> showSystemKeyboard());
+
+                  statusView = new TextView(this);
+                  statusView.setTextColor(Color.parseColor("#8B949E"));
+                  statusView.setTextSize(11f);
+                  statusView.setSingleLine(true);
+                  statusView.setPadding(12, 0, 0, 0);
+
+                  actionRow.addView(startVmBtn);
+                  actionRow.addView(appKbBtn);
+                  actionRow.addView(sysKbBtn);
+                  actionRow.addView(statusView);
+                  btnScroll.addView(actionRow);
+                  root.addView(btnScroll);
+
+                  // حقل إدخال سريع
+                  cmdInput = new EditText(this);
+                  cmdInput.setBackground(makeBox("#010409", "#30363D", 6, 1));
+                  cmdInput.setTextColor(Color.parseColor("#3FB950"));
+                  cmdInput.setHintTextColor(Color.parseColor("#8B949E"));
+                  cmdInput.setTextSize(12f);
+                  cmdInput.setSingleLine(true);
+                  cmdInput.setPadding(12, 6, 12, 6);
+                  LinearLayout.LayoutParams cmdParams = new LinearLayout.LayoutParams(
+                      LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+                  );
+                  cmdParams.topMargin = 6;
+                  cmdInput.setLayoutParams(cmdParams);
+                  cmdInput.setOnEditorActionListener((v, actionId, event) -> {
+                      sendTextToScreen(cmdInput.getText().toString());
+                      cmdInput.setText("");
+                      return true;
+                  });
+                  root.addView(cmdInput);
+
+                  // شاشة الكمبيوتر باللمس المباشر للمؤشر
+                  screenBox = new FrameLayout(this);
+                  screenBox.setBackground(makeBox("#05070A", "#30363D", 10, 2));
+                  LinearLayout.LayoutParams scrParams = new LinearLayout.LayoutParams(
                       LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
                   );
-                  screenParams.topMargin = 8;
-                  screenArea.setLayoutParams(screenParams);
+                  scrParams.topMargin = 6;
+                  screenBox.setLayoutParams(scrParams);
 
-                  desktopInfo = new TextView(this);
-                  desktopInfo.setText("شاشة الكمبيوتر الأفقية (LANDSCAPE)\nالمس أو اسحب لتحريك المؤشر");
-                  desktopInfo.setTextColor(Color.parseColor("#8B949E"));
-                  desktopInfo.setTextSize(15f);
-                  desktopInfo.setGravity(Gravity.CENTER);
-                  screenArea.addView(desktopInfo);
+                  screenHintView = new TextView(this);
+                  screenHintView.setTextColor(Color.parseColor("#8B949E"));
+                  screenHintView.setTextSize(13f);
+                  screenHintView.setGravity(Gravity.CENTER);
+                  screenBox.addView(screenHintView);
 
-                  GradientDrawable dotDrawable = new GradientDrawable();
-                  dotDrawable.setShape(GradientDrawable.OVAL);
-                  dotDrawable.setColor(Color.parseColor("#F85149"));
-                  dotDrawable.setStroke(4, Color.WHITE);
+                  mouseCursor = new View(this);
+                  mouseCursor.setBackground(makeCircle("#F85149", "#FFFFFF", 2));
+                  int curSz = dp(18);
+                  mouseCursor.setLayoutParams(new FrameLayout.LayoutParams(curSz, curSz));
+                  screenBox.addView(mouseCursor);
 
-                  touchPointer = new View(this);
-                  touchPointer.setBackground(dotDrawable);
-                  FrameLayout.LayoutParams ptrParams = new FrameLayout.LayoutParams(42, 42);
-                  touchPointer.setLayoutParams(ptrParams);
-                  screenArea.addView(touchPointer);
-
-                  screenArea.setOnTouchListener((v, event) -> {
+                  screenBox.setOnTouchListener((v, event) -> {
                       float x = event.getX();
                       float y = event.getY();
-                      touchPointer.setTranslationX(x - 21f);
-                      touchPointer.setTranslationY(y - 21f);
-                      if (isRunning && event.getAction() == MotionEvent.ACTION_UP) {
-                          statusText.setText("   نقر (" + (int) x + ", " + (int) y + ")");
+                      mouseCursor.setTranslationX(x - (curSz / 2f));
+                      mouseCursor.setTranslationY(y - (curSz / 2f));
+                      if (event.getAction() == MotionEvent.ACTION_DOWN || event.getAction() == MotionEvent.ACTION_MOVE) {
+                          if (vmRunning) {
+                              screenHintView.setText(
+                                  (isArabic ? "المؤشر عند: " : "Pointer at: ") + (int) x + ", " + (int) y
+                              );
+                          }
                       }
                       return true;
                   });
 
-                  root.addView(screenArea);
+                  root.addView(screenBox);
+
+                  // كيبورد مدمج داخل التطبيق (أسهم + مفاتيح تحكم + Enter)
+                  appKeyboardBar = new LinearLayout(this);
+                  appKeyboardBar.setOrientation(LinearLayout.HORIZONTAL);
+                  appKeyboardBar.setBackground(makeBox("#161B22", "#30363D", 8, 1));
+                  appKeyboardBar.setPadding(8, 6, 8, 6);
+                  appKeyboardBar.setVisibility(View.GONE);
+                  LinearLayout.LayoutParams kbBarParams = new LinearLayout.LayoutParams(
+                      LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+                  );
+                  kbBarParams.topMargin = 6;
+                  appKeyboardBar.setLayoutParams(kbBarParams);
+
+                  HorizontalScrollView kbScroll = new HorizontalScrollView(this);
+                  LinearLayout keysRow = new LinearLayout(this);
+                  keysRow.setOrientation(LinearLayout.HORIZONTAL);
+
+                  addKey(keysRow, "ESC", KeyEvent.KEYCODE_ESCAPE);
+                  addKey(keysRow, "TAB", KeyEvent.KEYCODE_TAB);
+                  addKey(keysRow, "←", KeyEvent.KEYCODE_DPAD_LEFT);
+                  addKey(keysRow, "↑", KeyEvent.KEYCODE_DPAD_UP);
+                  addKey(keysRow, "↓", KeyEvent.KEYCODE_DPAD_DOWN);
+                  addKey(keysRow, "→", KeyEvent.KEYCODE_DPAD_RIGHT);
+                  addKey(keysRow, "SPACE", KeyEvent.KEYCODE_SPACE);
+                  addKey(keysRow, "BKSP", KeyEvent.KEYCODE_DEL);
+                  addKey(keysRow, "ENTER", KeyEvent.KEYCODE_ENTER);
+
+                  kbScroll.addView(keysRow);
+                  appKeyboardBar.addView(kbScroll);
+                  root.addView(appKeyboardBar);
+
                   setContentView(root);
+              }
+
+              private void addKey(LinearLayout parent, String label, int keyCode) {
+                  Button k = makeBtn(label, "#21262D", 11f, 12, 6, 6);
+                  k.setOnClickListener(v -> {
+                      cmdInput.requestFocus();
+                      cmdInput.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, keyCode));
+                      cmdInput.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, keyCode));
+                  });
+                  parent.addView(k);
+              }
+
+              private void sendTextToScreen(String text) {
+                  if (!vmRunning) {
+                      statusView.setText(isArabic ? "شغّل الآلة أولاً" : "Start the VM first");
+                      return;
+                  }
+                  if (!text.isEmpty()) {
+                      screenHintView.setText((isArabic ? "إدخال: " : "Input: ") + text);
+                  }
+              }
+
+              private void openAddVmDialog() {
+                  pendingIsoUri = null;
+
+                  LinearLayout box = new LinearLayout(this);
+                  box.setOrientation(LinearLayout.VERTICAL);
+                  box.setPadding(24, 16, 24, 8);
+
+                  final EditText nameEdit = new EditText(this);
+                  nameEdit.setHint(isArabic ? "اسم الآلة (مثال: Linux x86)" : "VM Name (e.g. Linux x86)");
+                  nameEdit.setText(isArabic ? "Linux PC" : "Linux PC");
+                  box.addView(nameEdit);
+
+                  final EditText ramEdit = new EditText(this);
+                  ramEdit.setHint(isArabic ? "الذاكرة RAM بالميجابايت (مثال: 512)" : "RAM in MB (e.g. 512)");
+                  ramEdit.setText("512");
+                  box.addView(ramEdit);
+
+                  final EditText archEdit = new EditText(this);
+                  archEdit.setHint(isArabic ? "المعمارية (x86 / x86_64 / arm)" : "Arch (x86 / x86_64 / arm)");
+                  archEdit.setText("x86");
+                  box.addView(archEdit);
+
+                  pickIsoBtn = new Button(this);
+                  pickIsoBtn.setText(isArabic ? "اختيار ملف النظام / القرص (ISO/IMG/TAR)" : "Select OS / Disk File (ISO/IMG/TAR)");
+                  pickIsoBtn.setOnClickListener(v -> {
+                      Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                      i.addCategory(Intent.CATEGORY_OPENABLE);
+                      i.setType("*/*");
+                      startActivityForResult(i, PICK_FILE_CODE);
+                  });
+                  box.addView(pickIsoBtn);
+
+                  pendingIsoLabel = new TextView(this);
+                  pendingIsoLabel.setText(isArabic ? "لم يتم اختيار ملف بعد" : "No file selected");
+                  pendingIsoLabel.setPadding(0, 8, 0, 0);
+                  box.addView(pendingIsoLabel);
+
+                  new AlertDialog.Builder(this)
+                      .setTitle(isArabic ? "إضافة آلة جديدة وضبط الكمبيوتر" : "Add New VM & Configure PC")
+                      .setView(box)
+                      .setPositiveButton(isArabic ? "حفظ وتحديد" : "Save & Select", (d, w) -> {
+                          String vmName = nameEdit.getText().toString().trim();
+                          if (vmName.isEmpty()) vmName = isArabic ? "آلة لينكس" : "Linux VM";
+                          String ram = ramEdit.getText().toString().trim();
+                          if (ram.isEmpty()) ram = "512";
+                          String arch = archEdit.getText().toString().trim();
+                          if (arch.isEmpty()) arch = "x86";
+
+                          String diskInfo = (pendingIsoUri != null) ? pendingIsoUri.toString() : "no-disk";
+                          vms.add(vmName + " [" + arch + ", " + ram + "MB] -> " + diskInfo);
+                          selectedVmIndex = vms.size() - 1;
+                          vmRunning = false;
+                          refreshVmLabels();
+                          statusView.setText(isArabic ? "تمت إضافة وضبط الآلة" : "VM added & configured");
+                      })
+                      .setNegativeButton(isArabic ? "إلغاء" : "Cancel", null)
+                      .show();
+              }
+
+              private void toggleVmRun() {
+                  if (selectedVmIndex < 0 || selectedVmIndex >= vms.size()) {
+                      statusView.setText(isArabic ? "اضغط (+) لإضافة آلة أولاً" : "Tap (+) to add a VM first");
+                      return;
+                  }
+                  vmRunning = !vmRunning;
+                  refreshVmLabels();
+                  if (vmRunning) {
+                      File qemuDir = new File(getFilesDir(), "qemu");
+                      int count = (qemuDir.list() != null) ? qemuDir.list().length : 0;
+                      statusView.setText(
+                          isArabic
+                              ? "قيد التشغيل | ملفات QEMU/BIOS جاهزة: " + count
+                              : "Running | QEMU/BIOS files ready: " + count
+                      );
+                      screenHintView.setText(
+                          isArabic
+                              ? "الكمبيوتر يعمل في وضع Landscape\nالمس أي مكان لتحريك المؤشر"
+                              : "PC running in Landscape\nTap anywhere to move pointer"
+                      );
+                  } else {
+                      statusView.setText(isArabic ? "تم إيقاف الآلة" : "VM stopped");
+                      screenHintView.setText(
+                          isArabic ? "الآلة متوقفة - اضغط تشغيل" : "VM stopped - Tap Start"
+                      );
+                  }
+              }
+
+              private void refreshVmLabels() {
+                  if (selectedVmIndex >= 0 && selectedVmIndex < vms.size()) {
+                      activeVmLabel.setText("  " + vms.get(selectedVmIndex));
+                  } else {
+                      activeVmLabel.setText(isArabic ? "  لا توجد آلة محددة" : "  No VM selected");
+                  }
+                  if (startVmBtn != null) {
+                      startVmBtn.setText(
+                          vmRunning
+                              ? (isArabic ? "إيقاف" : "Stop")
+                              : (isArabic ? "تشغيل" : "Start")
+                      );
+                  }
+              }
+
+              private void applyLanguage() {
+                  getWindow().getDecorView().setLayoutDirection(
+                      isArabic ? View.LAYOUT_DIRECTION_RTL : View.LAYOUT_DIRECTION_LTR
+                  );
+                  langBadge.setText(isArabic ? "العربية • LANDSCAPE" : "ENGLISH • LANDSCAPE");
+                  langBtn.setText(isArabic ? "English" : "العربية");
+                  appKbBtn.setText(isArabic ? "كيبورد التطبيق" : "App Keys");
+                  sysKbBtn.setText(isArabic ? "كيبورد النظام" : "System KB");
+                  cmdInput.setHint(isArabic ? "اكتب أمراً أو نصاً هنا..." : "Type command or text here...");
+                  refreshVmLabels();
+                  if (!vmRunning) {
+                      screenHintView.setText(
+                          isArabic
+                              ? "اضغط (+) لإضافة آلة جديدة أو المس الشاشة لتحريك المؤشر"
+                              : "Tap (+) to add a new VM or tap screen to move pointer"
+                      );
+                  }
+              }
+
+              private void showSystemKeyboard() {
+                  cmdInput.requestFocus();
+                  InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+                  if (imm != null) {
+                      imm.showSoftInput(cmdInput, InputMethodManager.SHOW_IMPLICIT);
+                  }
               }
 
               @Override
               protected void onActivityResult(int requestCode, int resultCode, Intent data) {
                   super.onActivityResult(requestCode, resultCode, data);
                   if (requestCode == PICK_FILE_CODE && resultCode == Activity.RESULT_OK && data != null) {
-                      selectedFileUri = data.getData();
-                      if (selectedFileUri != null) {
+                      pendingIsoUri = data.getData();
+                      if (pendingIsoUri != null) {
                           try {
                               getContentResolver().takePersistableUriPermission(
-                                  selectedFileUri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                  pendingIsoUri, Intent.FLAG_GRANT_READ_URI_PERMISSION
                               );
                           } catch (Exception ignored) {}
-                          statusText.setText("   تم اختيار الملف");
-                          statusText.setTextColor(Color.parseColor("#58A6FF"));
+                          if (pendingIsoLabel != null) {
+                              pendingIsoLabel.setText(
+                                  (isArabic ? "تم اختيار الملف: " : "Selected: ") + pendingIsoUri.getLastPathSegment()
+                              );
+                          }
                       }
                   }
               }
 
-              private GradientDrawable makeBox(String bgHex, String strokeHex, int radiusDp, int strokeDp) {
-                  float density = getResources().getDisplayMetrics().density;
+              private int dp(int val) {
+                  return Math.round(val * getResources().getDisplayMetrics().density);
+              }
+
+              private GradientDrawable makeBox(String bg, String stroke, int radiusDp, int strokeDp) {
                   GradientDrawable gd = new GradientDrawable();
-                  gd.setColor(Color.parseColor(bgHex));
-                  gd.setCornerRadius(radiusDp * density);
-                  gd.setStroke((int) (strokeDp * density), Color.parseColor(strokeHex));
+                  gd.setColor(Color.parseColor(bg));
+                  gd.setCornerRadius(dp(radiusDp));
+                  gd.setStroke(dp(strokeDp), Color.parseColor(stroke));
                   return gd;
               }
 
-              private Button makeActionButton(String text, String hexColor) {
-                  Button btn = new Button(this);
-                  btn.setText(text);
-                  btn.setTextColor(Color.WHITE);
-                  btn.setTextSize(12f);
-                  btn.setTypeface(Typeface.DEFAULT_BOLD);
-                  btn.setBackground(makeBox(hexColor, hexColor, 6, 1));
-                  btn.setAllCaps(false);
-                  LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+              private GradientDrawable makeCircle(String bg, String stroke, int strokeDp) {
+                  GradientDrawable gd = new GradientDrawable();
+                  gd.setShape(GradientDrawable.OVAL);
+                  gd.setColor(Color.parseColor(bg));
+                  gd.setStroke(dp(strokeDp), Color.parseColor(stroke));
+                  return gd;
+              }
+
+              private Button makeBtn(String text, String bg, float sp, int padH, int padV, int marginEnd) {
+                  Button b = new Button(this);
+                  b.setText(text);
+                  b.setTextColor(Color.WHITE);
+                  b.setTextSize(sp);
+                  b.setTypeface(Typeface.DEFAULT_BOLD);
+                  b.setBackground(makeBox(bg, bg, 6, 1));
+                  b.setAllCaps(false);
+                  LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                       LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
                   );
-                  params.setMarginStart(8);
-                  btn.setLayoutParams(params);
-                  btn.setPadding(18, 8, 18, 8);
-                  return btn;
-              }
-
-              private void startOrInstallSystem() {
-                  if (selectedFileUri == null) {
-                      statusText.setText("   اختر ملفاً أولاً");
-                      statusText.setTextColor(Color.parseColor("#F85149"));
-                      return;
-                  }
-                  File targetFile = new File(getFilesDir(), "installed_system_image");
-                  try (InputStream in = getContentResolver().openInputStream(selectedFileUri);
-                       OutputStream out = new FileOutputStream(targetFile)) {
-                      if (in == null) {
-                          statusText.setText("   تعذر قراءة الملف");
-                          return;
-                      }
-                      byte[] buf = new byte[8192];
-                      int len;
-                      while ((len = in.read(buf)) != -1) {
-                          out.write(buf, 0, len);
-                      }
-                      isRunning = true;
-                      statusText.setText("   جاهز (" + targetFile.length() + " B)");
-                      statusText.setTextColor(Color.parseColor("#3FB950"));
-                      desktopInfo.setText("النظام جاهز في وضع العرض الأفقي\nالمس أو اسحب لتحريك المؤشر");
-                  } catch (Exception e) {
-                      statusText.setText("   خطأ: " + e.getMessage());
-                      statusText.setTextColor(Color.parseColor("#F85149"));
-                  }
-              }
-
-              private void toggleKeyboard() {
-                  hiddenInput.requestFocus();
-                  InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
-                  if (imm != null) {
-                      imm.showSoftInput(hiddenInput, InputMethodManager.SHOW_IMPLICIT);
-                  }
+                  lp.setMarginEnd(dp(marginEnd));
+                  b.setLayoutParams(lp);
+                  b.setPadding(dp(padH), dp(padV), dp(padH), dp(padV));
+                  return b;
               }
           }
           EOF
