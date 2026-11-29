@@ -298,7 +298,6 @@ jobs:
                       setTextColor(Theme.text(this@MainActivity))
                   }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
 
-                  // زر الوضع: شمس في الوضع الداكن للتحويل إلى الأبيض، وقمر في الوضع الأبيض للتحويل إلى الداكن
                   bar.addView(Button(this).apply {
                       text = if (VmStore.isDark(this@MainActivity)) "\u2600" else "\u263E"
                       textSize = 18f
@@ -745,19 +744,20 @@ jobs:
                   else -> listOf("aarch64")
               }
 
+              // يرجع المحاكي المطابق للمعمارية فقط، أو null
               private fun findEmulator(): File? {
                   val dir = File(applicationInfo.nativeLibraryDir)
-                  val all = dir.listFiles()
-                      ?.filter { it.name.startsWith("libqemu") && it.name.endsWith(".so") }
-                      ?: return null
                   val keys = emulatorKeywords(wantedArch())
-                  return all.firstOrNull { f -> keys.any { f.name.contains(it) } } ?: all.firstOrNull()
+                  return dir.listFiles()
+                      ?.filter { it.name.startsWith("libqemu") && it.name.endsWith(".so") }
+                      ?.firstOrNull { f -> keys.any { f.name.contains(it) } }
               }
 
               private fun startVm() {
                   val bin = findEmulator()
                   if (bin == null) {
-                      log("No QEMU binary found in nativeLibraryDir (${Build.SUPPORTED_ABIS.joinToString()})")
+                      log("No emulator for arch ${wantedArch()} in nativeLibraryDir")
+                      log("Available: ${File(applicationInfo.nativeLibraryDir).list()?.joinToString()}")
                       statusText.text = t("Emulator not installed", "المحاكي غير مثبت")
                       return
                   }
@@ -765,9 +765,7 @@ jobs:
                   val args = mutableListOf(
                       bin.absolutePath,
                       "-m", vm.ram.toString(),
-                      "-smp", vm.cpu.toString(),
-                      "-nographic",
-                      "-vnc", "127.0.0.1:0"
+                      "-smp", vm.cpu.toString()
                   )
                   if (vm.disk.isNotBlank()) {
                       val disk = File(vm.disk)
@@ -780,6 +778,7 @@ jobs:
                           }
                       } else {
                           log("disk not found: ${vm.disk}")
+                          return
                       }
                   }
 
