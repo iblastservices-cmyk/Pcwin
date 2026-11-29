@@ -1,4 +1,4 @@
-name: Build Linume + QEMU 11.1.3 APK
+name: Build Linume Complete APK
 
 on:
   workflow_dispatch:
@@ -17,29 +17,32 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Install XZ & Extract QEMU 11.1.3
+      - name: Download & Extract QEMU 11.1.3 + BIOS Assets
         run: |
           sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y xz-utils
           mkdir -p qemu_work app/src/main/assets/qemu
+
           curl -sSL -o qemu_work/qemu-11.1.3.tar.xz https://download.qemu.org/qemu-11.1.3.tar.xz
           tar -xf qemu_work/qemu-11.1.3.tar.xz -C qemu_work
 
-          # جمع ملفات BIOS / ROM / vgabios / bios-microvm / efi إن وجدت داخل المصدر
           find qemu_work/qemu-11.1.3 -type f \( \
             -name "*.bin" -o -name "*.rom" -o -name "*.fd" -o -name "*.img" \
-          \) 2>/dev/null | head -n 50 | xargs -I{} cp "{}" app/src/main/assets/qemu/ 2>/dev/null || true
+          \) 2>/dev/null | head -n 60 | xargs -I{} cp "{}" app/src/main/assets/qemu/ 2>/dev/null || true
 
-          # إنشاء ملف معلومات التجهيز
           {
+            echo "PACKAGE=linume (com.iBlast.linume)"
+            echo "VERSION=1.0 (versionCode 5)"
             echo "QEMU_SOURCE=qemu-11.1.3"
-            echo "EXTRACTED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-            echo "BUNDLED_FILES=$(ls -1 app/src/main/assets/qemu 2>/dev/null | wc -l)"
+            echo "EXTRACTED_UTC=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "ASSETS_COUNT=$(ls -1 app/src/main/assets/qemu 2>/dev/null | wc -l)"
+            echo "--- BUNDLED FILES ---"
+            ls -1 app/src/main/assets/qemu 2>/dev/null || true
           } > app/src/main/assets/qemu/qemu_info.txt
 
           ls -lh app/src/main/assets/qemu/
 
-      - name: Create Linume Android Project
+      - name: Create Linume Complete Android Project
         run: |
           rm -rf app/src/main/java/com/iBlast/linume app/src/main/res/drawable
           mkdir -p app/src/main/java/com/iBlast/linume
@@ -158,16 +161,19 @@ jobs:
           import android.widget.TextView;
           import org.json.JSONArray;
           import org.json.JSONObject;
+          import java.io.BufferedReader;
           import java.io.File;
+          import java.io.FileInputStream;
           import java.io.FileOutputStream;
           import java.io.InputStream;
+          import java.io.InputStreamReader;
           import java.io.OutputStream;
           import java.util.ArrayList;
           import java.util.List;
 
           public class MainActivity extends Activity {
-              private static final int PICK_DISK_CODE = 303;
-              private static final String PREFS_NAME = "linume_limbo_prefs";
+              private static final int PICK_DISK_CODE = 404;
+              private static final String PREFS_NAME = "linume_complete_prefs";
               private static final String KEY_VMS_JSON = "vms_json";
               private static final String KEY_SELECTED_IDX = "selected_idx";
               private static final String KEY_ARABIC = "is_arabic";
@@ -213,7 +219,7 @@ jobs:
               private TextView dialogDiskText;
 
               private TextView appTitleView, activeVmSummary, statusView, screenCenterText;
-              private Button langBtn, vmListBtn, settingsBtn, runBtn, appKbBtn, sysKbBtn;
+              private Button langBtn, vmListBtn, settingsBtn, qemuInfoBtn, runBtn, appKbBtn, sysKbBtn;
               private LinearLayout appKeysBar;
               private EditText cmdInput;
               private FrameLayout displayCanvas;
@@ -222,24 +228,24 @@ jobs:
               @Override
               protected void onCreate(Bundle savedInstanceState) {
                   super.onCreate(savedInstanceState);
-                  extractedQemuCount = extractQemuAssets();
+                  extractedQemuCount = prepareQemuFiles();
                   loadState();
                   buildScreen();
                   refreshTexts();
               }
 
-              private int extractQemuAssets() {
+              private int prepareQemuFiles() {
                   int count = 0;
                   File outDir = new File(getFilesDir(), "qemu");
                   if (!outDir.exists()) outDir.mkdirs();
                   try {
-                      String[] list = getAssets().list("qemu");
-                      if (list != null) {
-                          for (String name : list) {
-                              File target = new File(outDir, name);
-                              if (!target.exists() || target.length() == 0) {
+                      String[] assets = getAssets().list("qemu");
+                      if (assets != null) {
+                          for (String name : assets) {
+                              File dest = new File(outDir, name);
+                              if (!dest.exists() || dest.length() == 0) {
                                   try (InputStream in = getAssets().open("qemu/" + name);
-                                       OutputStream out = new FileOutputStream(target)) {
+                                       OutputStream out = new FileOutputStream(dest)) {
                                       byte[] buf = new byte[8192];
                                       int n;
                                       while ((n = in.read(buf)) != -1) {
@@ -252,6 +258,25 @@ jobs:
                       }
                   } catch (Exception ignored) {}
                   return count;
+              }
+
+              private String readQemuInfo() {
+                  File infoFile = new File(getFilesDir(), "qemu/qemu_info.txt");
+                  if (!infoFile.exists()) {
+                      return isArabic ? "لا يوجد ملف معلومات QEMU." : "No QEMU info file found.";
+                  }
+                  StringBuilder sb = new StringBuilder();
+                  try (BufferedReader br = new BufferedReader(
+                      new InputStreamReader(new FileInputStream(infoFile), "UTF-8")
+                  )) {
+                      String line;
+                      while ((line = br.readLine()) != null) {
+                          sb.append(line).append("\n");
+                      }
+                  } catch (Exception e) {
+                      return e.getMessage();
+                  }
+                  return sb.toString();
               }
 
               private void loadState() {
@@ -304,6 +329,7 @@ jobs:
                   root.setBackgroundColor(Color.parseColor("#0B0F14"));
                   root.setPadding(12, 8, 12, 8);
 
+                  // الشريط العلوي: الاسم + الآلة المحددة + اللغة + الزر الدائري (+)
                   LinearLayout top = new LinearLayout(this);
                   top.setOrientation(LinearLayout.HORIZONTAL);
                   top.setGravity(Gravity.CENTER_VERTICAL);
@@ -350,6 +376,7 @@ jobs:
 
                   root.addView(top);
 
+                  // شريط أزرار التحكم والآلات وQEMU والكيبورد
                   HorizontalScrollView barScroll = new HorizontalScrollView(this);
                   LinearLayout.LayoutParams bsLp = new LinearLayout.LayoutParams(
                       LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
@@ -374,6 +401,15 @@ jobs:
                       }
                   });
 
+                  qemuInfoBtn = makeBtn("", "#1F4E5F", 11f, 12, 6, 6);
+                  qemuInfoBtn.setOnClickListener(v -> {
+                      new AlertDialog.Builder(this)
+                          .setTitle(isArabic ? "تفاصيل QEMU 11.1.3 المجهزة" : "Prepared QEMU 11.1.3 Details")
+                          .setMessage(readQemuInfo())
+                          .setPositiveButton(isArabic ? "حسناً" : "OK", null)
+                          .show();
+                  });
+
                   appKbBtn = makeBtn("", "#8957E5", 11f, 12, 6, 6);
                   appKbBtn.setOnClickListener(v -> {
                       appKeysBar.setVisibility(
@@ -392,12 +428,14 @@ jobs:
                   barRow.addView(runBtn);
                   barRow.addView(vmListBtn);
                   barRow.addView(settingsBtn);
+                  barRow.addView(qemuInfoBtn);
                   barRow.addView(appKbBtn);
                   barRow.addView(sysKbBtn);
                   barRow.addView(statusView);
                   barScroll.addView(barRow);
                   root.addView(barScroll);
 
+                  // حقل إدخال الأوامر والنصوص
                   cmdInput = new EditText(this);
                   cmdInput.setBackground(makeBox("#010409", "#30363D", 6, 1));
                   cmdInput.setTextColor(Color.parseColor("#3FB950"));
@@ -420,6 +458,7 @@ jobs:
                   });
                   root.addView(cmdInput);
 
+                  // شاشة الكمبيوتر باللمس المباشر للمؤشر
                   displayCanvas = new FrameLayout(this);
                   displayCanvas.setBackground(makeBox("#05070A", "#30363D", 10, 2));
                   LinearLayout.LayoutParams canLp = new LinearLayout.LayoutParams(
@@ -453,6 +492,7 @@ jobs:
 
                   root.addView(displayCanvas);
 
+                  // كيبورد التطبيق المدمج
                   appKeysBar = new LinearLayout(this);
                   appKeysBar.setOrientation(LinearLayout.HORIZONTAL);
                   appKeysBar.setBackground(makeBox("#161B22", "#30363D", 8, 1));
@@ -634,6 +674,7 @@ jobs:
                   langBtn.setText(isArabic ? "English" : "العربية");
                   vmListBtn.setText(isArabic ? "الآلات (" + vmList.size() + ")" : "VMs (" + vmList.size() + ")");
                   settingsBtn.setText(isArabic ? "الإعدادات" : "Settings");
+                  qemuInfoBtn.setText(isArabic ? "ملفات QEMU" : "QEMU Info");
                   appKbBtn.setText(isArabic ? "كيبورد" : "Keys");
                   sysKbBtn.setText(isArabic ? "لوحة النظام" : "System KB");
                   cmdInput.setHint(isArabic ? "اكتب أمراً أو نصاً هنا..." : "Type command or text...");
@@ -648,19 +689,16 @@ jobs:
                           ? (isArabic ? "إيقاف" : "Stop")
                           : (isArabic ? "تشغيل" : "Start"));
 
+                      String qemuTag = (isArabic ? " | QEMU: " : " | QEMU: ") + extractedQemuCount;
                       if (isRunning) {
-                          statusView.setText(
-                              (isArabic ? "نشط | ملفات QEMU: " : "Active | QEMU files: ") + extractedQemuCount
-                          );
+                          statusView.setText((isArabic ? "نشط" : "Running") + qemuTag);
                           screenCenterText.setText(
                               (isArabic ? "الآلة نشطة في وضع Landscape: " : "Active in Landscape: ")
                                   + p.name + "\n"
                                   + (isArabic ? "المس أي مكان لتحريك المؤشر" : "Tap anywhere to move pointer")
                           );
                       } else {
-                          statusView.setText(
-                              (isArabic ? "جاهز | ملفات QEMU: " : "Ready | QEMU files: ") + extractedQemuCount
-                          );
+                          statusView.setText((isArabic ? "جاهز" : "Ready") + qemuTag);
                           screenCenterText.setText(
                               isArabic
                                   ? "اضغط (تشغيل) لبدء الآلة أو (+) لإضافة آلة أخرى"
@@ -738,5 +776,5 @@ jobs:
       - name: Upload Linume APK
         uses: actions/upload-artifact@v4
         with:
-          name: linume-v1.0-vc5
+          name: linume-v1.0-vc5-complete
           path: app/build/outputs/apk/debug/app-debug.apk
