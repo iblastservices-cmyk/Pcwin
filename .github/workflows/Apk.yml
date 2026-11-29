@@ -116,7 +116,6 @@ jobs:
               <uses-permission android:name="android.permission.INTERNET" />
               <application
                   android:label="Linume"
-                  android:extractNativeLibs="true"
                   android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
                   <activity
                       android:name=".MainActivity"
@@ -129,6 +128,7 @@ jobs:
                   </activity>
                   <activity
                       android:name=".VmActivity"
+                      android:process=":vm"
                       android:screenOrientation="sensorLandscape"
                       android:configChanges="orientation|screenSize|keyboardHidden" />
               </application>
@@ -244,7 +244,6 @@ jobs:
 
               private lateinit var list: LinearLayout
               private lateinit var search: EditText
-              // الحزمة تحتوي محاكياً لـ ARM64 فقط
               private val archs = listOf("arm64")
 
               private fun t(en: String, ar: String) = if (Store.isArabic(this)) ar else en
@@ -259,6 +258,11 @@ jobs:
                       if (Store.isArabic(this)) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
                   buildUi()
                   reload()
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  if (::list.isInitialized) reload()
               }
 
               private fun buildUi() {
@@ -433,6 +437,7 @@ jobs:
           import android.graphics.Typeface
           import android.graphics.drawable.GradientDrawable
           import android.os.Bundle
+          import android.util.Log
           import android.view.Gravity
           import android.view.SurfaceHolder
           import android.view.SurfaceView
@@ -463,6 +468,22 @@ jobs:
                       ?: run { finish(); return }
                   buildUi()
                   log("Linume: ${vm.name} (${vm.arch}, ${vm.ram}MB, ${vm.cpu} CPU)")
+              }
+
+              override fun onPause() {
+                  Log.w("LinumeVM", "onPause running=$running")
+                  super.onPause()
+              }
+
+              override fun onStop() {
+                  Log.w("LinumeVM", "onStop running=$running")
+                  super.onStop()
+              }
+
+              override fun onDestroy() {
+                  Log.w("LinumeVM", "onDestroy isFinishing=$isFinishing running=$running")
+                  try { VMExecutor.stop() } catch (e: Throwable) { Log.w("LinumeVM", "stop on destroy: $e") }
+                  super.onDestroy()
               }
 
               override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -554,7 +575,6 @@ jobs:
                   if (!surfaceReady) { log("surface not ready yet"); return }
                   if (vm.arch != "arm64") { log("only arm64 is supported by the bundled emulator"); return }
 
-                  // أمر ARM64 فقط: الحزمة لا تحتوي محاكياً لـ x86
                   val args = mutableListOf(
                       "qemu-system-aarch64",
                       "-M", "virt",
@@ -574,8 +594,10 @@ jobs:
                   statusText.visibility = View.GONE
                   log("start: ${args.joinToString(" ")}")
                   thread {
+                      Log.w("LinumeVM", "VMExecutor.start begin")
                       val code = try { VMExecutor.start(args.toTypedArray()) }
-                      catch (e: Throwable) { log("error: $e"); -1000 }
+                      catch (e: Throwable) { Log.e("LinumeVM", "start error", e); -1000 }
+                      Log.w("LinumeVM", "VMExecutor.start returned $code")
                       runOnUiThread {
                           log("exited: $code")
                           running = false
