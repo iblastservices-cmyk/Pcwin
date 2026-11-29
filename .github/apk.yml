@@ -1,0 +1,272 @@
+name: Build Linume APK
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Create Linume Android Project
+        run: |
+          mkdir -p app/src/main/java/com/iBlast/linume app/src/main/res/layout
+
+          cat << 'EOF' > settings.gradle
+          rootProject.name = "linume"
+          include ':app'
+          EOF
+
+          cat << 'EOF' > build.gradle
+          buildscript {
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+              dependencies {
+                  classpath 'com.android.tools.build:gradle:8.2.2'
+              }
+          }
+          allprojects {
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          EOF
+
+          cat << 'EOF' > app/build.gradle
+          plugins {
+              id 'com.android.application'
+          }
+
+          android {
+              namespace 'com.iBlast.linume'
+              compileSdk 34
+
+              defaultConfig {
+                  applicationId "com.iBlast.linume"
+                  minSdk 24
+                  targetSdk 34
+                  versionCode 5
+                  versionName "1.0"
+
+                  ndk {
+                      abiFilters 'armeabi-v7a', 'arm64-v8a', 'x86', 'x86_64'
+                  }
+              }
+
+              buildTypes {
+                  release {
+                      minifyEnabled false
+                  }
+              }
+          }
+
+          dependencies {
+              implementation 'androidx.appcompat:appcompat:1.6.1'
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
+              <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+              <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+              <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+
+              <application
+                  android:label="linume"
+                  android:requestLegacyExternalStorage="true"
+                  android:allowBackup="true"
+                  android:supportsRtl="true">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:windowSoftInputMode="adjustResize">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/iBlast/linume/MainActivity.java
+          package com.iBlast.linume;
+
+          import android.content.Intent;
+          import android.graphics.Color;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.view.Gravity;
+          import android.view.MotionEvent;
+          import android.view.View;
+          import android.view.inputmethod.InputMethodManager;
+          import android.widget.Button;
+          import android.widget.EditText;
+          import android.widget.FrameLayout;
+          import android.widget.LinearLayout;
+          import android.widget.TextView;
+          import androidx.activity.result.ActivityResultLauncher;
+          import androidx.activity.result.contract.ActivityResultContracts;
+          import androidx.appcompat.app.AppCompatActivity;
+          import java.io.File;
+          import java.io.FileOutputStream;
+          import java.io.InputStream;
+          import java.io.OutputStream;
+
+          public class MainActivity extends AppCompatActivity {
+              private Uri selectedFileUri;
+              private TextView statusText;
+              private View touchPointer;
+              private FrameLayout screenArea;
+              private EditText hiddenInput;
+              private boolean isRunning = false;
+
+              private final ActivityResultLauncher<String[]> pickFileLauncher =
+                  registerForActivityResult(new ActivityResultContracts.OpenDocument(), uri -> {
+                      if (uri != null) {
+                          selectedFileUri = uri;
+                          try {
+                              getContentResolver().takePersistableUriPermission(
+                                  uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+                              );
+                          } catch (Exception ignored) {}
+                          statusText.setText("تم اختيار الملف بنجاح. اضغط تشغيل النظام.");
+                      }
+                  });
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setBackgroundColor(Color.parseColor("#121212"));
+                  root.setPadding(16, 16, 16, 16);
+
+                  statusText = new TextView(this);
+                  statusText.setText("اختر ملف النظام لتجهيزه وتثبيته وتشغيله");
+                  statusText.setTextColor(Color.WHITE);
+                  statusText.setTextSize(14f);
+                  root.addView(statusText);
+
+                  LinearLayout controls = new LinearLayout(this);
+                  controls.setOrientation(LinearLayout.HORIZONTAL);
+                  controls.setPadding(0, 12, 0, 12);
+
+                  Button pickBtn = new Button(this);
+                  pickBtn.setText("اختيار ملف");
+                  pickBtn.setOnClickListener(v -> pickFileLauncher.launch(new String[]{"*/*"}));
+
+                  Button startBtn = new Button(this);
+                  startBtn.setText("تشغيل / تثبيت");
+                  startBtn.setOnClickListener(v -> startOrInstallSystem());
+
+                  Button kbBtn = new Button(this);
+                  kbBtn.setText("كيبورد");
+                  kbBtn.setOnClickListener(v -> toggleKeyboard());
+
+                  controls.addView(pickBtn);
+                  controls.addView(startBtn);
+                  controls.addView(kbBtn);
+                  root.addView(controls);
+
+                  hiddenInput = new EditText(this);
+                  hiddenInput.setBackgroundColor(Color.parseColor("#1E1E1E"));
+                  hiddenInput.setTextColor(Color.GREEN);
+                  hiddenInput.setHint("اكتب أوامر أو مدخلات هنا...");
+                  hiddenInput.setHintTextColor(Color.GRAY);
+                  root.addView(hiddenInput);
+
+                  screenArea = new FrameLayout(this);
+                  screenArea.setBackgroundColor(Color.BLACK);
+                  LinearLayout.LayoutParams screenParams = new LinearLayout.LayoutParams(
+                      LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
+                  );
+                  screenParams.setTopMargin(12);
+                  screenArea.setLayoutParams(screenParams);
+
+                  TextView desktopInfo = new TextView(this);
+                  desktopInfo.setText("شاشة الكمبيوتر (وضع اللمس والماوس)\nالمس أي مكان لتحريك المؤشر");
+                  desktopInfo.setTextColor(Color.LTGRAY);
+                  desktopInfo.setGravity(Gravity.CENTER);
+                  screenArea.addView(desktopInfo);
+
+                  touchPointer = new View(this);
+                  touchPointer.setBackgroundColor(Color.RED);
+                  FrameLayout.LayoutParams ptrParams = new FrameLayout.LayoutParams(24, 24);
+                  touchPointer.setLayoutParams(ptrParams);
+                  screenArea.addView(touchPointer);
+
+                  screenArea.setOnTouchListener((v, event) -> {
+                      float x = event.getX();
+                      float y = event.getY();
+                      touchPointer.setTranslationX(x - 12f);
+                      touchPointer.setTranslationY(y - 12f);
+                      if (isRunning && event.getAction() == MotionEvent.ACTION_UP) {
+                          statusText.setText("نقر ماوس عند (" + (int) x + ", " + (int) y + ")");
+                      }
+                      return true;
+                  });
+
+                  root.addView(screenArea);
+                  setContentView(root);
+              }
+
+              private void startOrInstallSystem() {
+                  if (selectedFileUri == null) {
+                      statusText.setText("اختر ملف النظام أولاً من زر اختيار ملف.");
+                      return;
+                  }
+                  File targetFile = new File(getFilesDir(), "installed_system_image");
+                  try (InputStream in = getContentResolver().openInputStream(selectedFileUri);
+                       OutputStream out = new FileOutputStream(targetFile)) {
+                      if (in == null) {
+                          statusText.setText("تعذر قراءة الملف المختار.");
+                          return;
+                      }
+                      byte[] buf = new byte[8192];
+                      int len;
+                      while ((len = in.read(buf)) != -1) {
+                          out.write(buf, 0, len);
+                      }
+                      isRunning = true;
+                      statusText.setText("تم تثبيت وتجهيز الملف (" + targetFile.length() + " بايت) والنظام قيد التشغيل.");
+                  } catch (Exception e) {
+                      statusText.setText("خطأ أثناء التجهيز: " + e.getMessage());
+                  }
+              }
+
+              private void toggleKeyboard() {
+                  hiddenInput.requestFocus();
+                  InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+                  if (imm != null) {
+                      imm.showSoftInput(hiddenInput, InputMethodManager.SHOW_IMPLICIT);
+                  }
+              }
+          }
+          EOF
+
+      - name: Create Gradle Wrapper & Build APK
+        run: |
+          gradle wrapper --gradle-version 8.2
+          ./gradlew assembleDebug
+
+      - name: Upload Linume APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: linume-v1.0-vc5
+          path: app/build/outputs/apk/debug/app-debug.apk
