@@ -17,6 +17,21 @@ jobs:
       - name: Checkout Linume
         uses: actions/checkout@v4
 
+      - name: Prepare BIOS
+        run: |
+          mkdir -p app/src/main/assets/qemu
+          if [ -f bios_bin-1_10_0.gz ]; then
+            gunzip -c bios_bin-1_10_0.gz > app/src/main/assets/qemu/bios.bin
+          elif [ -f bios.bin-1.10.0 ]; then
+            cp bios.bin-1.10.0 app/src/main/assets/qemu/bios.bin
+          else
+            curl -fL --retry 3 -o bios.bin.gz \
+              "https://www.seabios.org/downloads/bios.bin-1.10.0.gz" \
+              && gunzip -c bios.bin.gz > app/src/main/assets/qemu/bios.bin \
+              || echo "::warning::BIOS not available"
+          fi
+          ls -la app/src/main/assets/qemu/
+
       - name: Checkout libqemu-build
         uses: actions/checkout@v4
         with:
@@ -47,14 +62,12 @@ jobs:
           rm -rf app/src/main/jniLibs
           mkdir -p app/src/main/jniLibs/{arm64-v8a,armeabi-v7a,x86_64,x86}
 
-          # 1) مكتبات Limbo: المجلد يحدد المعمارية
           for abi in arm64-v8a armeabi-v7a x86_64 x86; do
             find limbo-src -type d -name "$abi" | while read -r d; do
               find "$d" -maxdepth 1 -name "*.so" -exec cp -n {} "app/src/main/jniLibs/$abi/" \;
             done
           done
 
-          # 2) مكتبات libqemu-build: تُصنَّف حسب بنية الملف الفعلية
           while IFS= read -r f; do
             info=$(file -b "$f")
             case "$info" in
@@ -67,10 +80,7 @@ jobs:
             cp -n "$f" "app/src/main/jniLibs/$dst/"
           done < <(find libqemu-build -type f \( -name "*.so" -o -name "*.so.*" -o -path "*build/out*" \) 2>/dev/null)
 
-          # احذف المجلدات الفارغة حتى لا تُعرض معماريات غير موجودة
           find app/src/main/jniLibs -mindepth 1 -maxdepth 1 -type d -empty -delete
-
-          echo "=== jniLibs ==="
           find app/src/main/jniLibs -type f | sort
           if [ -z "$(find app/src/main/jniLibs -type f 2>/dev/null)" ]; then
             echo "::warning::No native libraries found; APK will have no emulator"
@@ -204,13 +214,13 @@ jobs:
                   prefs(ctx).edit().putString("vms", arr.toString()).apply()
               }
 
-              fun isArabic(ctx: Context) = prefs(ctx).getBoolean("ar", true)
+              fun isArabic(ctx: Context) = prefs(ctx).getBoolean("ar", false)
 
               fun toggleLanguage(ctx: Context) {
                   prefs(ctx).edit().putBoolean("ar", !isArabic(ctx)).apply()
               }
 
-              fun isDark(ctx: Context) = prefs(ctx).getBoolean("dark", true)
+              fun isDark(ctx: Context) = prefs(ctx).getBoolean("dark", false)
 
               fun toggleTheme(ctx: Context) {
                   prefs(ctx).edit().putBoolean("dark", !isDark(ctx)).apply()
@@ -288,15 +298,17 @@ jobs:
                       setTextColor(Theme.text(this@MainActivity))
                   }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
 
+                  // زر الوضع: شمس في الوضع الداكن للتحويل إلى الأبيض، وقمر في الوضع الأبيض للتحويل إلى الداكن
                   bar.addView(Button(this).apply {
-                      text = if (VmStore.isDark(this@MainActivity)) t("White", "أبيض") else t("Dark", "داكن")
+                      text = if (VmStore.isDark(this@MainActivity)) "\u2600" else "\u263E"
+                      textSize = 18f
                       setTextColor(Theme.text(this@MainActivity))
                       background = roundBg(Theme.btn(this@MainActivity))
                       setOnClickListener {
                           VmStore.toggleTheme(this@MainActivity)
                           recreate()
                       }
-                  })
+                  }, LinearLayout.LayoutParams(dp(56), dp(56)).apply { setMargins(dp(8), 0, 0, 0) })
 
                   bar.addView(Button(this).apply {
                       text = if (VmStore.isArabic(this@MainActivity)) "EN" else "عربي"
@@ -483,6 +495,8 @@ jobs:
 
           import android.app.Activity
           import android.app.AlertDialog
+          import android.content.ClipData
+          import android.content.ClipboardManager
           import android.content.Context
           import android.graphics.Color
           import android.graphics.Typeface
@@ -682,7 +696,12 @@ jobs:
                   }
                   AlertDialog.Builder(this)
                       .setView(ScrollView(this).apply { addView(tv) })
-                      .setPositiveButton(t("Close", "إغلاق"), null)
+                      .setPositiveButton(t("Copy", "نسخ")) { _, _ ->
+                          val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                          cm.setPrimaryClip(ClipData.newPlainText("Linume log", logBuf.toString()))
+                          Toast.makeText(this, t("Copied", "تم النسخ"), Toast.LENGTH_SHORT).show()
+                      }
+                      .setNegativeButton(t("Close", "إغلاق"), null)
                       .show()
               }
 
@@ -707,7 +726,6 @@ jobs:
                   }
               }
 
-              // المعمارية المطلوبة: auto يقرأ معمارية الجهاز نفسه
               private fun wantedArch(): String {
                   if (vm.arch != "auto") return vm.arch
                   return when (Build.SUPPORTED_ABIS.firstOrNull() ?: "") {
@@ -719,7 +737,6 @@ jobs:
                   }
               }
 
-              // يطابق المعمارية مع اسم المحاكي داخل Limbo/QEMU
               private fun emulatorKeywords(arch: String) = when (arch) {
                   "arm64" -> listOf("aarch64")
                   "arm" -> listOf("arm")
@@ -734,7 +751,6 @@ jobs:
                       ?.filter { it.name.startsWith("libqemu") && it.name.endsWith(".so") }
                       ?: return null
                   val keys = emulatorKeywords(wantedArch())
-                  // أولاً المحاكي المطابق للمعمارية، وإلا أي محاكي متوفر
                   return all.firstOrNull { f -> keys.any { f.name.contains(it) } } ?: all.firstOrNull()
               }
 
@@ -831,7 +847,7 @@ jobs:
           gradle assembleDebug --stacktrace --no-daemon > build.log 2>&1
           code=$?
           if [ $code -ne 0 ]; then
-            echo "=== Compile/Gradle errors ==="
+            echo "=== Errors ==="
             grep -nE "^e:|error:|What went wrong|FAILURE" build.log | head -n 80
             echo "=== Last 120 lines ==="
             tail -n 120 build.log
