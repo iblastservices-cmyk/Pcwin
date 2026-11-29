@@ -11,43 +11,40 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
 
     steps:
-      - name: Checkout
+      - name: Checkout Linume
         uses: actions/checkout@v4
 
-      - name: Get Limbo native libraries
+      - name: Checkout libqemu-build
+        uses: actions/checkout@v4
+        with:
+          repository: cloudbase/libqemu-build
+          path: libqemu-build
+
+      - name: Build QEMU libraries (best effort)
+        working-directory: libqemu-build
         run: |
-          rm -rf limbo-src
-          mkdir -p limbo-src
+          chmod +x build.sh
+          sed -i 's/docker run -ti/docker run/g' build.sh
+          ./build.sh || echo "::warning::libqemu-build failed"
 
-          if [ -f limbo.zip ]; then
-            echo "Using limbo.zip from repo"
-            unzip -q limbo.zip -d limbo-src
-          else
-            echo "limbo.zip not found, downloading Limbo APK"
-            curl -fL --retry 3 -o limbo.apk \
-              "https://github.com/limboemu/limbo/releases/download/v4.1.0-LimboEmulator/limbo-android-arm-release-ARM-4.1.0.apk"
-            unzip -q limbo.apk -d limbo-src
-          fi
-
-          echo "=== lib folders found ==="
-          find limbo-src -type d -path "*lib/*" -maxdepth 4
-
-          for abi in arm64-v8a armeabi-v7a; do
-            src=$(find limbo-src -type d -name "$abi" | head -n 1)
-            if [ -z "$src" ]; then
-              echo "::error::$abi folder not found"
-              exit 1
+      - name: Collect native libraries into jniLibs
+        run: |
+          rm -rf app/src/main/jniLibs
+          mkdir -p app/src/main/jniLibs/arm64-v8a
+          count=0
+          while IFS= read -r so; do
+            if file "$so" | grep -q "ARM aarch64"; then
+              cp -n "$so" app/src/main/jniLibs/arm64-v8a/
+              count=$((count+1))
             fi
-            mkdir -p "app/src/main/jniLibs/$abi"
-            find "$src" -name "*.so" -exec cp {} "app/src/main/jniLibs/$abi/" \;
-            echo "$abi: $(ls "app/src/main/jniLibs/$abi" | wc -l) files copied"
-          done
-
-          echo "=== jniLibs ==="
-          find app/src/main/jniLibs -type f
+          done < <(find libqemu-build/build/out -type f -name "*.so" 2>/dev/null)
+          echo "Copied $count Android arm64 .so files"
+          if [ "$count" -eq 0 ]; then
+            echo "::warning::No Android arm64 libraries produced; APK will build without emulator"
+          fi
 
       - name: Create project files
         run: |
@@ -205,8 +202,9 @@ jobs:
           class MainActivity : Activity() {
 
               private lateinit var list: LinearLayout
+              private lateinit var search: EditText
               private val vms = mutableListOf<Vm>()
-              private val archs = listOf("arm64", "arm")
+              private val archs = listOf("auto", "arm64", "arm", "x86_64", "x86")
 
               private fun t(en: String, ar: String) = if (VmStore.isArabic(this)) ar else en
               private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -260,6 +258,23 @@ jobs:
                   }, LinearLayout.LayoutParams(dp(56), dp(56)).apply { setMargins(dp(8), 0, 0, 0) })
                   root.addView(bar)
 
+                  search = EditText(this).apply {
+                      hint = t("Search machines", "بحث عن الآلات")
+                      setHintTextColor(Color.GRAY)
+                      setTextColor(Color.WHITE)
+                      isSingleLine = true
+                      background = roundBg(Color.rgb(34, 34, 46), 12)
+                      setPadding(dp(16), dp(12), dp(16), dp(12))
+                      addTextChangedListener(object : android.text.TextWatcher {
+                          override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                          override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) { filter(s?.toString() ?: "") }
+                          override fun afterTextChanged(s: android.text.Editable?) {}
+                      })
+                  }
+                  root.addView(search, LinearLayout.LayoutParams(
+                      ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                  ).apply { setMargins(0, dp(14), 0, 0) })
+
                   list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
                   root.addView(ScrollView(this).apply { addView(list) },
                       LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f).apply {
@@ -269,21 +284,33 @@ jobs:
                   setContentView(root)
               }
 
-              private fun reload() {
+              private fun filter(query: String) {
+                  reload(query.trim())
+              }
+
+              private fun reload(query: String = "") {
                   vms.clear()
                   vms.addAll(VmStore.load(this))
                   list.removeAllViews()
 
-                  if (vms.isEmpty()) {
+                  val shown = vms.filter {
+                      query.isEmpty() || it.name.contains(query, ignoreCase = true) ||
+                          it.arch.contains(query, ignoreCase = true)
+                  }
+
+                  if (shown.isEmpty()) {
                       list.addView(TextView(this).apply {
-                          text = t("No machines yet. Press + to add one.", "لا توجد آلات بعد. اضغط + لإضافة آلة.")
+                          text = if (vms.isEmpty())
+                              t("No machines yet. Press + to add one.", "لا توجد آلات بعد. اضغط + لإضافة آلة.")
+                          else
+                              t("No results", "لا توجد نتائج")
                           setTextColor(Color.GRAY)
                           gravity = Gravity.CENTER
                           setPadding(0, dp(80), 0, 0)
                       })
                   }
 
-                  vms.forEach { vm ->
+                  shown.forEach { vm ->
                       val card = LinearLayout(this).apply {
                           orientation = LinearLayout.VERTICAL
                           background = roundBg(Color.rgb(34, 34, 46), 16)
@@ -334,7 +361,7 @@ jobs:
                       .setPositiveButton(t("Yes", "نعم")) { _, _ ->
                           vms.removeAll { it.id == vm.id }
                           VmStore.save(this, vms)
-                          reload()
+                          reload(search.text.toString().trim())
                       }
                       .setNegativeButton(t("No", "لا"), null)
                       .show()
@@ -351,7 +378,7 @@ jobs:
                   }
                   val arch = Spinner(this).apply {
                       adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, archs)
-                      setSelection(archs.indexOf(existing?.arch ?: "arm64").coerceAtLeast(0))
+                      setSelection(archs.indexOf(existing?.arch ?: "auto").coerceAtLeast(0))
                   }
                   val ram = EditText(this).apply {
                       hint = t("RAM (MB)", "الذاكرة (MB)")
@@ -384,7 +411,7 @@ jobs:
                           if (existing == null) vms.add(vm)
                           else vms[vms.indexOfFirst { it.id == existing.id }] = vm
                           VmStore.save(this, vms)
-                          reload()
+                          reload(search.text.toString().trim())
                       }
                       .setNegativeButton(t("Cancel", "إلغاء"), null)
                       .show()
@@ -620,16 +647,18 @@ jobs:
                   }
               }
 
-              private fun emulatorName() = when (vm.arch) {
-                  "arm64" -> "libqemu-system-aarch64.so"
-                  "arm" -> "libqemu-system-arm.so"
-                  else -> "libqemu-system-aarch64.so"
+              private fun findEmulator(): File? {
+                  val dir = File(applicationInfo.nativeLibraryDir)
+                  return dir.listFiles()
+                      ?.filter { it.name.startsWith("libqemu") && it.name.endsWith(".so") }
+                      ?.sortedBy { if (it.name.contains("aarch64")) 0 else 1 }
+                      ?.firstOrNull()
               }
 
               private fun startVm() {
-                  val bin = File(applicationInfo.nativeLibraryDir, emulatorName())
-                  if (!bin.exists()) {
-                      log("Emulator not found: ${bin.name}")
+                  val bin = findEmulator()
+                  if (bin == null) {
+                      log("No QEMU binary found in nativeLibraryDir")
                       statusText.text = t("Emulator not installed", "المحاكي غير مثبت")
                       return
                   }
