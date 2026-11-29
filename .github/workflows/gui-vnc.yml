@@ -15,10 +15,10 @@ jobs:
     timeout-minutes: 310
 
     steps:
-      - name: Install XFCE, VNC, noVNC, and cloudflared
+      - name: Install XFCE, VNC, noVNC, Onboard, and cloudflared
         run: |
           sudo apt-get update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y xfce4 xfce4-terminal x11vnc xvfb novnc websockify curl
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y xfce4 xfce4-terminal x11vnc xvfb novnc websockify curl onboard
           curl -sSL -o cloudflared.deb https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64.deb
           sudo dpkg -i cloudflared.deb
 
@@ -33,6 +33,7 @@ jobs:
           EOF
           startxfce4 >/dev/null 2>&1 &
           sleep 3
+          onboard >/dev/null 2>&1 &
           x11vnc -display :1 -nopw -forever -shared -bg -o ~/.vnc/x11vnc.log
           websockify --web=/usr/share/novnc/ 6080 localhost:5900 > novnc.log 2>&1 &
           sleep 2
@@ -48,7 +49,7 @@ jobs:
           DOMAIN=$(grep -oE "https://[a-zA-Z0-9-]+\.trycloudflare\.com" cf.log | head -n 1)
           echo "=================================================="
           if [ -n "$DOMAIN" ]; then
-            echo "LINK_FOUND: ${DOMAIN}/vnc.html?scaling=remote&resize=remote&autoconnect=true"
+            echo "LINK_FOUND: ${DOMAIN}/vnc.html?scaling=remote&resize=remote&autoconnect=true&show_dot=true"
           else
             echo "لم يتم العثور على الرابط تلقائياً، راجع السجل أعلاه للبحث عن trycloudflare.com"
           fi
