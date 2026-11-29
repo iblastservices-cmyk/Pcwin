@@ -99,6 +99,7 @@ jobs:
                   <activity
                       android:name=".MainActivity"
                       android:exported="true"
+                      android:screenOrientation="landscape"
                       android:windowSoftInputMode="adjustResize">
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
@@ -151,57 +152,44 @@ jobs:
                   LinearLayout root = new LinearLayout(this);
                   root.setOrientation(LinearLayout.VERTICAL);
                   root.setBackgroundColor(Color.parseColor("#0D1117"));
-                  root.setPadding(20, 20, 20, 20);
+                  root.setPadding(16, 12, 16, 12);
 
-                  // شريط علوي باسم التطبيق
-                  LinearLayout header = new LinearLayout(this);
-                  header.setOrientation(LinearLayout.HORIZONTAL);
-                  header.setGravity(Gravity.CENTER_VERTICAL);
-                  header.setBackground(makeBox("#161B22", "#30363D", 10, 2));
-                  header.setPadding(24, 18, 24, 18);
+                  // شريط علوي مدمج مع أزرار التحكم لوضع Landscape
+                  LinearLayout topBar = new LinearLayout(this);
+                  topBar.setOrientation(LinearLayout.HORIZONTAL);
+                  topBar.setGravity(Gravity.CENTER_VERTICAL);
+                  topBar.setBackground(makeBox("#161B22", "#30363D", 8, 1));
+                  topBar.setPadding(16, 10, 16, 10);
 
                   TextView titleView = new TextView(this);
                   titleView.setText("LINUME");
                   titleView.setTextColor(Color.WHITE);
-                  titleView.setTextSize(18f);
+                  titleView.setTextSize(16f);
                   titleView.setTypeface(Typeface.DEFAULT_BOLD);
+                  topBar.addView(titleView);
 
                   TextView badgeView = new TextView(this);
-                  badgeView.setText("  v1.0 • ARM7");
+                  badgeView.setText("  v1.0 • LANDSCAPE");
                   badgeView.setTextColor(Color.parseColor("#3FB950"));
-                  badgeView.setTextSize(13f);
+                  badgeView.setTextSize(12f);
+                  topBar.addView(badgeView);
 
-                  header.addView(titleView);
-                  header.addView(badgeView);
-                  root.addView(header);
-
-                  // شريط الحالة
                   statusText = new TextView(this);
-                  statusText.setText("اختر ملف النظام لتجهيزه وتثبيته وتشغيله.");
-                  statusText.setTextColor(Color.parseColor("#E6EDF3"));
-                  statusText.setTextSize(14f);
-                  statusText.setBackground(makeBox("#161B22", "#21262D", 8, 1));
-                  statusText.setPadding(20, 14, 20, 14);
-                  LinearLayout.LayoutParams statusParams = new LinearLayout.LayoutParams(
-                      LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+                  statusText.setText("   اختر ملف النظام للبدء");
+                  statusText.setTextColor(Color.parseColor("#8B949E"));
+                  statusText.setTextSize(12f);
+                  statusText.setSingleLine(true);
+                  LinearLayout.LayoutParams stParams = new LinearLayout.LayoutParams(
+                      0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
                   );
-                  statusParams.topMargin = 14;
-                  statusText.setLayoutParams(statusParams);
-                  root.addView(statusText);
+                  statusText.setLayoutParams(stParams);
+                  topBar.addView(statusText);
 
-                  // شريط الأزرار
                   HorizontalScrollView scrollBar = new HorizontalScrollView(this);
-                  scrollBar.setFillViewport(true);
-                  LinearLayout.LayoutParams barParams = new LinearLayout.LayoutParams(
-                      LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-                  );
-                  barParams.topMargin = 14;
-                  scrollBar.setLayoutParams(barParams);
-
                   LinearLayout controls = new LinearLayout(this);
                   controls.setOrientation(LinearLayout.HORIZONTAL);
 
-                  Button pickBtn = makeActionButton("اختيار ملف", "#1F6FEB");
+                  Button pickBtn = makeActionButton("ملف", "#1F6FEB");
                   pickBtn.setOnClickListener(v -> {
                       Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
                       intent.addCategory(Intent.CATEGORY_OPENABLE);
@@ -209,7 +197,7 @@ jobs:
                       startActivityForResult(intent, PICK_FILE_CODE);
                   });
 
-                  Button startBtn = makeActionButton("تثبيت وتشغيل", "#238636");
+                  Button startBtn = makeActionButton("تشغيل", "#238636");
                   startBtn.setOnClickListener(v -> startOrInstallSystem());
 
                   Button kbBtn = makeActionButton("كيبورد", "#D29922");
@@ -219,38 +207,38 @@ jobs:
                   controls.addView(startBtn);
                   controls.addView(kbBtn);
                   scrollBar.addView(controls);
-                  root.addView(scrollBar);
+                  topBar.addView(scrollBar);
+                  root.addView(topBar);
 
-                  // حقل إدخال الأوامر
+                  // صف سفلي: شاشة العرض الكبيرة في اليسار + حقل الأوامر
                   hiddenInput = new EditText(this);
-                  hiddenInput.setBackground(makeBox("#010409", "#30363D", 8, 1));
+                  hiddenInput.setBackground(makeBox("#010409", "#30363D", 6, 1));
                   hiddenInput.setTextColor(Color.parseColor("#3FB950"));
                   hiddenInput.setHintTextColor(Color.parseColor("#8B949E"));
-                  hiddenInput.setHint("اكتب الأوامر أو النصوص هنا...");
-                  hiddenInput.setTextSize(14f);
-                  hiddenInput.setPadding(20, 16, 20, 16);
+                  hiddenInput.setHint("أمر أو نص...");
+                  hiddenInput.setTextSize(13f);
+                  hiddenInput.setSingleLine(true);
+                  hiddenInput.setPadding(14, 8, 14, 8);
                   LinearLayout.LayoutParams inputParams = new LinearLayout.LayoutParams(
                       LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
                   );
-                  inputParams.topMargin = 14;
+                  inputParams.topMargin = 8;
                   hiddenInput.setLayoutParams(inputParams);
                   root.addView(hiddenInput);
 
-                  // شاشة الكمبيوتر ومؤشر الماوس
                   screenArea = new FrameLayout(this);
-                  screenArea.setBackground(makeBox("#05070A", "#30363D", 12, 2));
+                  screenArea.setBackground(makeBox("#05070A", "#30363D", 10, 2));
                   LinearLayout.LayoutParams screenParams = new LinearLayout.LayoutParams(
                       LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
                   );
-                  screenParams.topMargin = 16;
+                  screenParams.topMargin = 8;
                   screenArea.setLayoutParams(screenParams);
 
                   desktopInfo = new TextView(this);
-                  desktopInfo.setText("شاشة الكمبيوتر (وضع اللمس والماوس)\nالمس أو اسحب لتحريك المؤشر");
+                  desktopInfo.setText("شاشة الكمبيوتر الأفقية (LANDSCAPE)\nالمس أو اسحب لتحريك المؤشر");
                   desktopInfo.setTextColor(Color.parseColor("#8B949E"));
                   desktopInfo.setTextSize(15f);
                   desktopInfo.setGravity(Gravity.CENTER);
-                  desktopInfo.setPadding(24, 24, 24, 24);
                   screenArea.addView(desktopInfo);
 
                   GradientDrawable dotDrawable = new GradientDrawable();
@@ -260,17 +248,17 @@ jobs:
 
                   touchPointer = new View(this);
                   touchPointer.setBackground(dotDrawable);
-                  FrameLayout.LayoutParams ptrParams = new FrameLayout.LayoutParams(44, 44);
+                  FrameLayout.LayoutParams ptrParams = new FrameLayout.LayoutParams(42, 42);
                   touchPointer.setLayoutParams(ptrParams);
                   screenArea.addView(touchPointer);
 
                   screenArea.setOnTouchListener((v, event) -> {
                       float x = event.getX();
                       float y = event.getY();
-                      touchPointer.setTranslationX(x - 22f);
-                      touchPointer.setTranslationY(y - 22f);
+                      touchPointer.setTranslationX(x - 21f);
+                      touchPointer.setTranslationY(y - 21f);
                       if (isRunning && event.getAction() == MotionEvent.ACTION_UP) {
-                          statusText.setText("نقر عند (" + (int) x + ", " + (int) y + ")");
+                          statusText.setText("   نقر (" + (int) x + ", " + (int) y + ")");
                       }
                       return true;
                   });
@@ -290,7 +278,7 @@ jobs:
                                   selectedFileUri, Intent.FLAG_GRANT_READ_URI_PERMISSION
                               );
                           } catch (Exception ignored) {}
-                          statusText.setText("تم اختيار ملف النظام. اضغط (تثبيت وتشغيل).");
+                          statusText.setText("   تم اختيار الملف");
                           statusText.setTextColor(Color.parseColor("#58A6FF"));
                       }
                   }
@@ -309,22 +297,22 @@ jobs:
                   Button btn = new Button(this);
                   btn.setText(text);
                   btn.setTextColor(Color.WHITE);
-                  btn.setTextSize(13f);
+                  btn.setTextSize(12f);
                   btn.setTypeface(Typeface.DEFAULT_BOLD);
-                  btn.setBackground(makeBox(hexColor, hexColor, 8, 1));
+                  btn.setBackground(makeBox(hexColor, hexColor, 6, 1));
                   btn.setAllCaps(false);
                   LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                       LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
                   );
-                  params.setMarginEnd(14);
+                  params.setMarginStart(8);
                   btn.setLayoutParams(params);
-                  btn.setPadding(28, 16, 28, 16);
+                  btn.setPadding(18, 8, 18, 8);
                   return btn;
               }
 
               private void startOrInstallSystem() {
                   if (selectedFileUri == null) {
-                      statusText.setText("اختر ملف النظام أولاً من زر (اختيار ملف).");
+                      statusText.setText("   اختر ملفاً أولاً");
                       statusText.setTextColor(Color.parseColor("#F85149"));
                       return;
                   }
@@ -332,7 +320,7 @@ jobs:
                   try (InputStream in = getContentResolver().openInputStream(selectedFileUri);
                        OutputStream out = new FileOutputStream(targetFile)) {
                       if (in == null) {
-                          statusText.setText("تعذر قراءة الملف المختار.");
+                          statusText.setText("   تعذر قراءة الملف");
                           return;
                       }
                       byte[] buf = new byte[8192];
@@ -341,11 +329,11 @@ jobs:
                           out.write(buf, 0, len);
                       }
                       isRunning = true;
-                      statusText.setText("تم التجهيز (" + targetFile.length() + " بايت) والنظام نشط.");
+                      statusText.setText("   جاهز (" + targetFile.length() + " B)");
                       statusText.setTextColor(Color.parseColor("#3FB950"));
-                      desktopInfo.setText("النظام جاهز على الشاشة\nالمس أو اسحب لتحريك المؤشر");
+                      desktopInfo.setText("النظام جاهز في وضع العرض الأفقي\nالمس أو اسحب لتحريك المؤشر");
                   } catch (Exception e) {
-                      statusText.setText("خطأ أثناء التجهيز: " + e.getMessage());
+                      statusText.setText("   خطأ: " + e.getMessage());
                       statusText.setTextColor(Color.parseColor("#F85149"));
                   }
               }
