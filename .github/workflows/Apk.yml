@@ -20,34 +20,25 @@ jobs:
       - name: Extract Limbo ZIP into jniLibs
         run: |
           if [ ! -f limbo.zip ]; then
-            echo "::warning::limbo.zip not found; APK will build without QEMU"
-            exit 0
-          fi
-          rm -rf limbo-extracted
-          unzip -q limbo.zip -d limbo-extracted
-
-          # انسخ كل ملفات .so إلى مجلد ABI المقابل
-          for abi in arm64-v8a armeabi-v7a x86_64 x86; do
-            src=$(find limbo-extracted -type d -name "$abi" | head -n 1)
-            if [ -n "$src" ]; then
-              mkdir -p "app/src/main/jniLibs/$abi"
-              cp "$src"/*.so "app/src/main/jniLibs/$abi/" 2>/dev/null || true
-              echo "Copied $abi: $(ls app/src/main/jniLibs/$abi | wc -l) files"
-            fi
-          done
-
-          # انسخ ملفات BIOS/الدعم إن وجدت
-          bios=$(find limbo-extracted -type d -iname "bios*" | head -n 1)
-          if [ -n "$bios" ]; then
-            mkdir -p app/src/main/assets/qemu
-            cp -r "$bios"/. app/src/main/assets/qemu/
+            echo "::warning::limbo.zip not found; APK will build without emulator"
+          else
+            rm -rf limbo-extracted
+            unzip -q limbo.zip -d limbo-extracted
+            for abi in arm64-v8a armeabi-v7a; do
+              src="limbo-extracted/lib/lib/$abi"
+              if [ -d "$src" ]; then
+                mkdir -p "app/src/main/jniLibs/$abi"
+                cp "$src"/*.so "app/src/main/jniLibs/$abi/"
+                echo "$abi: $(ls "$src" | wc -l) files"
+              else
+                echo "::warning::$src not found"
+              fi
+            done
           fi
 
       - name: Create project files
         run: |
           mkdir -p app/src/main/java/com/iBlast/linume
-          mkdir -p app/src/main/jniLibs
-          mkdir -p app/src/main/assets/qemu
 
           cat > settings.gradle.kts <<'EOF'
           pluginManagement {
@@ -202,7 +193,7 @@ jobs:
 
               private lateinit var list: LinearLayout
               private val vms = mutableListOf<Vm>()
-              private val archs = listOf("x86_64", "x86", "arm64", "arm")
+              private val archs = listOf("arm64", "arm")
 
               private fun t(en: String, ar: String) = if (VmStore.isArabic(this)) ar else en
               private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -347,7 +338,7 @@ jobs:
                   }
                   val arch = Spinner(this).apply {
                       adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, archs)
-                      setSelection(archs.indexOf(existing?.arch ?: "x86_64").coerceAtLeast(0))
+                      setSelection(archs.indexOf(existing?.arch ?: "arm64").coerceAtLeast(0))
                   }
                   val ram = EditText(this).apply {
                       hint = t("RAM (MB)", "الذاكرة (MB)")
@@ -616,13 +607,11 @@ jobs:
                   }
               }
 
-              // أسماء المحاكيات كما تظهر في ملف Limbo
+              // المحاكي حسب المعمارية: ملفات Limbo الحالية تحتوي arm64 و arm فقط
               private fun emulatorName() = when (vm.arch) {
-                  "x86_64" -> "libqemu-system-x86_64.so"
-                  "x86" -> "libqemu-system-i386.so"
                   "arm64" -> "libqemu-system-aarch64.so"
                   "arm" -> "libqemu-system-arm.so"
-                  else -> "libqemu-system-x86_64.so"
+                  else -> "libqemu-system-aarch64.so"
               }
 
               private fun startVm() {
