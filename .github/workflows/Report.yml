@@ -1,0 +1,47 @@
+name: Report LimboEmulatorPlus paths
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout LimboEmulatorPlus
+        uses: actions/checkout@v4
+        with:
+          repository: QwQIsHidden/LimboEmulatorPlus
+          path: limbo
+
+      - name: Write path report
+        run: |
+          cd limbo
+          {
+            echo "# Paths in QwQIsHidden/LimboEmulatorPlus"
+            echo "Generated: $(date -u)"
+            echo
+            echo "## All files"
+            find . -path ./.git -prune -o -type f -print | sort
+            echo
+            echo "## Native libraries (.so)"
+            find . -path ./.git -prune -o -name "*.so" -print | sort
+            echo
+            echo "## Asset folders"
+            find . -path ./.git -prune -o -type d -iname "*assets*" -print | sort
+            echo
+            echo "## Gradle / build files"
+            find . -path ./.git -prune -o \( -name "*.gradle*" -o -name "AndroidManifest.xml" \) -print | sort
+            echo
+            echo "## Top-level layout"
+            ls -la
+          } > ../limbo-paths.txt
+          cat ../limbo-paths.txt
+
+      - name: Upload report
+        uses: actions/upload-artifact@v4
+        with:
+          name: limbo-paths-report
+          path: limbo-paths.txt
