@@ -1,47 +1,52 @@
-name: Report LimboEmulatorPlus paths
+name: Build Android 4.4 for GT-S5570i
 
 on:
-  workflow_dispatch:
-
-permissions:
-  contents: read
+  workflow_dispatch: # Allows manual trigger from the Actions tab
 
 jobs:
-  report:
+  build:
     runs-on: ubuntu-latest
+    container:
+      image: ubuntu:14.04 # Provides legacy GCC, Python 2.7, and OpenJDK 7
+
     steps:
-      - name: Checkout LimboEmulatorPlus
-        uses: actions/checkout@v4
-        with:
-          repository: QwQIsHidden/LimboEmulatorPlus
-          path: limbo
-
-      - name: Write path report
+      - name: Maximize Disk Space
         run: |
-          cd limbo
-          {
-            echo "# Paths in QwQIsHidden/LimboEmulatorPlus"
-            echo "Generated: $(date -u)"
-            echo
-            echo "## All files"
-            find . -path ./.git -prune -o -type f -print | sort
-            echo
-            echo "## Native libraries (.so)"
-            find . -path ./.git -prune -o -name "*.so" -print | sort
-            echo
-            echo "## Asset folders"
-            find . -path ./.git -prune -o -type d -iname "*assets*" -print | sort
-            echo
-            echo "## Gradle / build files"
-            find . -path ./.git -prune -o \( -name "*.gradle*" -o -name "AndroidManifest.xml" \) -print | sort
-            echo
-            echo "## Top-level layout"
-            ls -la
-          } > ../limbo-paths.txt
-          cat ../limbo-paths.txt
+          rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android
+          df -h
 
-      - name: Upload report
+      - name: Install Build Dependencies
+        run: |
+          apt-get update
+          apt-get install -y git-core gnupg flex bison gperf build-essential \
+            zip curl zlib1g-dev gcc-multilib g++-multilib libc6-dev-i386 \
+            lib32ncurses5-dev x11proto-core-dev libx11-dev lib32z-dev ccache \
+            libgl1-mesa-dev libxml2-utils xsltproc unzip openjdk-7-jdk python
+
+      - name: Install Repo Tool
+        run: |
+          mkdir -p /usr/local/bin
+          curl https://googleapis.com -o /usr/local/bin/repo
+          chmod a+x /usr/local/bin/repo
+          git config --global user.name "Builder"
+          git config --global user.email "builder@example.com"
+
+      - name: Sync ROM Source
+        run: |
+          mkdir -p ~/android && cd ~/android
+          # Replace with your chosen CM11 / KitKat manifest URL and branch
+          repo init -u https://github.com -b cm-11.0 --depth=1
+          # Add your GT-S5570i local_manifests here before syncing
+          repo sync -c -j$(nproc --all) --force-sync --no-clone-bundle --no-tags
+
+      - name: Compile ROM
+        run: |
+          cd ~/android
+          source build/envsetup.sh
+          brunch tassve # Common codename for GT-S5570i (verify against your device tree)
+
+      - name: Upload Built ROM
         uses: actions/upload-artifact@v4
         with:
-          name: limbo-paths-report
-          path: limbo-paths.txt
+          name: GT-S5570i-ROM
+          path: ~/android/out/target/product/tassve/*.zip
