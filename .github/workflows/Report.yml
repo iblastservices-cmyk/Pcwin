@@ -1,32 +1,35 @@
 name: Build Android 4.4 for GT-S5570i
 
 on:
-  workflow_dispatch: # Allows manual trigger from the Actions tab
+  workflow_dispatch:
 
 jobs:
+  free-space:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Maximize Host Disk Space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android
+          df -h
+
   build:
     runs-on: ubuntu-latest
     container:
-      image: ubuntu:14.04 # Provides legacy GCC, Python 2.7, and OpenJDK 7
+      image: ubuntu:14.04
 
     steps:
-      - name: Maximize Disk Space
-        run: |
-          rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android
-          df -h
-
       - name: Install Build Dependencies
         run: |
           apt-get update
-          apt-get install -y git-core gnupg flex bison gperf build-essential \
+          apt-get install -y ca-certificates git-core gnupg flex bison gperf build-essential \
             zip curl zlib1g-dev gcc-multilib g++-multilib libc6-dev-i386 \
             lib32ncurses5-dev x11proto-core-dev libx11-dev lib32z-dev ccache \
-            libgl1-mesa-dev libxml2-utils xsltproc unzip openjdk-7-jdk python
+            libgl1-mesa-dev libxml2-utils xsltproc unzip openjdk-7-jdk python python3
 
       - name: Install Repo Tool
         run: |
           mkdir -p /usr/local/bin
-          curl https://googleapis.com -o /usr/local/bin/repo
+          curl -fL https://githubusercontent.com -o /usr/local/bin/repo
           chmod a+x /usr/local/bin/repo
           git config --global user.name "Builder"
           git config --global user.email "builder@example.com"
@@ -34,16 +37,19 @@ jobs:
       - name: Sync ROM Source
         run: |
           mkdir -p ~/android && cd ~/android
-          # Replace with your chosen CM11 / KitKat manifest URL and branch
           repo init -u https://github.com -b cm-11.0 --depth=1
-          # Add your GT-S5570i local_manifests here before syncing
+          
+          # Create local_manifests directory for your GT-S5570i (tassve) device, kernel, and vendor trees
+          mkdir -p .repo/local_manifests
+          # Add your roomservice.xml / local_manifest.xml here before repo sync
+          
           repo sync -c -j$(nproc --all) --force-sync --no-clone-bundle --no-tags
 
       - name: Compile ROM
         run: |
           cd ~/android
           source build/envsetup.sh
-          brunch tassve # Common codename for GT-S5570i (verify against your device tree)
+          brunch tassve
 
       - name: Upload Built ROM
         uses: actions/upload-artifact@v4
