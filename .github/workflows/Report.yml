@@ -26,25 +26,26 @@ jobs:
           wget -q https://python.org && tar -xzf Python-2.7.18.tgz && cd Python-2.7.18 && ./configure -q && make -s -j$(nproc) && sudo make -s altinstall && cd .. && rm -rf Python-2.7.18*
           sudo ln -sf /usr/local/bin/python2.7 /usr/local/bin/python
 
-      # 3. تحميل السورس وملفات الهاتف باستخدام رابط GitHub المباشر لأداة repo
+      # 3. تحميل السورس وملفات الهاتف باستخدام git clone المباشر
       - name: Download Sources
         run: |
-          mkdir -p ~/bin
-          curl -fL https://githubusercontent.com -o ~/bin/repo
-          chmod +x ~/bin/repo
-          export PATH=~/bin:$PATH
           git config --global user.name "Builder"
           git config --global user.email "builder@example.com"
+
+          # استنساخ أداة repo مباشرة عبر git بدون curl
+          git clone --depth=1 https://github.com ~/git-repo
+          mkdir -p ~/bin && cp ~/git-repo/repo ~/bin/repo && chmod +x ~/bin/repo
+          export PATH=~/bin:$PATH
 
           mkdir -p android && cd android
           repo init -u https://github.com -b cm-11.0 --depth=1
           repo sync -c -j$(nproc) --force-sync --no-clone-bundle --no-tags
 
-          mkdir -p device/samsung vendor/samsung kernel/samsung
-          git clone --depth=1 https://github.com device/samsung/tassve
-          git clone --depth=1 https://github.com device/samsung/bcm21553-common
-          git clone --depth=1 https://github.com kernel/samsung/bcm21553-common
-          git clone --depth=1 https://github.com vendor/samsung/bcm21553-common
+          # استنساخ مستودعات الهاتف بالروابط المباشرة .git
+          mkdir -p device/samsung kernel/samsung
+          git clone --depth=1 https://github.com/Alberto96/android_device_samsung_tassve.git device/samsung/tassve
+          git clone --depth=1 https://github.com/LineageOS-ARMv6/android_device_samsung_bcm21553-common.git device/samsung/bcm21553-common
+          git clone --depth=1 https://github.com/broadcomCM/android_kernel_samsung_bcm21553-common.git kernel/samsung/bcm21553-common
 
       # 4. بناء الروم
       - name: Build ROM
