@@ -17,41 +17,42 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Get Limbo native libraries
+      - name: Prepare PRoot binaries (arm64 + arm7)
         run: |
-          mkdir -p limbo-src app/src/main/jniLibs
-          if [ -f limbo.zip ]; then
-            unzip -q limbo.zip -d limbo-src
-          else
-            curl -fL --retry 3 -o limbo.apk \
-              "https://github.com/limboemu/limbo/releases/download/v4.1.0-LimboEmulator/limbo-android-arm-release-ARM-4.1.0.apk"
-            unzip -q limbo.apk -d limbo-src
-          fi
-          for abi in arm64-v8a armeabi-v7a; do
-            src=$(find limbo-src -type d -name "$abi" | head -n 1)
-            if [ -n "$src" ]; then
-              mkdir -p "app/src/main/jniLibs/$abi"
-              cp "$src"/*.so "app/src/main/jniLibs/$abi/"
-            fi
-          done
+          set -e
+          mkdir -p app/src/main/jniLibs/arm64-v8a app/src/main/jniLibs/armeabi-v7a
 
-      - name: Verify native libraries
+          # النسخة 64-bit مطلوبة
+          if [ ! -f proot-arm64 ]; then
+            echo "::error::proot-arm64 not found in repo root"; exit 1
+          fi
+          cp proot-arm64 app/src/main/jniLibs/arm64-v8a/libproot.so
+          file app/src/main/jniLibs/arm64-v8a/libproot.so
+          file -b app/src/main/jniLibs/arm64-v8a/libproot.so | grep -q "ARM aarch64" \
+            || { echo "::error::proot-arm64 is not an ARM64 binary"; exit 1; }
+
+          # النسخة 32-bit اختيارية
+          if [ -f proot-arm7 ]; then
+            cp proot-arm7 app/src/main/jniLibs/armeabi-v7a/libproot.so
+            file app/src/main/jniLibs/armeabi-v7a/libproot.so
+            file -b app/src/main/jniLibs/armeabi-v7a/libproot.so | grep -q "ARM, EABI" \
+              || { echo "::error::proot-arm7 is not an ARM 32-bit binary"; exit 1; }
+          else
+            echo "::warning::proot-arm7 not found; 32-bit devices will not run the terminal"
+          fi
+
+      - name: Prepare Alpine rootfs
         run: |
-          d=app/src/main/jniLibs/arm64-v8a
-          for f in liblimbo.so libqemu-system-aarch64.so libSDL2.so; do
-            if [ ! -f "$d/$f" ]; then
-              echo "::error::missing $d/$f"
-              exit 1
-            fi
-          done
-          echo "=== JNI exports in liblimbo.so ==="
-          nm -D --defined-only "$d/liblimbo.so" | grep Java_ || true
+          set -e
+          mkdir -p app/src/main/assets
+          if [ ! -f alpine-rootfs.tar.gz ]; then
+            echo "::error::alpine-rootfs.tar.gz not found in repo root"; exit 1
+          fi
+          cp alpine-rootfs.tar.gz app/src/main/assets/rootfs.tar.gz
 
       - name: Create project files
         run: |
           mkdir -p app/src/main/java/com/iBlast/linume
-          mkdir -p app/src/main/java/com/max2idea/android/limbo/jni
-          mkdir -p app/src/main/java/org/libsdl/app
 
           cat > settings.gradle.kts <<'EOF'
           pluginManagement {
@@ -90,8 +91,8 @@ jobs:
                   applicationId = "com.iBlast.linume"
                   minSdk = 23
                   targetSdk = 34
-                  versionCode = 5
-                  versionName = "1.0"
+                  versionCode = 6
+                  versionName = "1.1"
               }
 
               buildTypes {
@@ -127,368 +128,129 @@ jobs:
                       </intent-filter>
                   </activity>
                   <activity
-                      android:name=".VmActivity"
-                      android:process=":vm"
+                      android:name=".TerminalActivity"
                       android:screenOrientation="sensorLandscape"
                       android:configChanges="orientation|screenSize|keyboardHidden" />
               </application>
           </manifest>
           EOF
 
-          cat > app/src/main/java/com/max2idea/android/limbo/jni/VMExecutor.kt <<'EOF'
-          package com.max2idea.android.limbo.jni
-
-          object VMExecutor {
-              init { System.loadLibrary("limbo") }
-
-              // التوقيع غير مؤكد من مصدر Limbo، وقد يسبب UnsatisfiedLinkError إن اختلف.
-              @JvmStatic external fun start(args: Array<String>): Int
-              @JvmStatic external fun stop(): Int
-          }
-          EOF
-
-          cat > app/src/main/java/org/libsdl/app/SDLActivity.kt <<'EOF'
-          package org.libsdl.app
-
-          import android.view.Surface
-
-          object SDLActivity {
-              init { System.loadLibrary("SDL2") }
-
-              @JvmStatic private var surface: Surface? = null
-
-              @JvmStatic fun setNativeSurface(s: Surface?) { surface = s }
-              @JvmStatic fun getNativeSurface(): Surface? = surface
-
-              @JvmStatic external fun nativeSetupJNI(): Int
-              @JvmStatic external fun onNativeSurfaceChanged()
-              @JvmStatic external fun onNativeSurfaceDestroyed()
-              @JvmStatic external fun onNativeResize(x: Int, y: Int, format: Int, rate: Float)
-          }
-          EOF
-
-          cat > app/src/main/java/com/iBlast/linume/Store.kt <<'EOF'
-          package com.iBlast.linume
-
-          import android.content.Context
-          import android.graphics.Color
-          import org.json.JSONArray
-          import org.json.JSONObject
-
-          data class Vm(
-              val id: String,
-              var name: String,
-              var arch: String,
-              var ram: Int,
-              var cpu: Int,
-              var disk: String
-          )
-
-          object Store {
-              private const val PREF = "linume"
-              private fun prefs(c: Context) = c.getSharedPreferences(PREF, Context.MODE_PRIVATE)
-
-              fun load(c: Context): MutableList<Vm> {
-                  val arr = JSONArray(prefs(c).getString("vms", "[]")!!)
-                  return MutableList(arr.length()) { i ->
-                      val o = arr.getJSONObject(i)
-                      Vm(o.getString("id"), o.getString("name"), o.getString("arch"),
-                          o.getInt("ram"), o.getInt("cpu"), o.getString("disk"))
-                  }
-              }
-
-              fun save(c: Context, list: List<Vm>) {
-                  val arr = JSONArray()
-                  list.forEach {
-                      arr.put(JSONObject().put("id", it.id).put("name", it.name).put("arch", it.arch)
-                          .put("ram", it.ram).put("cpu", it.cpu).put("disk", it.disk))
-                  }
-                  prefs(c).edit().putString("vms", arr.toString()).apply()
-              }
-
-              fun isArabic(c: Context) = prefs(c).getBoolean("ar", false)
-              fun toggleLanguage(c: Context) = prefs(c).edit().putBoolean("ar", !isArabic(c)).apply()
-              fun isDark(c: Context) = prefs(c).getBoolean("dark", false)
-              fun toggleTheme(c: Context) = prefs(c).edit().putBoolean("dark", !isDark(c)).apply()
-          }
-
-          object Theme {
-              fun bg(c: Context) = if (Store.isDark(c)) Color.rgb(18, 18, 24) else Color.rgb(245, 245, 247)
-              fun card(c: Context) = if (Store.isDark(c)) Color.rgb(34, 34, 46) else Color.WHITE
-              fun btn(c: Context) = if (Store.isDark(c)) Color.rgb(44, 44, 50) else Color.rgb(225, 225, 230)
-              fun side(c: Context) = if (Store.isDark(c)) Color.rgb(22, 22, 26) else Color.rgb(235, 235, 240)
-              fun text(c: Context) = if (Store.isDark(c)) Color.WHITE else Color.rgb(20, 20, 20)
-              fun sub(c: Context) = if (Store.isDark(c)) Color.LTGRAY else Color.rgb(90, 90, 100)
-              fun hint(c: Context) = if (Store.isDark(c)) Color.GRAY else Color.rgb(150, 150, 160)
-          }
-          EOF
-
           cat > app/src/main/java/com/iBlast/linume/MainActivity.kt <<'EOF'
           package com.iBlast.linume
 
           import android.app.Activity
-          import android.app.AlertDialog
           import android.content.Intent
           import android.graphics.Color
           import android.graphics.drawable.GradientDrawable
           import android.os.Bundle
-          import android.text.InputType
-          import android.text.TextWatcher
           import android.view.Gravity
-          import android.view.View
           import android.view.ViewGroup
-          import android.widget.*
-          import java.util.UUID
+          import android.widget.Button
+          import android.widget.LinearLayout
+          import android.widget.TextView
 
           class MainActivity : Activity() {
 
-              private lateinit var list: LinearLayout
-              private lateinit var search: EditText
-              private val archs = listOf("arm64")
-
-              private fun t(en: String, ar: String) = if (Store.isArabic(this)) ar else en
               private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
-              private fun bg(color: Int, r: Int = 12) = GradientDrawable().apply {
-                  setColor(color); cornerRadius = dp(r).toFloat()
-              }
 
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
-                  window.decorView.layoutDirection =
-                      if (Store.isArabic(this)) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
-                  buildUi()
-                  reload()
-              }
-
-              override fun onResume() {
-                  super.onResume()
-                  if (::list.isInitialized) reload()
-              }
-
-              private fun buildUi() {
                   val root = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
-                      setBackgroundColor(Theme.bg(this@MainActivity))
-                      setPadding(dp(20), dp(14), dp(20), dp(14))
+                      gravity = Gravity.CENTER
+                      setBackgroundColor(Color.rgb(18, 18, 24))
+                      setPadding(dp(24), dp(24), dp(24), dp(24))
                   }
-                  val bar = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-                  bar.addView(TextView(this).apply {
-                      text = "Linume"; textSize = 22f; setTextColor(Theme.text(this@MainActivity))
-                  }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-
-                  fun btn(label: String, size: Int = 14, onClick: () -> Unit) = Button(this).apply {
-                      text = label; textSize = size.toFloat()
-                      setTextColor(Theme.text(this@MainActivity))
-                      background = bg(Theme.btn(this@MainActivity))
-                      setOnClickListener { onClick() }
-                  }
-                  bar.addView(btn(if (Store.isDark(this)) "\u2600" else "\u263E", 18) {
-                      Store.toggleTheme(this); recreate()
-                  }, LinearLayout.LayoutParams(dp(56), dp(56)).apply { setMargins(dp(8), 0, 0, 0) })
-                  bar.addView(btn(if (Store.isArabic(this)) "EN" else "عربي") {
-                      Store.toggleLanguage(this); recreate()
+                  root.addView(TextView(this).apply {
+                      text = "Linume"
+                      textSize = 26f
+                      setTextColor(Color.WHITE)
+                      gravity = Gravity.CENTER
                   })
-                  bar.addView(Button(this).apply {
-                      text = "+"; textSize = 22f; setTextColor(Color.WHITE)
-                      background = bg(Color.rgb(0, 122, 255), 30)
-                      setOnClickListener { editVm(null) }
-                  }, LinearLayout.LayoutParams(dp(56), dp(56)).apply { setMargins(dp(8), 0, 0, 0) })
-                  root.addView(bar)
-
-                  search = EditText(this).apply {
-                      hint = t("Search machines", "بحث عن الآلات")
-                      setHintTextColor(Theme.hint(this@MainActivity))
-                      setTextColor(Theme.text(this@MainActivity))
-                      isSingleLine = true
-                      background = bg(Theme.card(this@MainActivity))
-                      setPadding(dp(16), dp(12), dp(16), dp(12))
-                      addTextChangedListener(object : TextWatcher {
-                          override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-                          override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) { reload() }
-                          override fun afterTextChanged(s: android.text.Editable?) {}
-                      })
-                  }
-                  root.addView(search, LinearLayout.LayoutParams(
-                      ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                  ).apply { setMargins(0, dp(14), 0, 0) })
-
-                  list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-                  root.addView(ScrollView(this).apply { addView(list) },
-                      LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f).apply {
-                          setMargins(0, dp(14), 0, 0)
-                      })
+                  root.addView(Button(this).apply {
+                      text = "Open Alpine terminal"
+                      isAllCaps = false
+                      setTextColor(Color.WHITE)
+                      background = GradientDrawable().apply {
+                          setColor(Color.rgb(0, 122, 255)); cornerRadius = dp(12).toFloat()
+                      }
+                      setOnClickListener { startActivity(Intent(this@MainActivity, TerminalActivity::class.java)) }
+                  }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                      setMargins(0, dp(24), 0, 0)
+                  })
                   setContentView(root)
-              }
-
-              private fun reload() {
-                  list.removeAllViews()
-                  val q = search.text.toString().trim()
-                  val all = Store.load(this)
-                  val shown = all.filter { q.isEmpty() || it.name.contains(q, true) || it.arch.contains(q, true) }
-
-                  if (shown.isEmpty()) {
-                      list.addView(TextView(this).apply {
-                          text = if (all.isEmpty()) t("No machines yet. Press + to add one.", "لا توجد آلات بعد. اضغط + لإضافة آلة.")
-                                 else t("No results", "لا توجد نتائج")
-                          setTextColor(Theme.sub(this@MainActivity))
-                          gravity = Gravity.CENTER
-                          setPadding(0, dp(80), 0, 0)
-                      })
-                  }
-
-                  shown.forEach { vm ->
-                      val card = LinearLayout(this).apply {
-                          orientation = LinearLayout.VERTICAL
-                          background = bg(Theme.card(this@MainActivity), 16)
-                          setPadding(dp(18), dp(16), dp(18), dp(14))
-                      }
-                      card.addView(TextView(this).apply {
-                          text = vm.name; textSize = 18f; setTextColor(Theme.text(this@MainActivity))
-                      })
-                      card.addView(TextView(this).apply {
-                          text = "${vm.arch} • RAM ${vm.ram}MB • CPU ${vm.cpu}"
-                          textSize = 13f; setTextColor(Theme.sub(this@MainActivity))
-                      })
-                      val row = LinearLayout(this).apply { setPadding(0, dp(10), 0, 0) }
-                      val actions = listOf(
-                          t("Start", "تشغيل") to { startActivity(Intent(this@MainActivity, VmActivity::class.java).putExtra("vm_id", vm.id)) },
-                          t("Edit", "تعديل") to { editVm(vm) },
-                          t("Delete", "حذف") to { confirmDelete(vm) }
-                      )
-                      actions.forEach { (label, action) ->
-                          row.addView(Button(this).apply {
-                              text = label
-                              setTextColor(Theme.text(this@MainActivity))
-                              background = bg(Theme.btn(this@MainActivity), 10)
-                              setOnClickListener { action() }
-                          }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                              setMargins(0, 0, dp(6), 0)
-                          })
-                      }
-                      card.addView(row)
-                      list.addView(card, LinearLayout.LayoutParams(
-                          ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                      ).apply { setMargins(0, 0, 0, dp(14)) })
-                  }
-              }
-
-              private fun confirmDelete(vm: Vm) {
-                  AlertDialog.Builder(this)
-                      .setMessage(t("Delete ${vm.name}?", "حذف ${vm.name}؟"))
-                      .setPositiveButton(t("Yes", "نعم")) { _, _ ->
-                          Store.save(this, Store.load(this).filter { it.id != vm.id })
-                          reload()
-                      }
-                      .setNegativeButton(t("No", "لا"), null).show()
-              }
-
-              private fun editVm(existing: Vm?) {
-                  val form = LinearLayout(this).apply {
-                      orientation = LinearLayout.VERTICAL
-                      setPadding(dp(20), dp(10), dp(20), 0)
-                  }
-                  val name = EditText(this).apply { hint = t("Name", "الاسم"); setText(existing?.name ?: "") }
-                  val arch = Spinner(this).apply {
-                      adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, archs)
-                  }
-                  val ram = EditText(this).apply {
-                      hint = t("RAM (MB)", "الذاكرة (MB)"); inputType = InputType.TYPE_CLASS_NUMBER
-                      setText((existing?.ram ?: 1024).toString())
-                  }
-                  val cpu = EditText(this).apply {
-                      hint = t("CPU cores", "عدد الأنوية"); inputType = InputType.TYPE_CLASS_NUMBER
-                      setText((existing?.cpu ?: 2).toString())
-                  }
-                  val disk = EditText(this).apply {
-                      hint = t("Disk path (iso / qcow2 / img)", "مسار القرص (iso / qcow2 / img)")
-                      setText(existing?.disk ?: "")
-                  }
-                  listOf(name, arch, ram, cpu, disk).forEach { form.addView(it) }
-
-                  AlertDialog.Builder(this)
-                      .setTitle(if (existing == null) t("New machine", "آلة جديدة") else t("Edit machine", "تعديل الآلة"))
-                      .setView(form)
-                      .setPositiveButton(t("Save", "حفظ")) { _, _ ->
-                          val vm = Vm(
-                              id = existing?.id ?: UUID.randomUUID().toString(),
-                              name = name.text.toString().ifBlank { "VM" },
-                              arch = archs[arch.selectedItemPosition],
-                              ram = ram.text.toString().toIntOrNull()?.coerceIn(128, 16384) ?: 1024,
-                              cpu = cpu.text.toString().toIntOrNull()?.coerceIn(1, 16) ?: 2,
-                              disk = disk.text.toString()
-                          )
-                          Store.save(this, Store.load(this).filter { it.id != vm.id } + vm)
-                          reload()
-                      }
-                      .setNegativeButton(t("Cancel", "إلغاء"), null).show()
               }
           }
           EOF
 
-          cat > app/src/main/java/com/iBlast/linume/VmActivity.kt <<'EOF'
+          cat > app/src/main/java/com/iBlast/linume/TerminalActivity.kt <<'EOF'
           package com.iBlast.linume
 
           import android.app.Activity
-          import android.app.AlertDialog
-          import android.content.ClipData
-          import android.content.ClipboardManager
           import android.graphics.Color
-          import android.graphics.PixelFormat
           import android.graphics.Typeface
-          import android.graphics.drawable.GradientDrawable
           import android.os.Bundle
-          import android.util.Log
-          import android.view.Gravity
-          import android.view.SurfaceHolder
-          import android.view.SurfaceView
           import android.view.View
           import android.view.ViewGroup
           import android.widget.*
-          import com.max2idea.android.limbo.jni.VMExecutor
-          import org.libsdl.app.SDLActivity
           import java.io.File
+          import java.io.OutputStream
           import kotlin.concurrent.thread
 
-          class VmActivity : Activity() {
+          class TerminalActivity : Activity() {
 
-              private lateinit var vm: Vm
-              private lateinit var powerBtn: Button
-              private lateinit var statusText: TextView
-              private val logBuf = StringBuilder()
-              @Volatile private var running = false
-              private var surfaceReady = false
+              private lateinit var out: TextView
+              private lateinit var scroll: ScrollView
+              private lateinit var input: EditText
+              @Volatile private var proc: Process? = null
+              private var stdin: OutputStream? = null
 
-              private fun t(en: String, ar: String) = if (Store.isArabic(this)) ar else en
               private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
                   hideSystemBars()
-                  vm = Store.load(this).firstOrNull { it.id == intent.getStringExtra("vm_id") }
-                      ?: run { finish(); return }
-                  buildUi()
-                  log("Linume: ${vm.name} (${vm.arch}, ${vm.ram}MB, ${vm.cpu} CPU)")
-              }
+                  val root = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setBackgroundColor(Color.BLACK)
+                  }
+                  out = TextView(this).apply {
+                      typeface = Typeface.MONOSPACE
+                      textSize = 13f
+                      setTextColor(Color.rgb(230, 230, 230))
+                      setPadding(dp(12), dp(10), dp(12), dp(10))
+                  }
+                  scroll = ScrollView(this).apply { addView(out) }
+                  root.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
-              override fun onPause() {
-                  Log.w("LinumeVM", "onPause running=$running")
-                  super.onPause()
-              }
+                  val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                  input = EditText(this).apply {
+                      hint = "command"
+                      setTextColor(Color.WHITE)
+                      setHintTextColor(Color.GRAY)
+                      typeface = Typeface.MONOSPACE
+                      isSingleLine = true
+                      setOnEditorActionListener { _, _, _ -> send(); true }
+                  }
+                  row.addView(input, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                  row.addView(Button(this).apply {
+                      text = "Send"; isAllCaps = false
+                      setOnClickListener { send() }
+                  })
+                  root.addView(row)
+                  setContentView(root)
 
-              override fun onStop() {
-                  Log.w("LinumeVM", "onStop running=$running")
-                  super.onStop()
-              }
-
-              override fun onDestroy() {
-                  Log.w("LinumeVM", "onDestroy isFinishing=$isFinishing running=$running")
-                  try { VMExecutor.stop() } catch (e: Throwable) { Log.w("LinumeVM", "stop on destroy: $e") }
-                  super.onDestroy()
+                  startShell()
               }
 
               override fun onWindowFocusChanged(hasFocus: Boolean) {
                   super.onWindowFocusChanged(hasFocus)
                   if (hasFocus) hideSystemBars()
+              }
+
+              override fun onDestroy() {
+                  proc?.destroy()
+                  super.onDestroy()
               }
 
               @Suppress("DEPRECATION")
@@ -501,135 +263,80 @@ jobs:
                           or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION)
               }
 
-              private fun buildUi() {
-                  val root = LinearLayout(this).apply {
-                      orientation = LinearLayout.HORIZONTAL
-                      setBackgroundColor(Color.BLACK)
-                  }
-
-                  val side = LinearLayout(this).apply {
-                      orientation = LinearLayout.VERTICAL
-                      setBackgroundColor(Theme.side(this@VmActivity))
-                      setPadding(dp(10), dp(12), dp(10), dp(12))
-                  }
-                  powerBtn = sideBtn(t("Start", "تشغيل")) { if (running) stopVm() else startVm() }
-                  side.addView(powerBtn)
-                  side.addView(sideBtn("Logs") { showLogs() })
-                  side.addView(View(this), LinearLayout.LayoutParams(1, 0, 1f))
-                  side.addView(sideBtn(t("Close", "خروج")) { finish() })
-                  root.addView(side, LinearLayout.LayoutParams(dp(150), ViewGroup.LayoutParams.MATCH_PARENT))
-
-                  val screen = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
-                  val surfaceView = SurfaceView(this)
-                  surfaceView.holder.addCallback(object : SurfaceHolder.Callback {
-                      override fun surfaceCreated(h: SurfaceHolder) {
-                          try {
-                              SDLActivity.setNativeSurface(h.surface)
-                              SDLActivity.onNativeSurfaceChanged()
-                              surfaceReady = true
-                          } catch (e: Throwable) { log("SDL surfaceCreated error: $e") }
-                      }
-                      override fun surfaceChanged(h: SurfaceHolder, f: Int, w: Int, hgt: Int) {
-                          try { SDLActivity.onNativeResize(w, hgt, PixelFormat.RGBA_8888, 60f) }
-                          catch (e: Throwable) { log("SDL resize error: $e") }
-                      }
-                      override fun surfaceDestroyed(h: SurfaceHolder) {
-                          surfaceReady = false
-                          try {
-                              SDLActivity.onNativeSurfaceDestroyed()
-                              SDLActivity.setNativeSurface(null)
-                          } catch (e: Throwable) { log("SDL destroy error: $e") }
-                      }
-                  })
-                  screen.addView(surfaceView, FrameLayout.LayoutParams(
-                      ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-
-                  statusText = TextView(this).apply {
-                      text = t("Powered off", "متوقف")
-                      setTextColor(Color.rgb(90, 90, 96))
-                      textSize = 16f
-                      gravity = Gravity.CENTER
-                  }
-                  screen.addView(statusText, FrameLayout.LayoutParams(
-                      ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-
-                  root.addView(screen, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
-                  setContentView(root)
+              private fun append(s: String) = runOnUiThread {
+                  out.append(s)
+                  scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
               }
 
-              private fun sideBtn(label: String, onClick: () -> Unit) = Button(this).apply {
-                  text = label
-                  isAllCaps = false
-                  textSize = 13f
-                  setTextColor(Theme.text(this@VmActivity))
-                  background = GradientDrawable().apply {
-                      setColor(Theme.btn(this@VmActivity)); cornerRadius = dp(10).toFloat()
-                  }
-                  setOnClickListener { onClick() }
-                  layoutParams = LinearLayout.LayoutParams(
-                      ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                  ).apply { setMargins(0, 0, 0, dp(8)) }
+              private fun rootfsDir(): File = File(filesDir, "rootfs")
+
+              private fun extractRootfsIfNeeded(): Boolean {
+                  val dir = rootfsDir()
+                  if (File(dir, "bin/sh").exists()) return true
+                  dir.mkdirs()
+                  val tgz = File(filesDir, "rootfs.tar.gz")
+                  assets.open("rootfs.tar.gz").use { i -> tgz.outputStream().use { i.copyTo(it) } }
+                  append("extracting rootfs...\n")
+                  val p = ProcessBuilder("tar", "-xzf", tgz.absolutePath, "-C", dir.absolutePath)
+                      .redirectErrorStream(true).start()
+                  val msg = p.inputStream.bufferedReader().readText()
+                  val code = p.waitFor()
+                  if (msg.isNotBlank()) append(msg)
+                  if (code != 0) append("tar exit $code (system tar may be missing)\n")
+                  return code == 0 && File(dir, "bin/sh").exists()
               }
 
-              private fun startVm() {
-                  if (!surfaceReady) { log("surface not ready yet"); return }
-                  if (vm.arch != "arm64") { log("only arm64 is supported by the bundled emulator"); return }
-
-                  val args = mutableListOf(
-                      "qemu-system-aarch64",
-                      "-M", "virt",
-                      "-cpu", "cortex-a57",
-                      "-m", vm.ram.toString(),
-                      "-smp", vm.cpu.toString()
-                  )
-                  if (vm.disk.isNotBlank()) {
-                      val f = File(vm.disk)
-                      if (!f.exists()) { log("disk not found: ${vm.disk}"); return }
-                      if (f.name.endsWith(".iso")) args += listOf("-cdrom", f.absolutePath)
-                      else args += listOf("-drive", "file=${f.absolutePath},format=${if (f.name.endsWith(".qcow2")) "qcow2" else "raw"}")
-                  }
-
-                  running = true
-                  powerBtn.text = t("Stop", "إيقاف")
-                  statusText.visibility = View.GONE
-                  log("start: ${args.joinToString(" ")}")
+              private fun startShell() {
                   thread {
-                      Log.w("LinumeVM", "VMExecutor.start begin")
-                      val code = try { VMExecutor.start(args.toTypedArray()) }
-                      catch (e: Throwable) { Log.e("LinumeVM", "start error", e); -1000 }
-                      Log.w("LinumeVM", "VMExecutor.start returned $code")
-                      runOnUiThread {
-                          log("exited: $code")
-                          running = false
-                          powerBtn.text = t("Start", "تشغيل")
-                          statusText.visibility = View.VISIBLE
+                      try {
+                          if (!extractRootfsIfNeeded()) { append("rootfs extraction failed\n"); return@thread }
+                          val proot = File(applicationInfo.nativeLibraryDir, "libproot.so")
+                          if (!proot.exists()) { append("libproot.so not found for this device ABI\n"); return@thread }
+                          val loader = File(applicationInfo.nativeLibraryDir, "libproot-loader.so")
+                          val tmp = File(filesDir, "tmp").apply { mkdirs() }
+                          val cmd = listOf(
+                              proot.absolutePath, "-0",
+                              "-r", rootfsDir().absolutePath,
+                              "-w", "/root",
+                              "-b", "/dev", "-b", "/proc", "-b", "/sys",
+                              "/bin/sh", "-l"
+                          )
+                          val pb = ProcessBuilder(cmd).redirectErrorStream(true)
+                          pb.environment().apply {
+                              put("PROOT_TMP_DIR", tmp.absolutePath)
+                              if (loader.exists()) put("PROOT_LOADER", loader.absolutePath)
+                              put("HOME", "/root")
+                              put("TERM", "xterm")
+                              put("LANG", "C.UTF-8")
+                          }
+                          val p = pb.start()
+                          proc = p
+                          stdin = p.outputStream
+                          append("Alpine shell started\n")
+                          val reader = p.inputStream.bufferedReader()
+                          val buf = CharArray(512)
+                          while (true) {
+                              val n = reader.read(buf)
+                              if (n <= 0) break
+                              append(String(buf, 0, n))
+                          }
+                          append("\n[exited ${p.waitFor()}]\n")
+                      } catch (e: Exception) {
+                          append("error: ${e.message}\n")
                       }
                   }
               }
 
-              private fun stopVm() {
-                  try { VMExecutor.stop() } catch (e: Throwable) { log("stop error: $e") }
-              }
-
-              private fun showLogs() {
-                  val tv = TextView(this).apply {
-                      text = logBuf.toString().ifBlank { "-" }
-                      typeface = Typeface.MONOSPACE
-                      textSize = 12f
-                      setTextColor(Color.rgb(200, 200, 200))
-                      setPadding(dp(16), dp(12), dp(16), dp(12))
+              private fun send() {
+                  val line = input.text.toString() + "\n"
+                  input.setText("")
+                  try {
+                      stdin?.write(line.toByteArray())
+                      stdin?.flush()
+                  } catch (e: Exception) {
+                      append("send error: ${e.message}\n")
                   }
-                  AlertDialog.Builder(this)
-                      .setView(ScrollView(this).apply { addView(tv) })
-                      .setPositiveButton(t("Copy", "نسخ")) { _, _ ->
-                          val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
-                          cm.setPrimaryClip(ClipData.newPlainText("Linume log", logBuf.toString()))
-                          Toast.makeText(this, t("Copied", "تم النسخ"), Toast.LENGTH_SHORT).show()
-                      }
-                      .setNegativeButton(t("Close", "إغلاق"), null).show()
               }
-
-              private fun log(line: String) { logBuf.append(line).append('\n') }
           }
           EOF
 
