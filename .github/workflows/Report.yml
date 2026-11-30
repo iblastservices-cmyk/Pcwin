@@ -49,6 +49,9 @@ jobs:
 
           cd android
 
+          # 0. حذف استدعاء GApps المفقود ليكون الروم صافي ويعمل البناء فوراً
+          sed -i '/gapps_armv6_tiny\.mk/d' device/samsung/tassve/cm.mk
+
           # 1. تخصيص الاسم والإصدار والمطور وتاريخ البناء
           BUILD_DATE=$(date +"%Y-%m-%d %H:%M")
           export CM_BUILDTYPE="RELEASE"
