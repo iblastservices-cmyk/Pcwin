@@ -8,46 +8,37 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      # 1. توفير المساحة بأمر نظام بسيط وسريع
       - name: Free Space
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
 
-      # 2. تثبيت الأدوات الأساسية فقط
-      - name: Install Tools
+      - name: Install Tools and Repo
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends git curl wget zip unzip bc bison flex gperf build-essential zlib1g-dev gcc-multilib g++-multilib libncurses-dev libxml2-utils xsltproc
+          sudo apt-get install -y --no-install-recommends repo git curl wget zip unzip bc bison flex gperf build-essential zlib1g-dev gcc-multilib g++-multilib libncurses-dev libxml2-utils xsltproc
 
-          # تحميل Java 8 جاهزة
           wget -q https://github.com -O jdk.tar.gz
           sudo mkdir -p /usr/lib/jvm/java-8 && sudo tar -xzf jdk.tar.gz -C /usr/lib/jvm/java-8 --strip-components=1 && rm jdk.tar.gz
 
-          # تثبيت Python 2
           wget -q https://python.org && tar -xzf Python-2.7.18.tgz && cd Python-2.7.18 && ./configure -q && make -s -j$(nproc) && sudo make -s altinstall && cd .. && rm -rf Python-2.7.18*
           sudo ln -sf /usr/local/bin/python2.7 /usr/local/bin/python
 
-      # 3. تحميل السورس وملفات الهاتف باستخدام git clone المباشر
       - name: Download Sources
         run: |
-          git config --global user.name "Builder"
-          git config --global user.email "builder@example.com"
+          export GIT_AUTHOR_NAME="none"
+          export GIT_AUTHOR_EMAIL="none@localhost"
+          export GIT_COMMITTER_NAME="none"
+          export GIT_COMMITTER_EMAIL="none@localhost"
 
-          # استنساخ أداة repo مباشرة عبر git بدون curl
-          git clone --depth=1 https://github.com ~/git-repo
-          mkdir -p ~/bin && cp ~/git-repo/repo ~/bin/repo && chmod +x ~/bin/repo
-          export PATH=~/bin:$PATH
-
+          H="https://github.com"
           mkdir -p android && cd android
-          repo init -u https://github.com -b cm-11.0 --depth=1
-          repo sync -c -j$(nproc) --force-sync --no-clone-bundle --no-tags
+          repo init -u "$H/LineageOS/android.git"
+          repo sync -c -j$(nproc) --force-sync --no-tags
 
-          # استنساخ مستودعات الهاتف بالروابط المباشرة .git
           mkdir -p device/samsung kernel/samsung
-          git clone --depth=1 https://github.com/Alberto96/android_device_samsung_tassve.git device/samsung/tassve
-          git clone --depth=1 https://github.com/LineageOS-ARMv6/android_device_samsung_bcm21553-common.git device/samsung/bcm21553-common
-          git clone --depth=1 https://github.com/broadcomCM/android_kernel_samsung_bcm21553-common.git kernel/samsung/bcm21553-common
+          git clone "$H/Alberto96/android_device_samsung_tassve.git" device/samsung/tassve
+          git clone "$H/LineageOS-ARMv6/android_device_samsung_bcm21553-common.git" device/samsung/bcm21553-common
+          git clone "$H/broadcomCM/android_kernel_samsung_bcm21553-common.git" kernel/samsung/bcm21553-common
 
-      # 4. بناء الروم
       - name: Build ROM
         run: |
           export JAVA_HOME=/usr/lib/jvm/java-8
@@ -60,7 +51,6 @@ jobs:
           source build/envsetup.sh
           brunch tassve
 
-      # 5. رفع الروم النهائي
       - name: Upload ROM
         uses: actions/upload-artifact@v4
         with:
