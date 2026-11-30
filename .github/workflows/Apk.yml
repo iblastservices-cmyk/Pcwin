@@ -17,27 +17,37 @@ jobs:
       - name: Checkout Linume
         uses: actions/checkout@v4
 
-      - name: Checkout LimboEmulatorPlus
-        uses: actions/checkout@v4
-        with:
-          repository: QwQIsHidden/LimboEmulatorPlus
-          path: limbo
+      - name: Get LimboEmulatorPlus source
+        run: |
+          set -e
+          rm -rf limbo
+          if [ -f limbo.zip ]; then
+            echo "Using limbo.zip from repo root"
+            unzip -q limbo.zip -d limbo-tmp
+            # يدعم الملف المضغوط سواء كان بجذره أو داخل مجلد
+            src=$(find limbo-tmp -maxdepth 2 -name "limbo-android-lib" -type d | head -n 1)
+            base=$(dirname "$src")
+            mv "$base" limbo
+          elif [ -d LimboEmulatorPlus ]; then
+            echo "Using unpacked LimboEmulatorPlus folder from repo root"
+            mv LimboEmulatorPlus limbo
+          else
+            git clone --depth 1 https://github.com/QwQIsHidden/LimboEmulatorPlus.git limbo
+          fi
+          test -d limbo/limbo-android-lib || { echo "::error::limbo-android-lib not found"; exit 1; }
+          ls limbo
 
       - name: Install Limbo Java sources, assets and resources
         run: |
           set -e
           APP=app/src/main
           mkdir -p $APP/java $APP/assets $APP/res
-          # كود Java الكامل لـ Limbo (VMExecutor, SDL, واجهة الآلة)
           cp -r limbo/limbo-android-lib/src/main/java/. $APP/java/
-          # نقطة الدخول من وحدة arm
           cp -r limbo/limbo-android-arm/src/main/java/. $APP/java/
-          # الأصول: BIOS/UEFI وقوالب الأقراص
           cp -r limbo/limbo-android-lib/src/main/assets/. $APP/assets/
-          # الموارد: نسخ دون الكتابة فوق ملفاتنا
           cp -rn limbo/limbo-android-lib/src/main/res/. $APP/res/ || true
           cp -rn limbo/limbo-android-arm/src/main/res/. $APP/res/ || true
-          find $APP/java -name "*.java" | wc -l
+          echo "java files: $(find $APP/java -name '*.java' | wc -l)"
 
       - name: Extract native libraries from Limbo release APKs
         run: |
