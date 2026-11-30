@@ -4,55 +4,53 @@ on:
   workflow_dispatch:
 
 jobs:
-  free-space:
+  build:
     runs-on: ubuntu-latest
+
     steps:
       - name: Maximize Host Disk Space
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android
           df -h
 
-  build:
-    runs-on: ubuntu-latest
-    container:
-      image: ubuntu:14.04
-
-    steps:
-      - name: Install Build Dependencies
+      - name: Build ROM inside Ubuntu 14.04 Container
         run: |
-          apt-get update
-          apt-get install -y ca-certificates git-core gnupg flex bison gperf build-essential \
-            zip curl zlib1g-dev gcc-multilib g++-multilib libc6-dev-i386 \
-            lib32ncurses5-dev x11proto-core-dev libx11-dev lib32z-dev ccache \
-            libgl1-mesa-dev libxml2-utils xsltproc unzip openjdk-7-jdk python python3
+          docker run --rm -v $GITHUB_WORKSPACE:/work ubuntu:14.04 bash -c "
+            set -e
+            apt-get update
+            apt-get install -y ca-certificates git-core gnupg flex bison gperf build-essential \
+              zip curl zlib1g-dev gcc-multilib g++-multilib libc6-dev-i386 \
+              lib32ncurses5-dev x11proto-core-dev libx11-dev lib32z-dev ccache \
+              libgl1-mesa-dev libxml2-utils xsltproc unzip openjdk-7-jdk python python3
 
-      - name: Install Repo Tool
-        run: |
-          mkdir -p /usr/local/bin
-          curl -fL https://githubusercontent.com -o /usr/local/bin/repo
-          chmod a+x /usr/local/bin/repo
-          git config --global user.name "Builder"
-          git config --global user.email "builder@example.com"
+            mkdir -p /usr/local/bin
+            curl -fL https://githubusercontent.com -o /usr/local/bin/repo
+            chmod a+x /usr/local/bin/repo
+            git config --global user.name 'Builder'
+            git config --global user.email 'builder@example.com'
 
-      - name: Sync ROM Source
-        run: |
-          mkdir -p ~/android && cd ~/android
-          repo init -u https://github.com -b cm-11.0 --depth=1
-          
-          # Create local_manifests directory for your GT-S5570i (tassve) device, kernel, and vendor trees
-          mkdir -p .repo/local_manifests
-          # Add your roomservice.xml / local_manifest.xml here before repo sync
-          
-          repo sync -c -j$(nproc --all) --force-sync --no-clone-bundle --no-tags
+            mkdir -p /work/android && cd /work/android
+            repo init -u https://github.com -b cm-11.0 --depth=1
 
-      - name: Compile ROM
-        run: |
-          cd ~/android
-          source build/envsetup.sh
-          brunch tassve
+            mkdir -p .repo/local_manifests
+            cat << 'EOF' > .repo/local_manifests/tassve.xml
+          <?xml version=\"1.0\" encoding=\"UTF-8\"?>
+          <manifest>
+            <project name=\"BroadcomCM/android_device_samsung_tassve\" path=\"device/samsung/tassve\" remote=\"github\" revision=\"cm-11.0\" />
+            <project name=\"BroadcomCM/android_device_samsung_bcm21553-common\" path=\"device/samsung/bcm21553-common\" remote=\"github\" revision=\"cm-11.0\" />
+            <project name=\"BroadcomCM/android_vendor_samsung_bcm21553-common\" path=\"vendor/samsung/bcm21553-common\" remote=\"github\" revision=\"cm-11.0\" />
+            <project name=\"BroadcomCM/android_kernel_samsung_bcm21553-common\" path=\"kernel/samsung/bcm21553-common\" remote=\"github\" revision=\"cm-11.0\" />
+          </manifest>
+          EOF
+
+            repo sync -c -j\$(nproc --all) --force-sync --no-clone-bundle --no-tags
+
+            source build/envsetup.sh
+            brunch tassve
+          "
 
       - name: Upload Built ROM
         uses: actions/upload-artifact@v4
         with:
           name: GT-S5570i-ROM
-          path: ~/android/out/target/product/tassve/*.zip
+          path: android/out/target/product/tassve/*.zip
