@@ -18,18 +18,20 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends git curl wget zip unzip bc bison flex gperf build-essential zlib1g-dev gcc-multilib g++-multilib libncurses-dev libxml2-utils xsltproc
 
-          # تحميل Java 8 جاهزة في ثوانٍ
+          # تحميل Java 8 جاهزة
           wget -q https://github.com -O jdk.tar.gz
           sudo mkdir -p /usr/lib/jvm/java-8 && sudo tar -xzf jdk.tar.gz -C /usr/lib/jvm/java-8 --strip-components=1 && rm jdk.tar.gz
 
-          # تثبيت Python 2 جاهز بدون بناء
+          # تثبيت Python 2
           wget -q https://python.org && tar -xzf Python-2.7.18.tgz && cd Python-2.7.18 && ./configure -q && make -s -j$(nproc) && sudo make -s altinstall && cd .. && rm -rf Python-2.7.18*
           sudo ln -sf /usr/local/bin/python2.7 /usr/local/bin/python
 
-      # 3. تحميل السورس وملفات الهاتف
+      # 3. تحميل السورس وملفات الهاتف باستخدام رابط GitHub المباشر لأداة repo
       - name: Download Sources
         run: |
-          mkdir -p ~/bin && curl -s https://googleapis.com > ~/bin/repo && chmod +x ~/bin/repo
+          mkdir -p ~/bin
+          curl -fL https://githubusercontent.com -o ~/bin/repo
+          chmod +x ~/bin/repo
           export PATH=~/bin:$PATH
           git config --global user.name "Builder"
           git config --global user.email "builder@example.com"
