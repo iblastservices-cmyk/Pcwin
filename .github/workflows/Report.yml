@@ -8,50 +8,79 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Maximize Host Disk Space
+      # 1. توفير المساحة بطريقة منفصلة وسريعة باستخدام Action مخصص
+      - name: Free Disk Space
+        uses: jlumbroso/free-disk-space@main
+        with:
+          tool-cache: true
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: true
+
+      # 2. تثبيت أدوات البناء و Python 2.7 و Java 8 المتوافقة
+      - name: Install Build Dependencies & Legacy Tools
         run: |
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet
-          df -h
+          sudo apt-get update
+          sudo apt-get install -y git-core gnupg flex bison gperf build-essential \
+            zip curl zlib1g-dev gcc-multilib g++-multilib libc6-dev-i386 \
+            libncurses-dev x11proto-core-dev libx11-dev lib32z1-dev ccache \
+            libgl1-mesa-dev libxml2-utils xsltproc unzip wget tar
 
-      - name: Install Repo on Host
+          # تثبيت Python 2.7
+          wget -q https://python.org
+          tar -xzf Python-2.7.18.tgz
+          cd Python-2.7.18
+          ./configure --prefix=/usr/local > /dev/null
+          make -j$(nproc) > /dev/null
+          sudo make altinstall > /dev/null
+          sudo ln -sf /usr/local/bin/python2.7 /usr/local/bin/python
+          cd .. && rm -rf Python-2.7.18*
+
+          # تثبيت OpenJDK 8 المحمول
+          wget -q https://github.com -O jdk.tar.gz
+          sudo mkdir -p /usr/lib/jvm/java-7-openjdk-amd64
+          sudo tar -xzf jdk.tar.gz -C /usr/lib/jvm/java-7-openjdk-amd64 --strip-components=1
+          rm jdk.tar.gz
+
+      # 3. مزامنة أكواد أندرويد 4.4 ومستودعات جهاز GT-S5570i
+      - name: Sync ROM and Device Sources
         run: |
-          git clone --depth=1 -b repo-1 https://googlesource.com /tmp/git-repo
-          sudo cp /tmp/git-repo/repo /usr/local/bin/repo
-          sudo chmod a+x /usr/local/bin/repo
+          mkdir -p ~/bin
+          curl -fL https://googleapis.com -o ~/bin/repo
+          chmod a+x ~/bin/repo
+          export PATH=~/bin:$PATH
 
-      - name: Build ROM inside Ubuntu 14.04 Container
+          git config --global user.name "Builder"
+          git config --global user.email "builder@example.com"
+
+          mkdir -p $GITHUB_WORKSPACE/android && cd $GITHUB_WORKSPACE/android
+          repo init -u https://github.com -b cm-11.0 --depth=1
+          repo sync -c -j$(nproc --all) --force-sync --no-clone-bundle --no-tags
+
+          # استنساخ مستودعات الهاتف مباشرة عبر git clone
+          mkdir -p device/samsung vendor/samsung kernel/samsung
+          git clone --depth=1 https://github.com device/samsung/tassve
+          git clone --depth=1 https://github.com device/samsung/bcm21553-common
+          git clone --depth=1 https://github.com kernel/samsung/bcm21553-common
+          git clone --depth=1 https://github.com vendor/samsung/bcm21553-common
+
+      # 4. ترجمة وبناء الروم مع تمرير أعلام التوافق للمترجم الحديث
+      - name: Compile ROM
         run: |
-          docker run --rm --dns 8.8.8.8 -v $GITHUB_WORKSPACE:/work -v /usr/local/bin/repo:/usr/local/bin/repo ubuntu:14.04 bash -c "
-            set -e
-            apt-get update
-            apt-get install -y ca-certificates git-core gnupg flex bison gperf build-essential \
-              zip curl zlib1g-dev gcc-multilib g++-multilib libc6-dev-i386 \
-              lib32ncurses5-dev x11proto-core-dev libx11-dev lib32z-dev ccache \
-              libgl1-mesa-dev libxml2-utils xsltproc unzip openjdk-7-jdk python python3
+          export JAVA_HOME=/usr/lib/jvm/java-7-openjdk-amd64
+          export PATH=$JAVA_HOME/bin:/usr/local/bin:$PATH
+          export LC_ALL=C
+          export HOST_CFLAGS="-fcommon -Wno-error"
+          export HOST_CXXFLAGS="-fcommon -Wno-error"
 
-            git config --global user.name 'Builder'
-            git config --global user.email 'builder@example.com'
+          cd $GITHUB_WORKSPACE/android
+          source build/envsetup.sh
+          brunch tassve
 
-            mkdir -p /work/android && cd /work/android
-            repo init -u https://github.com -b cm-11.0 --depth=1
-
-            mkdir -p .repo/local_manifests
-            cat << 'EOF' > .repo/local_manifests/tassve.xml
-          <?xml version=\"1.0\" encoding=\"UTF-8\"?>
-          <manifest>
-            <project name=\"BroadcomCM/android_device_samsung_tassve\" path=\"device/samsung/tassve\" remote=\"github\" revision=\"cm-11.0\" />
-            <project name=\"BroadcomCM/android_device_samsung_bcm21553-common\" path=\"device/samsung/bcm21553-common\" remote=\"github\" revision=\"cm-11.0\" />
-            <project name=\"BroadcomCM/android_vendor_samsung_bcm21553-common\" path=\"vendor/samsung/bcm21553-common\" remote=\"github\" revision=\"cm-11.0\" />
-            <project name=\"BroadcomCM/android_kernel_samsung_bcm21553-common\" path=\"kernel/samsung/bcm21553-common\" remote=\"github\" revision=\"cm-11.0\" />
-          </manifest>
-          EOF
-
-            repo sync -c -j\$(nproc --all) --force-sync --no-clone-bundle --no-tags
-
-            source build/envsetup.sh
-            brunch tassve
-          "
-
+      # 5. رفع ملف الروم النهائي للتحميل
       - name: Upload Built ROM
         uses: actions/upload-artifact@v4
         with:
