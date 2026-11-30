@@ -20,21 +20,25 @@ jobs:
       - name: Get LimboEmulatorPlus source
         run: |
           set -e
-          rm -rf limbo
+          rm -rf limbo limbo-tmp
           if [ -f limbo.zip ]; then
             echo "Using limbo.zip from repo root"
+            mkdir -p limbo-tmp
             unzip -q limbo.zip -d limbo-tmp
-            # يدعم الملف المضغوط سواء كان بجذره أو داخل مجلد
-            src=$(find limbo-tmp -maxdepth 2 -name "limbo-android-lib" -type d | head -n 1)
+            src=$(find limbo-tmp -type d -name "limbo-android-lib" | head -n 1)
+            if [ -z "$src" ]; then
+              echo "::error::limbo-android-lib not found inside limbo.zip"; exit 1
+            fi
             base=$(dirname "$src")
-            mv "$base" limbo
+            mkdir -p limbo
+            cp -r "$base"/. limbo/
           elif [ -d LimboEmulatorPlus ]; then
             echo "Using unpacked LimboEmulatorPlus folder from repo root"
-            mv LimboEmulatorPlus limbo
+            cp -r LimboEmulatorPlus limbo
           else
             git clone --depth 1 https://github.com/QwQIsHidden/LimboEmulatorPlus.git limbo
           fi
-          test -d limbo/limbo-android-lib || { echo "::error::limbo-android-lib not found"; exit 1; }
+          test -d limbo/limbo-android-lib || { echo "::error::limbo-android-lib missing after copy"; exit 1; }
           ls limbo
 
       - name: Install Limbo Java sources, assets and resources
