@@ -17,29 +17,19 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Prepare PRoot binaries (arm64 + arm7)
+      - name: Download PRoot into assets
         run: |
           set -e
-          mkdir -p app/src/main/jniLibs/arm64-v8a app/src/main/jniLibs/armeabi-v7a
-
-          # النسخة 64-bit مطلوبة
-          if [ ! -f proot-arm64 ]; then
-            echo "::error::proot-arm64 not found in repo root"; exit 1
-          fi
-          cp proot-arm64 app/src/main/jniLibs/arm64-v8a/libproot.so
-          file app/src/main/jniLibs/arm64-v8a/libproot.so
-          file -b app/src/main/jniLibs/arm64-v8a/libproot.so | grep -q "ARM aarch64" \
-            || { echo "::error::proot-arm64 is not an ARM64 binary"; exit 1; }
-
-          # النسخة 32-bit اختيارية
-          if [ -f proot-arm7 ]; then
-            cp proot-arm7 app/src/main/jniLibs/armeabi-v7a/libproot.so
-            file app/src/main/jniLibs/armeabi-v7a/libproot.so
-            file -b app/src/main/jniLibs/armeabi-v7a/libproot.so | grep -q "ARM, EABI" \
-              || { echo "::error::proot-arm7 is not an ARM 32-bit binary"; exit 1; }
-          else
-            echo "::warning::proot-arm7 not found; 32-bit devices will not run the terminal"
-          fi
+          mkdir -p app/src/main/assets/proot
+          curl -fL --retry 3 -o app/src/main/assets/proot/proot-arm7 \
+            "https://skirsten.github.io/proot-portable-android-binaries/armv7/proot"
+          curl -fL --retry 3 -o app/src/main/assets/proot/proot-arm64 \
+            "https://skirsten.github.io/proot-portable-android-binaries/aarch64/proot"
+          file -b app/src/main/assets/proot/proot-arm7 | grep -q "ARM, EABI" \
+            || { echo "::error::armv7 proot is not ARM 32-bit"; exit 1; }
+          file -b app/src/main/assets/proot/proot-arm64 | grep -q "ARM aarch64" \
+            || { echo "::error::aarch64 proot is not ARM64"; exit 1; }
+          ls -la app/src/main/assets/proot
 
       - name: Prepare Alpine rootfs
         run: |
@@ -97,10 +87,6 @@ jobs:
 
               buildTypes {
                   release { isMinifyEnabled = false }
-              }
-
-              packaging {
-                  jniLibs { useLegacyPackaging = true }
               }
 
               compileOptions {
@@ -189,6 +175,7 @@ jobs:
           import android.app.Activity
           import android.graphics.Color
           import android.graphics.Typeface
+          import android.os.Build
           import android.os.Bundle
           import android.view.View
           import android.view.ViewGroup
@@ -268,7 +255,7 @@ jobs:
                   scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
               }
 
-              private fun rootfsDir(): File = File(filesDir, "rootfs")
+              private fun rootfsDir() = File(filesDir, "rootfs")
 
               private fun extractRootfsIfNeeded(): Boolean {
                   val dir = rootfsDir()
@@ -282,20 +269,31 @@ jobs:
                   val msg = p.inputStream.bufferedReader().readText()
                   val code = p.waitFor()
                   if (msg.isNotBlank()) append(msg)
-                  if (code != 0) append("tar exit $code (system tar may be missing)\n")
+                  if (code != 0) append("tar exit $code\n")
                   return code == 0 && File(dir, "bin/sh").exists()
+              }
+
+              // يفكّ PRoot المناسب للمعمارية من assets إلى مجلد التطبيق
+              private fun extractProot(): File? {
+                  val is64 = Build.SUPPORTED_64_BIT_ABIS.isNotEmpty()
+                  val name = if (is64) "proot-arm64" else "proot-arm7"
+                  val out = File(filesDir, "proot")
+                  assets.open("proot/$name").use { i -> out.outputStream().use { i.copyTo(it) } }
+                  out.setExecutable(true, false)
+                  return out
               }
 
               private fun startShell() {
                   thread {
                       try {
                           if (!extractRootfsIfNeeded()) { append("rootfs extraction failed\n"); return@thread }
-                          val proot = File(applicationInfo.nativeLibraryDir, "libproot.so")
-                          if (!proot.exists()) { append("libproot.so not found for this device ABI\n"); return@thread }
-                          val loader = File(applicationInfo.nativeLibraryDir, "libproot-loader.so")
+                          val proot = extractProot()
+                          val is64 = Build.SUPPORTED_64_BIT_ABIS.isNotEmpty()
+                          // تشغيل عبر محمّل النظام لتفادي منع التنفيذ من مجلد البيانات (غير مؤكد على كل الأجهزة)
+                          val linker = if (is64) "/system/bin/linker64" else "/system/bin/linker"
                           val tmp = File(filesDir, "tmp").apply { mkdirs() }
                           val cmd = listOf(
-                              proot.absolutePath, "-0",
+                              linker, proot.absolutePath, "-0",
                               "-r", rootfsDir().absolutePath,
                               "-w", "/root",
                               "-b", "/dev", "-b", "/proc", "-b", "/sys",
@@ -304,7 +302,6 @@ jobs:
                           val pb = ProcessBuilder(cmd).redirectErrorStream(true)
                           pb.environment().apply {
                               put("PROOT_TMP_DIR", tmp.absolutePath)
-                              if (loader.exists()) put("PROOT_LOADER", loader.absolutePath)
                               put("HOME", "/root")
                               put("TERM", "xterm")
                               put("LANG", "C.UTF-8")
