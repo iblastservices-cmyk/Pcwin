@@ -24,10 +24,10 @@ jobs:
 
       - name: Download Sources
         run: |
-          export GIT_AUTHOR_NAME="none"
-          export GIT_AUTHOR_EMAIL="none@localhost"
-          export GIT_COMMITTER_NAME="none"
-          export GIT_COMMITTER_EMAIL="none@localhost"
+          export GIT_AUTHOR_NAME="builder"
+          export GIT_AUTHOR_EMAIL="builder@local"
+          export GIT_COMMITTER_NAME="builder"
+          export GIT_COMMITTER_EMAIL="builder@local"
 
           H="https://github.com"
           mkdir -p android && cd android
@@ -49,7 +49,7 @@ jobs:
 
           cd android
 
-          # 1. تسجيل تاريخ ووقت البناء الحالي وتخصيص الهوية (DyanogenMod 2.0 - iblast)
+          # 1. تخصيص الاسم والإصدار والمطور وتاريخ البناء
           BUILD_DATE=$(date +"%Y-%m-%d %H:%M")
           export CM_BUILDTYPE="RELEASE"
           export CM_EXTRAVERSION="DyanogenMod-2.0-by-iblast"
@@ -59,27 +59,31 @@ jobs:
           echo "ro.dyanogenmod.builddate=$BUILD_DATE" >> device/samsung/tassve/system.prop
           echo "ro.build.display.id=DyanogenMod 2.0 - iblast ($BUILD_DATE)" >> device/samsung/tassve/system.prop
 
-          # 2. تفعيل الروت المدمج (Superuser) وأدوات Busybox و التحديثات (CMUpdater) في الإعدادات
+          # 2. تفعيل الروت المدمج والتحديثات في الإعدادات
           echo "persist.sys.root_access=3" >> device/samsung/tassve/system.prop
           echo "WITH_SU := true" >> device/samsung/tassve/BoardConfig.mk
           echo "PRODUCT_PACKAGES += CMUpdater Superuser su busybox" >> device/samsung/tassve/device.mk
 
-          # 3. تغيير أسماء حزم التطبيقات الخاصة إلى com.dyanogenmod.* (مع استثناء Superuser لضمان عمل الروت)
+          # 3. تغيير حزم التطبيقات إلى com.dyanogenmod.*
           find packages/apps/ vendor/cm/ -path "*Superuser*" -prune -o -type f \( -name "AndroidManifest.xml" -o -name "*.java" -o -name "*.xml" -o -name "*.mk" \) -exec sed -i 's/com\.cyanogenmod\./com.dyanogenmod./g' {} +
 
-          # 4. تفعيل شعار إقلاع CyanogenMod المتوهج الحقيقي بدقة شاشة GT-S5570i (240x320)
+          # 4. شعار الإقلاع المتوهج الحقيقي (240x320)
           sed -i '/TARGET_BOOTANIMATION_NAME/d' device/samsung/tassve/BoardConfig.mk
           echo "TARGET_BOOTANIMATION_NAME := vertical-240x320" >> device/samsung/tassve/BoardConfig.mk
 
-          # 5. اختيار الهدف تلقائياً وبدء البناء
+          # 5. اختيار الهدف وبدء البناء
           source build/envsetup.sh
           TARGET=$(grep -oE '[a-zA-Z0-9_]+tassve-[a-z]+' device/samsung/tassve/vendorsetup.sh | head -n 1)
-          echo "Building target: $TARGET"
           lunch "$TARGET"
           mka bacon -j$(nproc)
 
-      - name: Upload ROM
+      - name: Upload ROM and Images
         uses: actions/upload-artifact@v4
         with:
-          name: DyanogenMod-2.0-GT-S5570i-iblast
-          path: android/out/target/product/tassve/*.zip
+          name: DyanogenMod-2.0-GT-S5570i
+          path: |
+            android/out/target/product/tassve/*.zip
+            android/out/target/product/tassve/system.img
+            android/out/target/product/tassve/ramdisk.img
+            android/out/target/product/tassve/kernel
+            android/out/target/product/tassve/obj/KERNEL_OBJ/arch/arm/boot/zImage
