@@ -1,4 +1,4 @@
-name: Build Android 4.4 GT-S5570i
+name: Build DyanogenMod 2.0 GT-S5570i
 
 on:
   workflow_dispatch:
@@ -48,11 +48,38 @@ jobs:
           export HOST_CXXFLAGS="-fcommon -Wno-error"
 
           cd android
+
+          # 1. تسجيل تاريخ ووقت البناء الحالي وتخصيص الهوية (DyanogenMod 2.0 - iblast)
+          BUILD_DATE=$(date +"%Y-%m-%d %H:%M")
+          export CM_BUILDTYPE="RELEASE"
+          export CM_EXTRAVERSION="DyanogenMod-2.0-by-iblast"
+          sed -i 's/CyanogenMod/DyanogenMod/g' vendor/cm/config/common.mk
+          echo "ro.dyanogenmod.version=2.0" >> device/samsung/tassve/system.prop
+          echo "ro.dyanogenmod.developer=iblast" >> device/samsung/tassve/system.prop
+          echo "ro.dyanogenmod.builddate=$BUILD_DATE" >> device/samsung/tassve/system.prop
+          echo "ro.build.display.id=DyanogenMod 2.0 - iblast ($BUILD_DATE)" >> device/samsung/tassve/system.prop
+
+          # 2. تفعيل الروت المدمج (Superuser) وأدوات Busybox و التحديثات (CMUpdater) في الإعدادات
+          echo "persist.sys.root_access=3" >> device/samsung/tassve/system.prop
+          echo "WITH_SU := true" >> device/samsung/tassve/BoardConfig.mk
+          echo "PRODUCT_PACKAGES += CMUpdater Superuser su busybox" >> device/samsung/tassve/device.mk
+
+          # 3. تغيير أسماء حزم التطبيقات الخاصة إلى com.dyanogenmod.* (مع استثناء Superuser لضمان عمل الروت)
+          find packages/apps/ vendor/cm/ -path "*Superuser*" -prune -o -type f \( -name "AndroidManifest.xml" -o -name "*.java" -o -name "*.xml" -o -name "*.mk" \) -exec sed -i 's/com\.cyanogenmod\./com.dyanogenmod./g' {} +
+
+          # 4. تفعيل شعار إقلاع CyanogenMod المتوهج الحقيقي بدقة شاشة GT-S5570i (240x320)
+          sed -i '/TARGET_BOOTANIMATION_NAME/d' device/samsung/tassve/BoardConfig.mk
+          echo "TARGET_BOOTANIMATION_NAME := vertical-240x320" >> device/samsung/tassve/BoardConfig.mk
+
+          # 5. اختيار الهدف تلقائياً وبدء البناء
           source build/envsetup.sh
-          brunch tassve
+          TARGET=$(grep -oE '[a-zA-Z0-9_]+tassve-[a-z]+' device/samsung/tassve/vendorsetup.sh | head -n 1)
+          echo "Building target: $TARGET"
+          lunch "$TARGET"
+          mka bacon -j$(nproc)
 
       - name: Upload ROM
         uses: actions/upload-artifact@v4
         with:
-          name: GT-S5570i-ROM
+          name: DyanogenMod-2.0-GT-S5570i-iblast
           path: android/out/target/product/tassve/*.zip
