@@ -31,13 +31,13 @@ jobs:
 
           H="https://github.com"
           mkdir -p android && cd android
-          repo init -u "$H/LineageOS/android.git"
-          repo sync -c -j$(nproc) --force-sync --no-tags
+          repo init -u "$H/LineageOS/android.git" -b cm-11.0 --depth=1
+          repo sync -c -j8 --force-sync --no-clone-bundle --no-tags
 
           mkdir -p device/samsung kernel/samsung
-          git clone "$H/Alberto96/android_device_samsung_tassve.git" device/samsung/tassve
-          git clone "$H/LineageOS-ARMv6/android_device_samsung_bcm21553-common.git" device/samsung/bcm21553-common
-          git clone "$H/broadcomCM/android_kernel_samsung_bcm21553-common.git" kernel/samsung/bcm21553-common
+          git clone --depth=1 "$H/Alberto96/android_device_samsung_tassve.git" device/samsung/tassve
+          git clone --depth=1 "$H/LineageOS-ARMv6/android_device_samsung_bcm21553-common.git" device/samsung/bcm21553-common
+          git clone --depth=1 "$H/broadcomCM/android_kernel_samsung_bcm21553-common.git" kernel/samsung/bcm21553-common
 
       - name: Build ROM
         run: |
