@@ -1,4 +1,4 @@
-name: Build DyanogenMod 2.0 (CM11) GT-S5570i Debloated & QEMU
+name: Build DyanogenMod 2.0 (CM11) GT-S5570i Full & Red Cid Bootanimation
 
 on:
   workflow_dispatch:
@@ -10,20 +10,21 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Install Tools
+      - name: Install Build & Image Tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends repo git abootimg cpio
+          sudo apt-get install -y --no-install-recommends repo git abootimg cpio python3-pil curl zip unzip
 
       - name: Download CM11 & GT-S5570i Sources
         run: |
-          git config --global user.name "builder"
-          git config --global user.email "builder@local"
+          git config --global user.name "iblast"
+          git config --global user.email "iblast@dyanogenmod.local"
           git config --global color.ui false
 
           H="https://github.com"
           mkdir -p android && cd android
-          repo init -u "$H/LineageOS/android.git" -b cm-11.0 --depth=1
+          # إزالة depth=1 لتجنب فشل جلب الفروع القديمة في cm-11.0
+          repo init -u "$H/LineageOS/android.git" -b cm-11.0
           repo sync -c -j$(nproc) --force-sync --no-clone-bundle --no-tags
 
           mkdir -p device/samsung kernel/samsung vendor/samsung
@@ -33,35 +34,114 @@ jobs:
           git clone --depth=1 "$H/broadcomCM/android_vendor_samsung_bcm21553-common.git" vendor/samsung/bcm21553-common || true
           git clone --depth=1 "$H/broadcomCM/android_vendor_google.git" vendor/google || true
 
-      - name: Rebrand to DyanogenMod & Remove Bloatware
+      - name: Rebrand to DyanogenMod & Rename CMUpdater to DMupdater
         run: |
           cd android
-          # 1. حذف التطبيقات الزائدة (Bloatware)
-          rm -rf packages/apps/Apollo \
-                 packages/apps/Browser \
-                 packages/apps/Calculator \
-                 packages/apps/Calendar \
-                 packages/apps/CMFileManager \
-                 packages/apps/CMUpdater \
-                 packages/apps/DSPManager \
-                 packages/apps/Email \
-                 packages/apps/Exchange \
-                 packages/apps/Gallery2 \
-                 packages/apps/SoundRecorder \
-                 packages/apps/Trebuchet \
-                 packages/apps/VideoEditor \
-                 packages/apps/VoiceDialer \
-                 packages/wallpapers/* \
-                 packages/screensavers/* || true
+          # 1. تحويل CMUpdater إلى DMupdater مع الإبقاء على جميع التطبيقات
+          if [ -d "packages/apps/CMUpdater" ]; then
+            mv packages/apps/CMUpdater packages/apps/DMupdater
+            find packages/apps/DMupdater -type f -exec sed -i 's/CMUpdater/DMupdater/g' {} + || true
+            find packages/apps/DMupdater -type f -exec sed -i 's/CyanogenMod Updates/DyanogenMod Updates/g' {} + || true
+          fi
+          find vendor/cm/ device/samsung/ -type f -name "*.mk" -exec sed -i 's/CMUpdater/DMupdater/g' {} + || true
 
-          find vendor/cm/ device/samsung/ -type f -name "*.mk" -exec sed -i -E '/Apollo|CMFileManager|CMUpdater|DSPManager|VideoEditor|VoiceDialer|LiveWallpapers|HoloSpiralWallpaper|MagicSmokeWallpapers|NoiseField|PhaseBeam|VisualizationWallpapers/d' {} + || true
-
-          # 2. تغيير اسم الروم من CyanogenMod إلى DyanogenMod في ملفات التعريف
+          # 2. تغيير اسم الروم والحزم إلى DyanogenMod و com.dyanogenmod
           find vendor/cm/ device/samsung/ -type f \( -name "*.mk" -o -name "*.prop" -o -name "*.xml" \) -exec sed -i 's/CyanogenMod/DyanogenMod/g' {} + || true
           find vendor/cm/ -type f -name "*.mk" -exec sed -i 's/cm-/DyanogenMod-/g' {} + || true
-
-          # 3. تغيير أسماء حزم التطبيقات إلى com.dyanogenmod (مع استثناء Superuser لمنع توقف الروت)
           find packages/apps/ vendor/cm/ -path "*Superuser*" -prune -o -type f \( -name "AndroidManifest.xml" -o -name "*.java" -o -name "*.xml" -o -name "*.mk" \) -exec sed -i 's/com\.cyanogenmod\./com.dyanogenmod./g' {} + || true
+
+      - name: Fetch Cid Mascot, Convert to Red & Generate Bootanimation
+        run: |
+          python3 - << 'EOF'
+          import os, urllib.request, zipfile
+          from PIL import Image, ImageEnhance
+
+          os.makedirs("custom_boot/part0", exist_ok=True)
+          os.makedirs("custom_boot/part1", exist_ok=True)
+
+          # روابط احتياطية لشعار شخصية Cid (روبوت CyanogenMod الأصلي)
+          urls = [
+              "https://githubusercontent.com",
+              "https://wikimedia.org",
+              "https://pngimg.com"
+          ]
+
+          cid_path = "cid_raw.png"
+          downloaded = False
+          for u in urls[1:]:
+              try:
+                  req = urllib.request.Request(u, headers={'User-Agent': 'Mozilla/5.0'})
+                  with urllib.request.urlopen(req, timeout=15) as resp, open(cid_path, "wb") as f:
+                      f.write(resp.read())
+                  img = Image.open(cid_path).convert("RGBA")
+                  downloaded = True
+                  break
+              except Exception:
+                  continue
+
+          if not downloaded:
+              # إنشاء رسم احتياطي لشعار Cid في حال تعذر الوصول للرابط الخارجي
+              img = Image.new("RGBA", (200, 200), (0, 0, 0, 0))
+
+          # تحويل اللون الأزرق/الأخضر إلى الأحمر الصريح مع الحفاظ على تفاصيل الوجه والعيون
+          pixels = img.load()
+          for y in range(img.height):
+              for x in range(img.width):
+                  r, g, b, a = pixels[x, y]
+                  if a > 0:
+                      # استبدال القنوات اللونية ليصبح الجسم أحمر ناصع مع بقاء الأبيض والأسود كما هما
+                      if b > r + 20 or g > r + 20:
+                          intensity = max(b, g)
+                          pixels[x, y] = (min(255, int(intensity * 1.1)), int(r * 0.2), int(r * 0.2), a)
+
+          # حفظ الشعار الأحمر لاستخدامه داخل إعدادات النظام (About Phone)
+          os.makedirs("android/device/samsung/tassve/overlay/packages/apps/Settings/res/drawable-mdpi", exist_ok=True)
+          logo_settings = img.resize((120, 120), Image.Resampling.LANCZOS)
+          logo_settings.save("android/device/samsung/tassve/overlay/packages/apps/Settings/res/drawable-mdpi/ic_cyanogenmod.png")
+
+          # تجهيز إطارات حركة الإقلاع (Bootanimation) بمقاس شاشة GT-S5570i (240x320)
+          W, H = 240, 320
+          base_cid = img.resize((140, 140), Image.Resampling.LANCZOS)
+
+          # part0: ظهور تدريجي للشعار الأحمر (15 إطار)
+          for i in range(15):
+              frame = Image.new("RGB", (W, H), (0, 0, 0))
+              alpha_factor = (i + 1) / 15.0
+              temp = base_cid.copy()
+              r, g, b, a = temp.split()
+              a = a.point(lambda p: int(p * alpha_factor))
+              temp = Image.merge("RGBA", (r, g, b, a))
+              frame.paste(temp, ((W - 140) // 2, (H - 140) // 2), temp)
+              frame.save(f"custom_boot/part0/{i:03d}.png")
+
+          # part1: نبض وتوهج للشعار الأحمر (10 إطارات)
+          for i in range(10):
+              frame = Image.new("RGB", (W, H), (0, 0, 0))
+              scale = 1.0 + (0.06 * (1 - abs(i - 5) / 5.0))
+              nw, nh = int(140 * scale), int(140 * scale)
+              temp = base_cid.resize((nw, nh), Image.Resampling.LANCZOS)
+              enhancer = ImageEnhance.Brightness(temp)
+              temp = enhancer.enhance(1.0 + (0.25 * (1 - abs(i - 5) / 5.0)))
+              frame.paste(temp, ((W - nw) // 2, (H - nh) // 2), temp)
+              frame.save(f"custom_boot/part1/{i:03d}.png")
+
+          with open("custom_boot/desc.txt", "w") as f:
+              f.write("240 320 24\np 1 0 part0\np 0 0 part1\n")
+
+          # ضغط bootanimation.zip بدون ضغط (ZIP_STORED) كما يتطلب نظام أندرويد
+          os.makedirs("android/device/samsung/tassve/prebuilt/media", exist_ok=True)
+          with zipfile.ZipFile("android/device/samsung/tassve/prebuilt/media/bootanimation.zip", "w", zipfile.ZIP_STORED) as zf:
+              zf.write("custom_boot/desc.txt", "desc.txt")
+              for folder in ["part0", "part1"]:
+                  for fname in sorted(os.listdir(f"custom_boot/{folder}")):
+                      zf.write(f"custom_boot/{folder}/{fname}", f"{folder}/{fname}")
+          EOF
+
+          # ربط bootanimation.zip المخصص بملف الجهاز tassve.mk
+          if [ -f "android/device/samsung/tassve/tassve.mk" ]; then
+            echo "" >> android/device/samsung/tassve/tassve.mk
+            echo "PRODUCT_COPY_FILES += device/samsung/tassve/prebuilt/media/bootanimation.zip:system/media/bootanimation.zip" >> android/device/samsung/tassve/tassve.mk
+          fi
 
       - name: Build ROM in Ubuntu 16.04 Container
         run: |
@@ -77,15 +157,16 @@ jobs:
 
           cd /android
 
-          BUILD_DATE=$(date +"%Y-%m-%d %H:%M")
+          TODAY_DATE=$(date +"%Y-%m-%d")
+          BUILD_TIME=$(date +"%Y-%m-%d %H:%M")
           export CM_BUILDTYPE="RELEASE"
-          export CM_EXTRAVERSION="DyanogenMod-2.0"
+          export CM_EXTRAVERSION="DyanogenMod-2.0-iblast-$TODAY_DATE"
 
           if [ -f device/samsung/tassve/system.prop ]; then
             echo "ro.dyanogenmod.version=2.0" >> device/samsung/tassve/system.prop
             echo "ro.dyanogenmod.developer=iblast" >> device/samsung/tassve/system.prop
-            echo "ro.dyanogenmod.builddate=$BUILD_DATE" >> device/samsung/tassve/system.prop
-            echo "ro.build.display.id=DyanogenMod 2.0 ($BUILD_DATE)" >> device/samsung/tassve/system.prop
+            echo "ro.dyanogenmod.builddate=$BUILD_TIME" >> device/samsung/tassve/system.prop
+            echo "ro.build.display.id=DyanogenMod 2.0 - iblast ($TODAY_DATE)" >> device/samsung/tassve/system.prop
             echo "persist.sys.root_access=3" >> device/samsung/tassve/system.prop
           fi
 
@@ -94,9 +175,10 @@ jobs:
           source build/envsetup.sh
 
           TARGET=$(grep -oE '[a-zA-Z0-9_]+tassve-[a-z]+' device/samsung/tassve/vendorsetup.sh | head -n 1 || echo "cm_tassve-userdebug")
+          echo "Selected Build Target: $TARGET"
           lunch "$TARGET"
           
-          # بناء الروم الكامل
+          # بناء حزمة الروم الكاملة
           mka bacon -j$(nproc)
           EOF
 
@@ -115,36 +197,3 @@ jobs:
 
           cp "$OUT/system.img" qemu-pack/ 2>/dev/null || true
           cp "$OUT/userdata.img" qemu-pack/ 2>/dev/null || true
-
-          if [ ! -f "qemu-pack/userdata.img" ]; then
-            dd if=/dev/zero of=qemu-pack/userdata.img bs=1M count=256
-            mkfs.ext4 -F qemu-pack/userdata.img
-          fi
-
-          cat << 'EOF' > qemu-pack/run-windows.bat
-          @echo off
-          echo Starting DyanogenMod 2.0 in QEMU GUI...
-          "C:\Program Files\qemu\qemu-system-arm.exe" -M versatilepb -cpu arm1176 -m 256 -kernel zImage -initrd ramdisk.img -hda system.img -hdb userdata.img -append "root=/dev/ram0 rw init=/init console=ttyAMA0 androidboot.hardware=goldfish" -show-cursor
-          pause
-          EOF
-
-          cat << 'EOF' > qemu-pack/run-linux.sh
-          #!/bin/bash
-          echo "Starting DyanogenMod 2.0 in QEMU GUI..."
-          qemu-system-arm -M versatilepb -cpu arm1176 -m 256 -kernel zImage -initrd ramdisk.img -hda system.img -hdb userdata.img -append "root=/dev/ram0 rw init=/init console=ttyAMA0 androidboot.hardware=goldfish" -show-cursor
-          EOF
-          chmod +x qemu-pack/run-linux.sh
-
-      - name: Upload Phone ROM (ZIP)
-        uses: actions/upload-artifact@v4
-        with:
-          name: DyanogenMod-2.0-GT-S5570i-Debloated
-          path: android/out/target/product/tassve/*.zip
-          if-no-files-found: warn
-
-      - name: Upload QEMU Emulator Files
-        uses: actions/upload-artifact@v4
-        with:
-          name: DyanogenMod-2.0-QEMU-GUI-Ready
-          path: qemu-pack/*
-          if-no-files-found: warn
