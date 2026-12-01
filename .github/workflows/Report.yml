@@ -1,4 +1,4 @@
-name: Build DyanogenMod 2.0 GT-S5570i
+name: Build DyanogenMod 2.0 GT-S5570i & QEMU
 
 on:
   workflow_dispatch:
@@ -49,10 +49,10 @@ jobs:
 
           cd android
 
-          # 0. حذف استدعاء GApps المفقود ليكون الروم صافي ويعمل البناء فوراً
-          sed -i '/gapps_armv6_tiny\.mk/d' device/samsung/tassve/cm.mk
+          # تنظيف ملفات الجهاز من أي استدعاءات إضافية خارجية ليكون الروم صافي
+          sed -i '/vendor\/google/d' device/samsung/tassve/*.mk
 
-          # 1. تخصيص الاسم والإصدار والمطور وتاريخ البناء
+          # تخصيص الاسم والإصدار والمطور وتاريخ البناء
           BUILD_DATE=$(date +"%Y-%m-%d %H:%M")
           export CM_BUILDTYPE="RELEASE"
           export CM_EXTRAVERSION="DyanogenMod-2.0-by-iblast"
@@ -62,31 +62,53 @@ jobs:
           echo "ro.dyanogenmod.builddate=$BUILD_DATE" >> device/samsung/tassve/system.prop
           echo "ro.build.display.id=DyanogenMod 2.0 - iblast ($BUILD_DATE)" >> device/samsung/tassve/system.prop
 
-          # 2. تفعيل الروت المدمج والتحديثات في الإعدادات
+          # تفعيل الروت المدمج والتحديثات في الإعدادات
           echo "persist.sys.root_access=3" >> device/samsung/tassve/system.prop
           echo "WITH_SU := true" >> device/samsung/tassve/BoardConfig.mk
           echo "PRODUCT_PACKAGES += CMUpdater Superuser su busybox" >> device/samsung/tassve/device.mk
 
-          # 3. تغيير حزم التطبيقات إلى com.dyanogenmod.*
+          # تغيير حزم التطبيقات إلى com.dyanogenmod.*
           find packages/apps/ vendor/cm/ -path "*Superuser*" -prune -o -type f \( -name "AndroidManifest.xml" -o -name "*.java" -o -name "*.xml" -o -name "*.mk" \) -exec sed -i 's/com\.cyanogenmod\./com.dyanogenmod./g' {} +
 
-          # 4. شعار الإقلاع المتوهج الحقيقي (240x320)
+          # شعار الإقلاع المتوهج الحقيقي (240x320)
           sed -i '/TARGET_BOOTANIMATION_NAME/d' device/samsung/tassve/BoardConfig.mk
           echo "TARGET_BOOTANIMATION_NAME := vertical-240x320" >> device/samsung/tassve/BoardConfig.mk
 
-          # 5. اختيار الهدف وبدء البناء
+          # اختيار الهدف وبدء البناء
           source build/envsetup.sh
           TARGET=$(grep -oE '[a-zA-Z0-9_]+tassve-[a-z]+' device/samsung/tassve/vendorsetup.sh | head -n 1)
           lunch "$TARGET"
           mka bacon -j$(nproc)
 
-      - name: Upload ROM and Images
+      - name: Prepare QEMU Package
+        run: |
+          mkdir -p qemu-pack
+          OUT="android/out/target/product/tassve"
+          cp "$OUT/system.img" qemu-pack/ 2>/dev/null || true
+          cp "$OUT/ramdisk.img" qemu-pack/ 2>/dev/null || true
+          cp "$OUT/userdata.img" qemu-pack/ 2>/dev/null || true
+          cp "$OUT/kernel" qemu-pack/zImage 2>/dev/null || cp "$OUT/obj/KERNEL_OBJ/arch/arm/boot/zImage" qemu-pack/zImage 2>/dev/null || true
+
+          cat << 'EOF' > qemu-pack/run-windows.bat
+          @echo off
+          "C:\Program Files\qemu\qemu-system-arm.exe" -M versatilepb -cpu arm1176 -m 256 -kernel zImage -initrd ramdisk.img -hda system.img -hdb userdata.img -append "root=/dev/ram0 rw init=/init"
+          pause
+          EOF
+
+          cat << 'EOF' > qemu-pack/run-linux.sh
+          #!/bin/bash
+          qemu-system-arm -M versatilepb -cpu arm1176 -m 256 -kernel zImage -initrd ramdisk.img -hda system.img -hdb userdata.img -append "root=/dev/ram0 rw init=/init"
+          EOF
+          chmod +x qemu-pack/run-linux.sh
+
+      - name: Upload Phone ROM (ZIP)
         uses: actions/upload-artifact@v4
         with:
-          name: DyanogenMod-2.0-GT-S5570i
-          path: |
-            android/out/target/product/tassve/*.zip
-            android/out/target/product/tassve/system.img
-            android/out/target/product/tassve/ramdisk.img
-            android/out/target/product/tassve/kernel
-            android/out/target/product/tassve/obj/KERNEL_OBJ/arch/arm/boot/zImage
+          name: DyanogenMod-2.0-GT-S5570i-ROM
+          path: android/out/target/product/tassve/*.zip
+
+      - name: Upload QEMU Emulator Files
+        uses: actions/upload-artifact@v4
+        with:
+          name: DyanogenMod-2.0-QEMU-Ready
+          path: qemu-pack/*
