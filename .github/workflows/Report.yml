@@ -48,7 +48,6 @@ jobs:
           find vendor/cm/ -type f -name "*.mk" -exec sed -i 's/cm-/DyanogenMod-/g' {} + || true
           find packages/apps/ vendor/cm/ -path "*Superuser*" -prune -o -type f \( -name "AndroidManifest.xml" -o -name "*.java" -o -name "*.xml" -o -name "*.mk" \) -exec sed -i 's/com\.cyanogenmod\./com.dyanogenmod./g' {} + || true
 
-          # لمسات إضافية لتحويل cm إلى dm في التعريفات والخصائص
           find device/samsung/ -type f \( -name "*.mk" -o -name "*.prop" -o -name "vendorsetup.sh" \) -exec sed -i 's/\bcm_/dm_/g' {} + || true
           find device/samsung/ -type f \( -name "*.mk" -o -name "*.prop" \) -exec sed -i 's/\bcm\./dm./g' {} + || true
 
@@ -116,7 +115,6 @@ jobs:
                           opx[x, y] = (0, 0, 0, 0)
                           continue
 
-                      # الشعار الأصلي أزرق سماوي (B أعلى بوضوح من R) والعينان/الفم أبيض (R, G, B مرتفعة ومتقاربة)
                       blue_dominance = b - r
                       brightness = (r + g + b) / 3.0
 
@@ -129,10 +127,8 @@ jobs:
                       elif brightness > 215 and abs(r - b) < 25 and abs(g - b) < 25:
                           opx[x, y] = (255, 255, 255, a)
                       else:
-                          # إزالة الخلفية البيضاء/الرمادية المحيطة بالشعار
                           opx[x, y] = (0, 0, 0, 0)
 
-              # قص منطقة الشعار الفعلية لتقليل الفراغ الخارجي
               bbox = out.getbbox()
               if bbox:
                   cropped = out.crop(bbox)
@@ -308,22 +304,20 @@ jobs:
             echo ""
             echo "=== SHA256 Checksums ==="
             sha256sum artifacts_rom/* qemu-bundle/system_files/* 2>/dev/null || true
-          } > artifacts_rom/README-DYANOGENMOD_${BUILD_STAMP}.txt
+          } > "artifacts_rom/README-DYANOGENMOD_${BUILD_STAMP}.txt"
 
           cp "artifacts_rom/README-DYANOGENMOD_${BUILD_STAMP}.txt" qemu-bundle/README-DYANOGENMOD.txt
-
-          echo "BUILD_STAMP=$BUILD_STAMP" >> "$GITHUB_ENV"
 
       - name: Upload 1 - Phone Flashable ROM (ZIP)
         uses: actions/upload-artifact@v4
         with:
-          name: 1-DM-2.0-GT-S5570i-ROM-${{ env.BUILD_STAMP }}
+          name: 1-DM-2.0-GT-S5570i-ROM-Run${{ github.run_number }}
           path: artifacts_rom/*
           if-no-files-found: warn
 
       - name: Upload 2 - All-In-One QEMU with Embedded System Files
         uses: actions/upload-artifact@v4
         with:
-          name: 2-DM-2.0-QEMU-Portable-${{ env.BUILD_STAMP }}
+          name: 2-DM-2.0-QEMU-Portable-Run${{ github.run_number }}
           path: qemu-bundle/**
           if-no-files-found: warn
