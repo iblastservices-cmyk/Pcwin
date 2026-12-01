@@ -43,29 +43,16 @@ jobs:
 
             cd /android
 
-            # إنشاء ملف بديل فارغ تلقائياً فقط إذا كان المستودع محذوفاً من GitHub لمنع توقف cm.mk
-            if [ ! -f vendor/google/gapps_armv6_tiny.mk ]; then
-              mkdir -p vendor/google
-              touch vendor/google/gapps_armv6_tiny.mk
-            fi
-
             BUILD_DATE=\$(date +\"%Y-%m-%d %H:%M\")
             export CM_BUILDTYPE=\"RELEASE\"
             export CM_EXTRAVERSION=\"DyanogenMod-2.0-by-iblast\"
-            sed -i 's/CyanogenMod/DyanogenMod/g' vendor/cm/config/common.mk
             echo \"ro.dyanogenmod.version=2.0\" >> device/samsung/tassve/system.prop
             echo \"ro.dyanogenmod.developer=iblast\" >> device/samsung/tassve/system.prop
             echo \"ro.dyanogenmod.builddate=\$BUILD_DATE\" >> device/samsung/tassve/system.prop
             echo \"ro.build.display.id=DyanogenMod 2.0 - iblast (\$BUILD_DATE)\" >> device/samsung/tassve/system.prop
-
             echo \"persist.sys.root_access=3\" >> device/samsung/tassve/system.prop
-            echo \"WITH_SU := true\" >> device/samsung/tassve/BoardConfig.mk
-            echo \"PRODUCT_PACKAGES += CMUpdater Superuser su busybox\" >> device/samsung/tassve/device.mk
 
-            find packages/apps/ vendor/cm/ -path \"*Superuser*\" -prune -o -type f \( -name \"AndroidManifest.xml\" -o -name \"*.java\" -o -name \"*.xml\" -o -name \"*.mk\" \) -exec sed -i 's/com\.cyanogenmod\./com.dyanogenmod./g' {} +
-
-            sed -i '/TARGET_BOOTANIMATION_NAME/d' device/samsung/tassve/BoardConfig.mk
-            echo \"TARGET_BOOTANIMATION_NAME := vertical-240x320\" >> device/samsung/tassve/BoardConfig.mk
+            find packages/apps/ vendor/cm/ -path \"*Superuser*\" -prune -o -type f \( -name \"AndroidManifest.xml\" -o -name \"*.java\" -o -name \"*.xml\" \) -exec sed -i 's/com\.cyanogenmod\./com.dyanogenmod./g' {} +
 
             export LC_ALL=C
             source build/envsetup.sh
