@@ -1,4 +1,4 @@
-name: Build DyanogenMod 2.0 (CM11) GT-S5570i Full & Red Cid Bootanimation
+name: Build DyanogenMod 2.0 (CM11) GT-S5570i & All-In-One QEMU
 
 on:
   workflow_dispatch:
@@ -10,10 +10,11 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Install Build & Image Tools
+      - name: Install Build, Image & Packaging Tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends repo git abootimg cpio python3-pil curl zip unzip
+          sudo apt-get install -y --no-install-recommends \
+            repo git abootimg cpio python3-pil curl wget zip unzip p7zip-full
 
       - name: Download CM11 & GT-S5570i Sources
         run: |
@@ -23,7 +24,6 @@ jobs:
 
           H="https://github.com"
           mkdir -p android && cd android
-          # إزالة depth=1 لتجنب فشل جلب الفروع القديمة في cm-11.0
           repo init -u "$H/LineageOS/android.git" -b cm-11.0
           repo sync -c -j$(nproc) --force-sync --no-clone-bundle --no-tags
 
@@ -34,7 +34,7 @@ jobs:
           git clone --depth=1 "$H/broadcomCM/android_vendor_samsung_bcm21553-common.git" vendor/samsung/bcm21553-common || true
           git clone --depth=1 "$H/broadcomCM/android_vendor_google.git" vendor/google || true
 
-      - name: Rebrand to DyanogenMod & Rename CMUpdater to DMupdater
+      - name: Rebrand to DyanogenMod, DMupdater & Holo Red Theme
         run: |
           cd android
           # 1. تحويل CMUpdater إلى DMupdater مع الإبقاء على جميع التطبيقات
@@ -50,85 +50,81 @@ jobs:
           find vendor/cm/ -type f -name "*.mk" -exec sed -i 's/cm-/DyanogenMod-/g' {} + || true
           find packages/apps/ vendor/cm/ -path "*Superuser*" -prune -o -type f \( -name "AndroidManifest.xml" -o -name "*.java" -o -name "*.xml" -o -name "*.mk" \) -exec sed -i 's/com\.cyanogenmod\./com.dyanogenmod./g' {} + || true
 
-      - name: Fetch Cid Mascot, Convert to Red & Generate Bootanimation
+          # 3. تحويل ألوان Holo Blue الافتراضية إلى Holo Red
+          find frameworks/base/core/res/res/values/ -type f -name "*.xml" -exec sed -i 's/#ff33b5e5/#ffe51c23/gI' {} + || true
+          find frameworks/base/core/res/res/values/ -type f -name "*.xml" -exec sed -i 's/#ff0099cc/#ffb0120a/gI' {} + || true
+          find packages/apps/Settings/res/values/ -type f -name "*.xml" -exec sed -i 's/#ff33b5e5/#ffe51c23/gI' {} + || true
+
+      - name: Generate Red Cid Logo & Black Bootanimation
         run: |
           python3 - << 'EOF'
-          import os, urllib.request, zipfile
-          from PIL import Image, ImageEnhance
+          import os, math, zipfile
+          from PIL import Image, ImageDraw, ImageEnhance
 
           os.makedirs("custom_boot/part0", exist_ok=True)
           os.makedirs("custom_boot/part1", exist_ok=True)
 
-          # روابط احتياطية لشعار شخصية Cid (روبوت CyanogenMod الأصلي)
-          urls = [
-              "https://githubusercontent.com",
-              "https://wikimedia.org",
-              "https://pngimg.com"
-          ]
+          def draw_red_cid(size=512, bg_color=(0, 0, 0, 255)):
+              S = size * 2
+              img = Image.new("RGBA", (S, S), bg_color)
+              draw = ImageDraw.Draw(img)
 
-          cid_path = "cid_raw.png"
-          downloaded = False
-          for u in urls[1:]:
-              try:
-                  req = urllib.request.Request(u, headers={'User-Agent': 'Mozilla/5.0'})
-                  with urllib.request.urlopen(req, timeout=15) as resp, open(cid_path, "wb") as f:
-                      f.write(resp.read())
-                  img = Image.open(cid_path).convert("RGBA")
-                  downloaded = True
-                  break
-              except Exception:
-                  continue
+              red = (229, 28, 35, 255)
+              white = (255, 255, 255, 255)
 
-          if not downloaded:
-              # إنشاء رسم احتياطي لشعار Cid في حال تعذر الوصول للرابط الخارجي
-              img = Image.new("RGBA", (200, 200), (0, 0, 0, 0))
+              def draw_antenna(x1, y1, x2, y2, width):
+                  draw.line([(x1, y1), (x2, y2)], fill=red, width=width)
+                  r = width // 2
+                  draw.ellipse([x1 - r, y1 - r, x1 + r, y1 + r], fill=red)
+                  draw.ellipse([x2 - r, y2 - r, x2 + r, y2 + r], fill=red)
 
-          # تحويل اللون الأزرق/الأخضر إلى الأحمر الصريح مع الحفاظ على تفاصيل الوجه والعيون
-          pixels = img.load()
-          for y in range(img.height):
-              for x in range(img.width):
-                  r, g, b, a = pixels[x, y]
-                  if a > 0:
-                      # استبدال القنوات اللونية ليصبح الجسم أحمر ناصع مع بقاء الأبيض والأسود كما هما
-                      if b > r + 20 or g > r + 20:
-                          intensity = max(b, g)
-                          pixels[x, y] = (min(255, int(intensity * 1.1)), int(r * 0.2), int(r * 0.2), a)
+              draw_antenna(int(S * 0.24), int(S * 0.14), int(S * 0.34), int(S * 0.34), int(S * 0.055))
+              draw_antenna(int(S * 0.76), int(S * 0.14), int(S * 0.66), int(S * 0.34), int(S * 0.055))
 
-          # حفظ الشعار الأحمر لاستخدامه داخل إعدادات النظام (About Phone)
+              head_box = [int(S * 0.10), int(S * 0.26), int(S * 0.90), int(S * 0.88)]
+              draw.rounded_rectangle(head_box, radius=int(S * 0.22), fill=red)
+
+              eye_r = int(S * 0.115)
+              left_eye = (int(S * 0.33), int(S * 0.56))
+              right_eye = (int(S * 0.67), int(S * 0.56))
+              draw.ellipse([left_eye[0] - eye_r, left_eye[1] - eye_r, left_eye[0] + eye_r, left_eye[1] + eye_r], fill=white)
+              draw.ellipse([right_eye[0] - eye_r, right_eye[1] - eye_r, right_eye[0] + eye_r, right_eye[1] + eye_r], fill=white)
+
+              mouth_box = [int(S * 0.445), int(S * 0.70), int(S * 0.555), int(S * 0.79)]
+              draw.chord(mouth_box, start=0, end=180, fill=white)
+
+              return img.resize((size, size), Image.Resampling.LANCZOS)
+
+          # شعار الإعدادات بخلفية شفافة
           os.makedirs("android/device/samsung/tassve/overlay/packages/apps/Settings/res/drawable-mdpi", exist_ok=True)
-          logo_settings = img.resize((120, 120), Image.Resampling.LANCZOS)
-          logo_settings.save("android/device/samsung/tassve/overlay/packages/apps/Settings/res/drawable-mdpi/ic_cyanogenmod.png")
+          os.makedirs("android/device/samsung/tassve/overlay/packages/apps/Settings/res/drawable-hdpi", exist_ok=True)
+          logo_transparent = draw_red_cid(160, bg_color=(0, 0, 0, 0))
+          logo_transparent.save("android/device/samsung/tassve/overlay/packages/apps/Settings/res/drawable-mdpi/ic_cyanogenmod.png")
+          logo_transparent.save("android/device/samsung/tassve/overlay/packages/apps/Settings/res/drawable-hdpi/ic_cyanogenmod.png")
 
-          # تجهيز إطارات حركة الإقلاع (Bootanimation) بمقاس شاشة GT-S5570i (240x320)
+          # إطارات Bootanimation بخلفية سوداء نقية (240x320)
           W, H = 240, 320
-          base_cid = img.resize((140, 140), Image.Resampling.LANCZOS)
+          cid_black_bg = draw_red_cid(150, bg_color=(0, 0, 0, 255)).convert("RGB")
 
-          # part0: ظهور تدريجي للشعار الأحمر (15 إطار)
           for i in range(15):
               frame = Image.new("RGB", (W, H), (0, 0, 0))
-              alpha_factor = (i + 1) / 15.0
-              temp = base_cid.copy()
-              r, g, b, a = temp.split()
-              a = a.point(lambda p: int(p * alpha_factor))
-              temp = Image.merge("RGBA", (r, g, b, a))
-              frame.paste(temp, ((W - 140) // 2, (H - 140) // 2), temp)
+              factor = (i + 1) / 15.0
+              faded = ImageEnhance.Brightness(cid_black_bg).enhance(factor)
+              frame.paste(faded, ((W - 150) // 2, (H - 150) // 2))
               frame.save(f"custom_boot/part0/{i:03d}.png")
 
-          # part1: نبض وتوهج للشعار الأحمر (10 إطارات)
-          for i in range(10):
+          for i in range(12):
               frame = Image.new("RGB", (W, H), (0, 0, 0))
-              scale = 1.0 + (0.06 * (1 - abs(i - 5) / 5.0))
-              nw, nh = int(140 * scale), int(140 * scale)
-              temp = base_cid.resize((nw, nh), Image.Resampling.LANCZOS)
-              enhancer = ImageEnhance.Brightness(temp)
-              temp = enhancer.enhance(1.0 + (0.25 * (1 - abs(i - 5) / 5.0)))
-              frame.paste(temp, ((W - nw) // 2, (H - nh) // 2), temp)
+              pulse = 1.0 + (0.08 * math.sin((i / 12.0) * math.pi))
+              nw, nh = int(150 * pulse), int(150 * pulse)
+              resized = cid_black_bg.resize((nw, nh), Image.Resampling.LANCZOS)
+              bright = ImageEnhance.Brightness(resized).enhance(1.0 + (0.2 * math.sin((i / 12.0) * math.pi)))
+              frame.paste(bright, ((W - nw) // 2, (H - nh) // 2))
               frame.save(f"custom_boot/part1/{i:03d}.png")
 
           with open("custom_boot/desc.txt", "w") as f:
               f.write("240 320 24\np 1 0 part0\np 0 0 part1\n")
 
-          # ضغط bootanimation.zip بدون ضغط (ZIP_STORED) كما يتطلب نظام أندرويد
           os.makedirs("android/device/samsung/tassve/prebuilt/media", exist_ok=True)
           with zipfile.ZipFile("android/device/samsung/tassve/prebuilt/media/bootanimation.zip", "w", zipfile.ZIP_STORED) as zf:
               zf.write("custom_boot/desc.txt", "desc.txt")
@@ -137,7 +133,6 @@ jobs:
                       zf.write(f"custom_boot/{folder}/{fname}", f"{folder}/{fname}")
           EOF
 
-          # ربط bootanimation.zip المخصص بملف الجهاز tassve.mk
           if [ -f "android/device/samsung/tassve/tassve.mk" ]; then
             echo "" >> android/device/samsung/tassve/tassve.mk
             echo "PRODUCT_COPY_FILES += device/samsung/tassve/prebuilt/media/bootanimation.zip:system/media/bootanimation.zip" >> android/device/samsung/tassve/tassve.mk
@@ -160,14 +155,15 @@ jobs:
           TODAY_DATE=$(date +"%Y-%m-%d")
           BUILD_TIME=$(date +"%Y-%m-%d %H:%M")
           export CM_BUILDTYPE="RELEASE"
-          export CM_EXTRAVERSION="DyanogenMod-2.0-iblast-$TODAY_DATE"
+          export CM_EXTRAVERSION="DyanogenMod-2.0-Holo-iblast-$TODAY_DATE"
 
           if [ -f device/samsung/tassve/system.prop ]; then
             echo "ro.dyanogenmod.version=2.0" >> device/samsung/tassve/system.prop
             echo "ro.dyanogenmod.developer=iblast" >> device/samsung/tassve/system.prop
             echo "ro.dyanogenmod.builddate=$BUILD_TIME" >> device/samsung/tassve/system.prop
-            echo "ro.build.display.id=DyanogenMod 2.0 - iblast ($TODAY_DATE)" >> device/samsung/tassve/system.prop
+            echo "ro.build.display.id=DyanogenMod 2.0 Holo - iblast ($TODAY_DATE)" >> device/samsung/tassve/system.prop
             echo "persist.sys.root_access=3" >> device/samsung/tassve/system.prop
+            echo "ro.config.hw_theme=0" >> device/samsung/tassve/system.prop
           fi
 
           export LC_ALL=C
@@ -175,25 +171,20 @@ jobs:
           source build/envsetup.sh
 
           TARGET=$(grep -oE '[a-zA-Z0-9_]+tassve-[a-z]+' device/samsung/tassve/vendorsetup.sh | head -n 1 || echo "cm_tassve-userdebug")
-          echo "Selected Build Target: $TARGET"
           lunch "$TARGET"
           
-          # بناء حزمة الروم الكاملة
+          # بناء الروم الكامل + صور النظام
           mka bacon -j$(nproc)
           EOF
 
-      - name: Prepare QEMU Emulator Package
+      - name: Bundle Standalone QEMU + Embedded ROM System Files
         run: |
-          mkdir -p qemu-pack
+          mkdir -p qemu-bundle/system_files
           OUT="android/out/target/product/tassve"
-          
+
+          # 1. استخراج ودمج ملفات النظام داخل حزمة QEMU
           if [ -f "$OUT/boot.img" ]; then
-            abootimg -x "$OUT/boot.img" qemu-pack/bootimg.cfg qemu-pack/zImage qemu-pack/ramdisk.img || true
+            abootimg -x "$OUT/boot.img" qemu-bundle/system_files/bootimg.cfg qemu-bundle/system_files/zImage qemu-bundle/system_files/ramdisk.img || true
           fi
 
-          if [ ! -f "qemu-pack/zImage" ]; then
-            cp "$OUT/kernel" qemu-pack/zImage 2>/dev/null || cp "$OUT/obj/KERNEL_OBJ/arch/arm/boot/zImage" qemu-pack/zImage 2>/dev/null || true
-          fi
-
-          cp "$OUT/system.img" qemu-pack/ 2>/dev/null || true
-          cp "$OUT/userdata.img" qemu-pack/ 2>/dev/null || true
+          if [ ! -f "qemu-bundle/system_files/zImage" ]; then
