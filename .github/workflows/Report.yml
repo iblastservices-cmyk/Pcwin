@@ -13,8 +13,7 @@ jobs:
       - name: Install Build, Image & Packaging Tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            repo git abootimg cpio python3-pil curl wget zip unzip p7zip-full
+          sudo apt-get install -y --no-install-recommends repo git abootimg cpio python3-pil curl wget zip unzip p7zip-full
 
       - name: Download CM11 & GT-S5570i Sources
         run: |
@@ -37,7 +36,6 @@ jobs:
       - name: Rebrand to DyanogenMod, DMupdater & Holo Red Theme
         run: |
           cd android
-          # 1. تحويل CMUpdater إلى DMupdater مع الإبقاء على جميع التطبيقات
           if [ -d "packages/apps/CMUpdater" ]; then
             mv packages/apps/CMUpdater packages/apps/DMupdater
             find packages/apps/DMupdater -type f -exec sed -i 's/CMUpdater/DMupdater/g' {} + || true
@@ -45,12 +43,10 @@ jobs:
           fi
           find vendor/cm/ device/samsung/ -type f -name "*.mk" -exec sed -i 's/CMUpdater/DMupdater/g' {} + || true
 
-          # 2. تغيير اسم الروم والحزم إلى DyanogenMod و com.dyanogenmod
           find vendor/cm/ device/samsung/ -type f \( -name "*.mk" -o -name "*.prop" -o -name "*.xml" \) -exec sed -i 's/CyanogenMod/DyanogenMod/g' {} + || true
           find vendor/cm/ -type f -name "*.mk" -exec sed -i 's/cm-/DyanogenMod-/g' {} + || true
           find packages/apps/ vendor/cm/ -path "*Superuser*" -prune -o -type f \( -name "AndroidManifest.xml" -o -name "*.java" -o -name "*.xml" -o -name "*.mk" \) -exec sed -i 's/com\.cyanogenmod\./com.dyanogenmod./g' {} + || true
 
-          # 3. تحويل ألوان Holo Blue الافتراضية إلى Holo Red
           find frameworks/base/core/res/res/values/ -type f -name "*.xml" -exec sed -i 's/#ff33b5e5/#ffe51c23/gI' {} + || true
           find frameworks/base/core/res/res/values/ -type f -name "*.xml" -exec sed -i 's/#ff0099cc/#ffb0120a/gI' {} + || true
           find packages/apps/Settings/res/values/ -type f -name "*.xml" -exec sed -i 's/#ff33b5e5/#ffe51c23/gI' {} + || true
@@ -85,24 +81,22 @@ jobs:
               draw.rounded_rectangle(head_box, radius=int(S * 0.22), fill=red)
 
               eye_r = int(S * 0.115)
-              left_eye = (int(S * 0.33), int(S * 0.56))
-              right_eye = (int(S * 0.67), int(S * 0.56))
-              draw.ellipse([left_eye[0] - eye_r, left_eye[1] - eye_r, left_eye[0] + eye_r, left_eye[1] + eye_r], fill=white)
-              draw.ellipse([right_eye[0] - eye_r, right_eye[1] - eye_r, right_eye[0] + eye_r, right_eye[1] + eye_r], fill=white)
+              lx, ly = int(S * 0.33), int(S * 0.56)
+              rx, ry = int(S * 0.67), int(S * 0.56)
+              draw.ellipse([lx - eye_r, ly - eye_r, lx + eye_r, ly + eye_r], fill=white)
+              draw.ellipse([rx - eye_r, ry - eye_r, rx + eye_r, ry + eye_r], fill=white)
 
               mouth_box = [int(S * 0.445), int(S * 0.70), int(S * 0.555), int(S * 0.79)]
               draw.chord(mouth_box, start=0, end=180, fill=white)
 
               return img.resize((size, size), Image.Resampling.LANCZOS)
 
-          # شعار الإعدادات بخلفية شفافة
           os.makedirs("android/device/samsung/tassve/overlay/packages/apps/Settings/res/drawable-mdpi", exist_ok=True)
           os.makedirs("android/device/samsung/tassve/overlay/packages/apps/Settings/res/drawable-hdpi", exist_ok=True)
           logo_transparent = draw_red_cid(160, bg_color=(0, 0, 0, 0))
           logo_transparent.save("android/device/samsung/tassve/overlay/packages/apps/Settings/res/drawable-mdpi/ic_cyanogenmod.png")
           logo_transparent.save("android/device/samsung/tassve/overlay/packages/apps/Settings/res/drawable-hdpi/ic_cyanogenmod.png")
 
-          # إطارات Bootanimation بخلفية سوداء نقية (240x320)
           W, H = 240, 320
           cid_black_bg = draw_red_cid(150, bg_color=(0, 0, 0, 255)).convert("RGB")
 
@@ -144,11 +138,7 @@ jobs:
           set -e
           export DEBIAN_FRONTEND=noninteractive
           apt-get update
-          apt-get install -y --no-install-recommends \
-            git gnupg flex bison gperf build-essential zip curl zlib1g-dev \
-            gcc-multilib g++-multilib libc6-dev-i386 lib32ncurses5-dev \
-            x11proto-core-dev libx11-dev lib32z-dev libgl1-mesa-dev \
-            libxml2-utils xsltproc unzip openjdk-8-jdk python bc ccache
+          apt-get install -y --no-install-recommends git gnupg flex bison gperf build-essential zip curl zlib1g-dev gcc-multilib g++-multilib libc6-dev-i386 lib32ncurses5-dev x11proto-core-dev libx11-dev lib32z-dev libgl1-mesa-dev libxml2-utils xsltproc unzip openjdk-8-jdk python bc ccache
 
           cd /android
 
@@ -173,7 +163,6 @@ jobs:
           TARGET=$(grep -oE '[a-zA-Z0-9_]+tassve-[a-z]+' device/samsung/tassve/vendorsetup.sh | head -n 1 || echo "cm_tassve-userdebug")
           lunch "$TARGET"
           
-          # بناء الروم الكامل + صور النظام
           mka bacon -j$(nproc)
           EOF
 
@@ -182,9 +171,14 @@ jobs:
           mkdir -p qemu-bundle/system_files
           OUT="android/out/target/product/tassve"
 
-          # 1. استخراج ودمج ملفات النظام داخل حزمة QEMU
           if [ -f "$OUT/boot.img" ]; then
             abootimg -x "$OUT/boot.img" qemu-bundle/system_files/bootimg.cfg qemu-bundle/system_files/zImage qemu-bundle/system_files/ramdisk.img || true
           fi
 
           if [ ! -f "qemu-bundle/system_files/zImage" ]; then
+            cp "$OUT/kernel" qemu-bundle/system_files/zImage 2>/dev/null || cp "$OUT/obj/KERNEL_OBJ/arch/arm/boot/zImage" qemu-bundle/system_files/zImage 2>/dev/null || true
+          fi
+
+          cp "$OUT/system.img" qemu-bundle/system_files/ 2>/dev/null || true
+          cp "$OUT/userdata.img" qemu-bundle/system_files/ 2>/dev/null || true
+          cp "android/device/samsung/tassve/prebuilt/media/bootanimation.zip" qemu-bundle/system_files/ 2>/dev/null || true
