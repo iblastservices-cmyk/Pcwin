@@ -11,16 +11,10 @@ jobs:
       - name: Free Space
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
 
-      - name: Install Tools and Repo
+      - name: Install Repo
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends repo git curl wget zip unzip bc bison flex gperf build-essential zlib1g-dev gcc-multilib g++-multilib libncurses-dev libxml2-utils xsltproc
-
-          wget -q https://github.com -O jdk.tar.gz
-          sudo mkdir -p /usr/lib/jvm/java-8 && sudo tar -xzf jdk.tar.gz -C /usr/lib/jvm/java-8 --strip-components=1 && rm jdk.tar.gz
-
-          wget -q https://python.org && tar -xzf Python-2.7.18.tgz && cd Python-2.7.18 && ./configure -q && make -s -j$(nproc) && sudo make -s altinstall && cd .. && rm -rf Python-2.7.18*
-          sudo ln -sf /usr/local/bin/python2.7 /usr/local/bin/python
+          sudo apt-get install -y --no-install-recommends repo git
 
       - name: Download Sources
         run: |
@@ -34,51 +28,51 @@ jobs:
           repo init -u "$H/LineageOS/android.git" -b cm-11.0 --depth=1
           repo sync -c -j8 --force-sync --no-clone-bundle --no-tags
 
-          mkdir -p device/samsung kernel/samsung
+          mkdir -p device/samsung kernel/samsung vendor/google
           git clone --depth=1 "$H/Alberto96/android_device_samsung_tassve.git" device/samsung/tassve
           git clone --depth=1 "$H/LineageOS-ARMv6/android_device_samsung_bcm21553-common.git" device/samsung/bcm21553-common
           git clone --depth=1 "$H/broadcomCM/android_kernel_samsung_bcm21553-common.git" kernel/samsung/bcm21553-common
+          git clone --depth=1 "$H/broadcomCM/android_vendor_google.git" vendor/google || true
 
       - name: Build ROM
         run: |
-          export JAVA_HOME=/usr/lib/jvm/java-8
-          export PATH=$JAVA_HOME/bin:/usr/local/bin:$PATH
-          export LC_ALL=C
-          export HOST_CFLAGS="-fcommon -Wno-error"
-          export HOST_CXXFLAGS="-fcommon -Wno-error"
+          docker run --rm -v $GITHUB_WORKSPACE/android:/android ubuntu:16.04 bash -c "
+            set -e
+            apt-get update
+            apt-get install -y --no-install-recommends git gnupg flex bison gperf build-essential zip curl zlib1g-dev gcc-multilib g++-multilib libc6-dev-i386 lib32ncurses5-dev x11proto-core-dev libx11-dev lib32z-dev libgl1-mesa-dev libxml2-utils xsltproc unzip openjdk-8-jdk python bc
 
-          cd android
+            cd /android
 
-          # تنظيف ملفات الجهاز من أي استدعاءات إضافية خارجية ليكون الروم صافي
-          sed -i '/vendor\/google/d' device/samsung/tassve/*.mk
+            # إنشاء ملف بديل فارغ تلقائياً فقط إذا كان المستودع محذوفاً من GitHub لمنع توقف cm.mk
+            if [ ! -f vendor/google/gapps_armv6_tiny.mk ]; then
+              mkdir -p vendor/google
+              touch vendor/google/gapps_armv6_tiny.mk
+            fi
 
-          # تخصيص الاسم والإصدار والمطور وتاريخ البناء
-          BUILD_DATE=$(date +"%Y-%m-%d %H:%M")
-          export CM_BUILDTYPE="RELEASE"
-          export CM_EXTRAVERSION="DyanogenMod-2.0-by-iblast"
-          sed -i 's/CyanogenMod/DyanogenMod/g' vendor/cm/config/common.mk
-          echo "ro.dyanogenmod.version=2.0" >> device/samsung/tassve/system.prop
-          echo "ro.dyanogenmod.developer=iblast" >> device/samsung/tassve/system.prop
-          echo "ro.dyanogenmod.builddate=$BUILD_DATE" >> device/samsung/tassve/system.prop
-          echo "ro.build.display.id=DyanogenMod 2.0 - iblast ($BUILD_DATE)" >> device/samsung/tassve/system.prop
+            BUILD_DATE=\$(date +\"%Y-%m-%d %H:%M\")
+            export CM_BUILDTYPE=\"RELEASE\"
+            export CM_EXTRAVERSION=\"DyanogenMod-2.0-by-iblast\"
+            sed -i 's/CyanogenMod/DyanogenMod/g' vendor/cm/config/common.mk
+            echo \"ro.dyanogenmod.version=2.0\" >> device/samsung/tassve/system.prop
+            echo \"ro.dyanogenmod.developer=iblast\" >> device/samsung/tassve/system.prop
+            echo \"ro.dyanogenmod.builddate=\$BUILD_DATE\" >> device/samsung/tassve/system.prop
+            echo \"ro.build.display.id=DyanogenMod 2.0 - iblast (\$BUILD_DATE)\" >> device/samsung/tassve/system.prop
 
-          # تفعيل الروت المدمج والتحديثات في الإعدادات
-          echo "persist.sys.root_access=3" >> device/samsung/tassve/system.prop
-          echo "WITH_SU := true" >> device/samsung/tassve/BoardConfig.mk
-          echo "PRODUCT_PACKAGES += CMUpdater Superuser su busybox" >> device/samsung/tassve/device.mk
+            echo \"persist.sys.root_access=3\" >> device/samsung/tassve/system.prop
+            echo \"WITH_SU := true\" >> device/samsung/tassve/BoardConfig.mk
+            echo \"PRODUCT_PACKAGES += CMUpdater Superuser su busybox\" >> device/samsung/tassve/device.mk
 
-          # تغيير حزم التطبيقات إلى com.dyanogenmod.*
-          find packages/apps/ vendor/cm/ -path "*Superuser*" -prune -o -type f \( -name "AndroidManifest.xml" -o -name "*.java" -o -name "*.xml" -o -name "*.mk" \) -exec sed -i 's/com\.cyanogenmod\./com.dyanogenmod./g' {} +
+            find packages/apps/ vendor/cm/ -path \"*Superuser*\" -prune -o -type f \( -name \"AndroidManifest.xml\" -o -name \"*.java\" -o -name \"*.xml\" -o -name \"*.mk\" \) -exec sed -i 's/com\.cyanogenmod\./com.dyanogenmod./g' {} +
 
-          # شعار الإقلاع المتوهج الحقيقي (240x320)
-          sed -i '/TARGET_BOOTANIMATION_NAME/d' device/samsung/tassve/BoardConfig.mk
-          echo "TARGET_BOOTANIMATION_NAME := vertical-240x320" >> device/samsung/tassve/BoardConfig.mk
+            sed -i '/TARGET_BOOTANIMATION_NAME/d' device/samsung/tassve/BoardConfig.mk
+            echo \"TARGET_BOOTANIMATION_NAME := vertical-240x320\" >> device/samsung/tassve/BoardConfig.mk
 
-          # اختيار الهدف وبدء البناء
-          source build/envsetup.sh
-          TARGET=$(grep -oE '[a-zA-Z0-9_]+tassve-[a-z]+' device/samsung/tassve/vendorsetup.sh | head -n 1)
-          lunch "$TARGET"
-          mka bacon -j$(nproc)
+            export LC_ALL=C
+            source build/envsetup.sh
+            TARGET=\$(grep -oE '[a-zA-Z0-9_]+tassve-[a-z]+' device/samsung/tassve/vendorsetup.sh | head -n 1)
+            lunch \"\$TARGET\"
+            mka bacon -j\$(nproc)
+          "
 
       - name: Prepare QEMU Package
         run: |
