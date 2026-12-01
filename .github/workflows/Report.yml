@@ -1,4 +1,4 @@
-name: Build DyanogenMod 2.0 GT-S5570i & QEMU
+name: Build DyanogenMod 2.0 (CM11) GT-S5570i Debloated & QEMU
 
 on:
   workflow_dispatch:
@@ -10,12 +10,12 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Install Repo & Git
+      - name: Install Tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends repo git
+          sudo apt-get install -y --no-install-recommends repo git abootimg cpio
 
-      - name: Download Sources
+      - name: Download CM11 & GT-S5570i Sources
         run: |
           git config --global user.name "builder"
           git config --global user.email "builder@local"
@@ -26,13 +26,44 @@ jobs:
           repo init -u "$H/LineageOS/android.git" -b cm-11.0 --depth=1
           repo sync -c -j$(nproc) --force-sync --no-clone-bundle --no-tags
 
-          mkdir -p device/samsung kernel/samsung vendor/google
+          mkdir -p device/samsung kernel/samsung vendor/samsung
           git clone --depth=1 "$H/Alberto96/android_device_samsung_tassve.git" device/samsung/tassve
           git clone --depth=1 "$H/LineageOS-ARMv6/android_device_samsung_bcm21553-common.git" device/samsung/bcm21553-common
           git clone --depth=1 "$H/broadcomCM/android_kernel_samsung_bcm21553-common.git" kernel/samsung/bcm21553-common
+          git clone --depth=1 "$H/broadcomCM/android_vendor_samsung_bcm21553-common.git" vendor/samsung/bcm21553-common || true
           git clone --depth=1 "$H/broadcomCM/android_vendor_google.git" vendor/google || true
 
-      - name: Build ROM
+      - name: Rebrand to DyanogenMod & Remove Bloatware
+        run: |
+          cd android
+          # 1. حذف التطبيقات الزائدة (Bloatware)
+          rm -rf packages/apps/Apollo \
+                 packages/apps/Browser \
+                 packages/apps/Calculator \
+                 packages/apps/Calendar \
+                 packages/apps/CMFileManager \
+                 packages/apps/CMUpdater \
+                 packages/apps/DSPManager \
+                 packages/apps/Email \
+                 packages/apps/Exchange \
+                 packages/apps/Gallery2 \
+                 packages/apps/SoundRecorder \
+                 packages/apps/Trebuchet \
+                 packages/apps/VideoEditor \
+                 packages/apps/VoiceDialer \
+                 packages/wallpapers/* \
+                 packages/screensavers/* || true
+
+          find vendor/cm/ device/samsung/ -type f -name "*.mk" -exec sed -i -E '/Apollo|CMFileManager|CMUpdater|DSPManager|VideoEditor|VoiceDialer|LiveWallpapers|HoloSpiralWallpaper|MagicSmokeWallpapers|NoiseField|PhaseBeam|VisualizationWallpapers/d' {} + || true
+
+          # 2. تغيير اسم الروم من CyanogenMod إلى DyanogenMod في ملفات التعريف
+          find vendor/cm/ device/samsung/ -type f \( -name "*.mk" -o -name "*.prop" -o -name "*.xml" \) -exec sed -i 's/CyanogenMod/DyanogenMod/g' {} + || true
+          find vendor/cm/ -type f -name "*.mk" -exec sed -i 's/cm-/DyanogenMod-/g' {} + || true
+
+          # 3. تغيير أسماء حزم التطبيقات إلى com.dyanogenmod (مع استثناء Superuser لمنع توقف الروت)
+          find packages/apps/ vendor/cm/ -path "*Superuser*" -prune -o -type f \( -name "AndroidManifest.xml" -o -name "*.java" -o -name "*.xml" -o -name "*.mk" \) -exec sed -i 's/com\.cyanogenmod\./com.dyanogenmod./g' {} + || true
+
+      - name: Build ROM in Ubuntu 16.04 Container
         run: |
           docker run --rm --privileged -v "$GITHUB_WORKSPACE/android:/android" ubuntu:16.04 bash -s << 'EOF'
           set -e
@@ -48,17 +79,15 @@ jobs:
 
           BUILD_DATE=$(date +"%Y-%m-%d %H:%M")
           export CM_BUILDTYPE="RELEASE"
-          export CM_EXTRAVERSION="DyanogenMod-2.0-by-iblast"
+          export CM_EXTRAVERSION="DyanogenMod-2.0"
 
           if [ -f device/samsung/tassve/system.prop ]; then
             echo "ro.dyanogenmod.version=2.0" >> device/samsung/tassve/system.prop
             echo "ro.dyanogenmod.developer=iblast" >> device/samsung/tassve/system.prop
             echo "ro.dyanogenmod.builddate=$BUILD_DATE" >> device/samsung/tassve/system.prop
-            echo "ro.build.display.id=DyanogenMod 2.0 - iblast ($BUILD_DATE)" >> device/samsung/tassve/system.prop
+            echo "ro.build.display.id=DyanogenMod 2.0 ($BUILD_DATE)" >> device/samsung/tassve/system.prop
             echo "persist.sys.root_access=3" >> device/samsung/tassve/system.prop
           fi
-
-          find packages/apps/ vendor/cm/ -path "*Superuser*" -prune -o -type f \( -name "AndroidManifest.xml" -o -name "*.java" -o -name "*.xml" \) -exec sed -i 's/com\.cyanogenmod\./com.dyanogenmod./g' {} + || true
 
           export LC_ALL=C
           export USE_CCACHE=1
@@ -66,40 +95,56 @@ jobs:
 
           TARGET=$(grep -oE '[a-zA-Z0-9_]+tassve-[a-z]+' device/samsung/tassve/vendorsetup.sh | head -n 1 || echo "cm_tassve-userdebug")
           lunch "$TARGET"
+          
+          # بناء الروم الكامل
           mka bacon -j$(nproc)
           EOF
 
-      - name: Prepare QEMU Package
+      - name: Prepare QEMU Emulator Package
         run: |
           mkdir -p qemu-pack
           OUT="android/out/target/product/tassve"
+          
+          if [ -f "$OUT/boot.img" ]; then
+            abootimg -x "$OUT/boot.img" qemu-pack/bootimg.cfg qemu-pack/zImage qemu-pack/ramdisk.img || true
+          fi
+
+          if [ ! -f "qemu-pack/zImage" ]; then
+            cp "$OUT/kernel" qemu-pack/zImage 2>/dev/null || cp "$OUT/obj/KERNEL_OBJ/arch/arm/boot/zImage" qemu-pack/zImage 2>/dev/null || true
+          fi
+
           cp "$OUT/system.img" qemu-pack/ 2>/dev/null || true
-          cp "$OUT/ramdisk.img" qemu-pack/ 2>/dev/null || true
           cp "$OUT/userdata.img" qemu-pack/ 2>/dev/null || true
-          cp "$OUT/kernel" qemu-pack/zImage 2>/dev/null || cp "$OUT/obj/KERNEL_OBJ/arch/arm/boot/zImage" qemu-pack/zImage 2>/dev/null || true
+
+          if [ ! -f "qemu-pack/userdata.img" ]; then
+            dd if=/dev/zero of=qemu-pack/userdata.img bs=1M count=256
+            mkfs.ext4 -F qemu-pack/userdata.img
+          fi
 
           cat << 'EOF' > qemu-pack/run-windows.bat
           @echo off
-          "C:\Program Files\qemu\qemu-system-arm.exe" -M versatilepb -cpu arm1176 -m 256 -kernel zImage -initrd ramdisk.img -hda system.img -hdb userdata.img -append "root=/dev/ram0 rw init=/init"
+          echo Starting DyanogenMod 2.0 in QEMU GUI...
+          "C:\Program Files\qemu\qemu-system-arm.exe" -M versatilepb -cpu arm1176 -m 256 -kernel zImage -initrd ramdisk.img -hda system.img -hdb userdata.img -append "root=/dev/ram0 rw init=/init console=ttyAMA0 androidboot.hardware=goldfish" -show-cursor
           pause
           EOF
 
           cat << 'EOF' > qemu-pack/run-linux.sh
           #!/bin/bash
-          qemu-system-arm -M versatilepb -cpu arm1176 -m 256 -kernel zImage -initrd ramdisk.img -hda system.img -hdb userdata.img -append "root=/dev/ram0 rw init=/init"
+          echo "Starting DyanogenMod 2.0 in QEMU GUI..."
+          qemu-system-arm -M versatilepb -cpu arm1176 -m 256 -kernel zImage -initrd ramdisk.img -hda system.img -hdb userdata.img -append "root=/dev/ram0 rw init=/init console=ttyAMA0 androidboot.hardware=goldfish" -show-cursor
           EOF
           chmod +x qemu-pack/run-linux.sh
 
       - name: Upload Phone ROM (ZIP)
         uses: actions/upload-artifact@v4
         with:
-          name: DyanogenMod-2.0-GT-S5570i-ROM
+          name: DyanogenMod-2.0-GT-S5570i-Debloated
           path: android/out/target/product/tassve/*.zip
           if-no-files-found: warn
 
       - name: Upload QEMU Emulator Files
         uses: actions/upload-artifact@v4
         with:
-          name: DyanogenMod-2.0-QEMU-Ready
+          name: DyanogenMod-2.0-QEMU-GUI-Ready
           path: qemu-pack/*
           if-no-files-found: warn
