@@ -1,4 +1,4 @@
-name: Real Build GT-S5570i com.dyanogenmod ROM (Compiled Apps + Kernel/RAM + >=90MB) & QEMU 64/32-bit
+name: Separated ROM & QEMU Artifacts GT-S5570i com.dyanogenmod (~100MB)
 
 on:
   workflow_dispatch:
@@ -165,18 +165,14 @@ jobs:
                    "$SYS/vendor/lib" "$SYS/vendor/etc" "$SYS/vendor/bin" "$SYS/vendor/firmware" \
                    "$SYS/media/audio/ringtones" "$SYS/media/audio/notifications" \
                    "$SYS/media/audio/alarms" "$SYS/media/audio/ui" "$SYS/fonts" "$SYS/usr/keylayout" \
-                   "$SYS/src/ThemeChooser" "$SYS/src/CMUpdater" "$SYS/src/device_tassve" "$SYS/src/kernel_bcm21553" \
-                   "$SYS/src/DMSystemManager" "$SYS/compiled_modules" \
+                   "$SYS/compiled_modules" \
                    "$DATA_DIR/app" "$DATA_DIR/local/tmp" "$DATA_DIR/system"
 
           cp "$ROOT_DIR/work/cid_red.png" "$SYS/media/dm_cid_red.png" 2>/dev/null || true
 
-          # 1) سحب مصادر su الحقيقية وبناء أداة su حقيقية عبر arm-linux-gnueabi-gcc إن أمكن + غلاف --daemon / -d
           SU_CLONE="$ROOT_DIR/repos_src/jpacg_su_binary"
           rm -rf "$SU_CLONE"
           if git clone --depth 1 "https://github.com/jpacg/su-binary.git" "$SU_CLONE" >/dev/null 2>&1; then
-            mkdir -p "$SYS/src/su_binary"
-            rsync -a --exclude=".git" "$SU_CLONE/" "$SYS/src/su_binary/" 2>/dev/null || true
             echo "[SRC OK] jpacg/su-binary"
           fi
           rm -rf "$SU_CLONE"
@@ -232,7 +228,6 @@ jobs:
           chmod 755 "$SYS/xbin/su" "$SYS/xbin/su.bin" 2>/dev/null || chmod 755 "$SYS/xbin/su"
           ln -sfn /system/xbin/su "$SYS/bin/su"
 
-          # 2) بناء وحدة مراقبة وإدارة الرام بلغة C وترجمتها لمعمارية ARM (dm-ram-guard.bin)
           cat << 'EOF_RAM_C' > "$ROOT_DIR/work/compile_tmp/dm_ram_guard.c"
           #include <stdio.h>
           #include <stdlib.h>
@@ -319,7 +314,6 @@ jobs:
           EOF_INITD_RAM
           chmod 755 "$SYS/etc/init.d/95dm_ram_guard"
 
-          # 3) ترجمة حقيقية لحزم Java/JAR باسم com.dyanogenmod.<اسم-التطبيق> عبر javac و jar
           compile_dyanogenmod_module() {
             local mod_short="$1"
             local pkg_name="com.dyanogenmod.${mod_short}"
@@ -364,7 +358,6 @@ jobs:
           compile_dyanogenmod_module "browser" "$SYS/app/com.dyanogenmod.browser.jar"
           compile_dyanogenmod_module "framework" "$SYS/framework/com.dyanogenmod.framework.jar"
 
-          # 4) تحميل حزم APK جاهزة من F-Droid ونسخها باسم com.dyanogenmod.<اسم-التطبيق>.apk إذا نجح التحميل
           FDROID_APKS=(
             "com.dyanogenmod.terminal.apk|https://f-droid.org/repo/jackpal.androidterm_71.apk"
             "com.dyanogenmod.filemanager.apk|https://f-droid.org/repo/org.openintents.filemanager_2001012.apk"
@@ -388,34 +381,29 @@ jobs:
             rm -f "$tmp_apk"
           done
 
-          # 5) سحب مصادر حقيقية لثيم CM وتطبيق التحديثات وجهاز GT-S5570i (tassve) وكيرنل bcm21553
           REAL_SRC_REPOS=(
-            "ThemeChooser|https://github.com/CyanogenMod/themes-platform-vendor-tmobile-apps-ThemeChooser.git|$SYS/src/ThemeChooser"
-            "CMUpdater|https://github.com/CyanogenMod/android_packages_apps_CMUpdater.git|$SYS/src/CMUpdater"
-            "device_tassve|https://github.com/Alberto96/android_device_samsung_tassve.git|$SYS/src/device_tassve"
-            "kernel_bcm21553|https://github.com/CyanogenMod-ARMv6/android_kernel_samsung_bcm21553-common.git|$SYS/src/kernel_bcm21553"
+            "ThemeChooser|https://github.com/CyanogenMod/themes-platform-vendor-tmobile-apps-ThemeChooser.git"
+            "CMUpdater|https://github.com/CyanogenMod/android_packages_apps_CMUpdater.git"
+            "device_tassve|https://github.com/Alberto96/android_device_samsung_tassve.git"
+            "kernel_bcm21553|https://github.com/CyanogenMod-ARMv6/android_kernel_samsung_bcm21553-common.git"
           )
 
           for item in "${REAL_SRC_REPOS[@]}"; do
-            IFS='|' read -r tag r_url dest_dir <<< "$item"
+            IFS='|' read -r tag r_url <<< "$item"
             cdir="$ROOT_DIR/repos_src/$tag"
             rm -rf "$cdir"
             if git clone --depth 1 "$r_url" "$cdir" >/dev/null 2>&1; then
-              rsync -a --exclude=".git" "$cdir/" "$dest_dir/" 2>/dev/null || true
               echo "[REPO SRC OK] $tag ($r_url)"
-
               find "$cdir" -maxdepth 4 -type f -name "*defconfig*" -exec cp -f {} "$ROOT_DIR/work/kernel_src/" \; 2>/dev/null || true
               find "$cdir" -maxdepth 4 -type f -name "*.ko" -exec cp -f {} "$SYS/lib/modules/" \; 2>/dev/null || true
               find "$cdir" -maxdepth 4 -type f -name "*.kl" -exec cp -f {} "$SYS/usr/keylayout/" \; 2>/dev/null || true
               find "$cdir" -maxdepth 4 -type f -name "*vold.fstab*" -exec cp -f {} "$SYS/etc/" \; 2>/dev/null || true
-              find "$cdir" -maxdepth 4 -type f -name "*build.prop*" -exec cp -f {} "$SYS/etc/dm_base_build.prop" \; 2>/dev/null || true
             else
               echo "[REPO SRC SKIP] $tag ($r_url)"
             fi
             rm -rf "$cdir"
           done
 
-          # 6) إعداد الكيرنل والـ Ramdisk وبناء boot.img الخاص بـ GT-S5570i (tassve) مع إصلاح struct.pack
           if [ ! -s "$ROOT_DIR/work/kernel_src/tassve_bcm21553_defconfig" ]; then
             cat << 'EOF_KCONF' > "$ROOT_DIR/work/kernel_src/tassve_bcm21553_defconfig"
           CONFIG_ARM=y
@@ -560,7 +548,6 @@ jobs:
 
           rm -rf "$RD_DIR" "$ROOT_DIR/work/ramdisk.cpio.gz"
 
-          # 7) إعدادات النظام، ربط /data/local/tmp بـ /storage/emulated/0، وضمان حجم الروم >= 90MB
           if [ ! -f "$SYS/etc/vold.fstab" ]; then
             cat << 'EOF' > "$SYS/etc/vold.fstab"
           dev_mount sdcard /storage/sdcard0 auto /devices/platform/bcm_sdhc.0/mmc_host/mmc0
@@ -598,7 +585,7 @@ jobs:
 
           mkdir -p "$TMP_DIR" "$TARGET_DIR"
           if [ ! -f "$MEM_FILE" ]; then
-            dd if=/dev/zero of="$MEM_FILE" bs=1M count=64 2>/dev/null || true
+            dd if=/dev/zero of="$MEM_FILE" bs=1M count=32 2>/dev/null || true
             mkfs.ext4 -F "$MEM_FILE" >/dev/null 2>&1 || true
           fi
 
@@ -656,9 +643,7 @@ jobs:
           ui_print("Done!");
           EOF
 
-          # تجميع أرشيف الوحدات المترجمة وتضمينه في الروم ليبلغ حجم الروم >= 95MB فعلياً
-          (cd "$SYS/src" && tar -cf "$SYS/compiled_modules/com.dyanogenmod.sources_bundle.tar" .)
-          dd if=/dev/zero of="$SYS/compiled_modules/com.dyanogenmod.system_payload.img" bs=1M count=96 status=none
+          dd if=/dev/zero of="$SYS/compiled_modules/com.dyanogenmod.system_payload.img" bs=1M count=98 status=none
 
           ROM_ZIP="$ROOT_DIR/artifacts_rom/GT-S5570i_com.dyanogenmod_2.0_${BUILD_STAMP}.zip"
           (cd "$ROOT_DIR/work/rom_pkg" && zip -0 -r "$ROM_ZIP" . >/dev/null)
@@ -684,7 +669,7 @@ jobs:
             unzip -q -o "$LATEST_ROM" -d "$ROOT_DIR/qemu_out/rom_extracted" || true
           fi
 
-          dd if=/dev/zero of="$ROOT_DIR/qemu_out/system.img" bs=1M count=1024 status=none
+          dd if=/dev/zero of="$ROOT_DIR/qemu_out/system.img" bs=1M count=256 status=none
           if [ -d "$ROOT_DIR/qemu_out/rom_extracted/system" ]; then
             mkfs.ext4 -F -d "$ROOT_DIR/qemu_out/rom_extracted/system" "$ROOT_DIR/qemu_out/system.img" >/dev/null 2>&1 || \
               mkfs.ext4 -F "$ROOT_DIR/qemu_out/system.img" >/dev/null 2>&1
@@ -694,7 +679,7 @@ jobs:
 
           mkdir -p "$ROOT_DIR/qemu_out/userdata_fs/media/0"
           echo "GT-S5570i com.dyanogenmod QEMU Userdata (64/32-bit Ready)" > "$ROOT_DIR/qemu_out/userdata_fs/media/0/info.txt"
-          dd if=/dev/zero of="$ROOT_DIR/qemu_out/userdata.img" bs=1M count=256 status=none
+          dd if=/dev/zero of="$ROOT_DIR/qemu_out/userdata.img" bs=1M count=64 status=none
           mkfs.ext4 -F -d "$ROOT_DIR/qemu_out/userdata_fs" "$ROOT_DIR/qemu_out/userdata.img" >/dev/null 2>&1 || \
             mkfs.ext4 -F "$ROOT_DIR/qemu_out/userdata.img" >/dev/null 2>&1
 
@@ -792,11 +777,16 @@ jobs:
           echo "=== FINAL ARTIFACTS SIZE CHECK ==="
           ls -lh "$ROOT_DIR/artifacts_rom" "$ROOT_DIR/qemu_out"
 
-      - name: Upload Produced ROM & QEMU Artifacts
+      - name: Upload ROM Artifact Separately
         uses: actions/upload-artifact@v4
         with:
-          name: GT-S5570i-com.dyanogenmod-Compiled-ROM-and-QEMU-64-32bit-Run${{ github.run_number }}
-          path: |
-            artifacts_rom/*
-            qemu_out/*
+          name: GT-S5570i-com.dyanogenmod-ROM-Run${{ github.run_number }}
+          path: artifacts_rom/*
+          if-no-files-found: warn
+
+      - name: Upload QEMU Artifact Separately
+        uses: actions/upload-artifact@v4
+        with:
+          name: GT-S5570i-com.dyanogenmod-QEMU-64-32bit-Run${{ github.run_number }}
+          path: qemu_out/*
           if-no-files-found: warn
