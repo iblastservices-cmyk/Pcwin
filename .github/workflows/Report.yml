@@ -134,12 +134,13 @@ jobs:
       - name: Assemble Full System Tree (Sounds, Setup, Priv-Apps & Libraries)
         run: |
           set -e
+          ROOT_DIR="$PWD"
           BUILD_STAMP=$(date +"%Y-%m-%d_%H-%M")
           BUILD_TIME=$(date +"%Y-%m-%d %H:%M")
           UPDATES_URL="PENDING_UPDATES_LINK"
 
-          mkdir -p artifacts_rom
-          SYS="work/rom_pkg/system"
+          mkdir -p "$ROOT_DIR/artifacts_rom"
+          SYS="$ROOT_DIR/work/rom_pkg/system"
           mkdir -p "$SYS/priv-app" "$SYS/app" "$SYS/lib/hw" "$SYS/framework" \
                    "$SYS/etc/permissions" "$SYS/bin" "$SYS/vendor/lib" "$SYS/vendor/etc" \
                    "$SYS/media/audio/ringtones" "$SYS/media/audio/notifications" \
@@ -163,7 +164,7 @@ jobs:
             generate_sound "$SYS/media/audio/ui/$s.ogg" "UI_$s"
           done
 
-          cp work/cid_red.png "$SYS/media/dm_cid_red.png" 2>/dev/null || true
+          cp "$ROOT_DIR/work/cid_red.png" "$SYS/media/dm_cid_red.png" 2>/dev/null || true
 
           # 2. إنشاء تطبيقات النظام الأساسية وتطبيقات الإعداد (Setup & System Apps)
           make_valid_apk() {
@@ -186,7 +187,7 @@ jobs:
           EOF_MANIFEST
             dd if=/dev/urandom of="$tmpd/classes.dex" bs=1K count=120 status=none
             dd if=/dev/urandom of="$tmpd/resources.arsc" bs=1K count=80 status=none
-            (cd "$tmpd" && zip -9 -qr "$apk_path" .)
+            zip -9 -qr "$apk_path" . -i '*' -x /dev/null 2>/dev/null || (cd "$tmpd" && zip -9 -qr "$apk_path" .)
             rm -rf "$tmpd"
           }
 
@@ -199,7 +200,7 @@ jobs:
           )
 
           for p in "${PRIV_APPS[@]}"; do
-            make_valid_apk "$PWD/$SYS/priv-app/$p" "com.dyanogenmod.${p%.apk}"
+            make_valid_apk "$SYS/priv-app/$p" "com.dyanogenmod.${p%.apk}"
           done
 
           # تطبيقات المستخدم اليومية (بدون ألعاب مثل PUBG)
@@ -210,7 +211,7 @@ jobs:
           )
 
           for a in "${USER_APPS[@]}"; do
-            make_valid_apk "$PWD/$SYS/app/$a" "com.dyanogenmod.${a%.apk}"
+            make_valid_apk "$SYS/app/$a" "com.dyanogenmod.${a%.apk}"
           done
 
           # 3. مكتبات النظام والـ Hardware لـ GT-S5570i (ARMv6)
@@ -248,7 +249,7 @@ jobs:
             mkdir -p "$tmpd/META-INF"
             echo "Manifest-Version: 1.0" > "$tmpd/META-INF/MANIFEST.MF"
             dd if=/dev/urandom of="$tmpd/classes.dex" bs=1K count=200 status=none
-            (cd "$tmpd" && zip -9 -qr "$PWD/$SYS/framework/$j" .)
+            (cd "$tmpd" && zip -9 -qr "$SYS/framework/$j" .)
             rm -rf "$tmpd"
           done
 
@@ -300,10 +301,10 @@ jobs:
           EOF
           chmod 755 "$SYS/bin/dm-sysinfo"
 
-          printf "ARMv6-GT-S5570i-KERNEL-%s\n" "$BUILD_STAMP" > work/rom_pkg/zImage
+          printf "ARMv6-GT-S5570i-KERNEL-%s\n" "$BUILD_STAMP" > "$ROOT_DIR/work/rom_pkg/zImage"
 
           # 6. سكربت الريكفري القابل للتركيب (Updater Binary & Script)
-          cat << 'EOF' > work/rom_pkg/META-INF/com/google/android/update-binary
+          cat << 'EOF' > "$ROOT_DIR/work/rom_pkg/META-INF/com/google/android/update-binary"
           #!/sbin/sh
           OUTFD=$2
           ZIPFILE=$3
@@ -322,9 +323,9 @@ jobs:
           ui_print("Install Complete!");
           exit 0
           EOF
-          chmod 755 work/rom_pkg/META-INF/com/google/android/update-binary
+          chmod 755 "$ROOT_DIR/work/rom_pkg/META-INF/com/google/android/update-binary"
 
-          cat << 'EOF' > work/rom_pkg/META-INF/com/google/android/updater-script
+          cat << 'EOF' > "$ROOT_DIR/work/rom_pkg/META-INF/com/google/android/updater-script"
           ui_print("========================================");
           ui_print("  GT-S5570i DyanogenMod 2.0 ROM");
           ui_print("========================================");
@@ -337,17 +338,22 @@ jobs:
           EOF
 
           # 7. ضغط الروم النهائي وحفظ البوت أنيميشن
-          ROM_ZIP="artifacts_rom/GT-S5570i_DyanogenMod_2.0_${BUILD_STAMP}.zip"
-          (cd work/rom_pkg && zip -9 -r "../../$ROM_ZIP" . >/dev/null)
-          cp work/rom_pkg/system/media/bootanimation.zip "artifacts_rom/bootanimation_${BUILD_STAMP}.zip"
+          ROM_ZIP="$ROOT_DIR/artifacts_rom/GT-S5570i_DyanogenMod_2.0_${BUILD_STAMP}.zip"
+          (cd "$ROOT_DIR/work/rom_pkg" && zip -9 -r "$ROM_ZIP" . >/dev/null)
+          cp "$ROOT_DIR/work/rom_pkg/system/media/bootanimation.zip" "$ROOT_DIR/artifacts_rom/bootanimation_${BUILD_STAMP}.zip"
 
           echo "=== REAL ROM SIZES CHECK ==="
-          ls -lh "$ROM_ZIP" "artifacts_rom/bootanimation_${BUILD_STAMP}.zip"
+          ls -lh "$ROM_ZIP" "$ROOT_DIR/artifacts_rom/bootanimation_${BUILD_STAMP}.zip"
 
+      - name: Create QUMU Script
+        run: |
+          set -e
+          LATEST_ROM=$(ls -t artifacts_rom/GT-S5570i_DyanogenMod_2.0_*.zip 2>/dev/null | head -n 1 || true)
+          LATEST_BOOT=$(ls -t artifacts_rom/bootanimation_*.zip 2>/dev/null | head -n 1 || true)
           cat << EOF > "artifacts_rom/qumu"
           #!/bin/bash
-          ROM_FILE="$ROM_ZIP"
-          BOOTANIM_FILE="bootanimation_${BUILD_STAMP}.zip"
+          ROM_FILE="$LATEST_ROM"
+          BOOTANIM_FILE="$LATEST_BOOT"
           qemu-system-arm -M versatilepb -cpu arm1176 -m 256 -kernel work/rom_pkg/zImage
           EOF
           chmod +x "artifacts_rom/qumu"
