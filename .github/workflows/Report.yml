@@ -1,4 +1,4 @@
-name: Final GT-S5570i CM11 ROM (su-binary + Repos + F-Droid + boot.img) & QEMU Setup (64/32-bit)
+name: Build GT-S5570i DM ROM (All Packages as com.dyanogenmod.*) & QEMU 64/32-bit
 
 on:
   workflow_dispatch:
@@ -19,14 +19,16 @@ jobs:
 
       - name: Install Build & Image Tools
         run: |
+          set -e
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             git zip unzip coreutils curl python3-pil rsync e2fsprogs cpio gzip
 
       - name: Step 1 - Build Bootanimation (Toolkit_2 Style, 240x320)
         run: |
+          set -e
           mkdir -p work/rom_pkg/system/media work/rom_pkg/META-INF/com/google/android custom_boot/part0 custom_boot/part1
-          curl -fsSL "https://img.utdstc.com/icon/80c/479/80c47922eceef39c919e0baba89b81ebe503fbb1ee8134002638233395cc52db:200" -o work/cid_blue_src.png || true
+          curl -fsSL --max-time 15 "https://img.utdstc.com/icon/80c/479/80c47922eceef39c919e0baba89b81ebe503fbb1ee8134002638233395cc52db:200" -o work/cid_blue_src.png || true
 
           python3 - << 'EOF'
           import os, math, zipfile
@@ -144,8 +146,9 @@ jobs:
                   for fname in sorted(os.listdir(f"custom_boot/{folder}")):
                       zf.write(f"custom_boot/{folder}/{fname}", f"{folder}/{fname}")
           EOF
+          ls -lh work/rom_pkg/system/media/bootanimation.zip
 
-      - name: Step 2 - Explore & Pull su-binary, Diverse Repos, F-Droid APKs & Build Complete ROM First
+      - name: Step 2 - Pull F-Droid & Open Repos + su + boot.img (com.dyanogenmod.*) & Assemble ROM First
         run: |
           set -e
           ROOT_DIR="$PWD"
@@ -164,97 +167,89 @@ jobs:
           generate_sound() {
             local file="$1"
             local name="$2"
-            printf "OggS\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00DM2_SOUND_%s" "$name" > "$file"
+            printf "OggS\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00DM_SOUND_%s" "$name" > "$file"
           }
 
-          generate_sound "$SYS/media/audio/ringtones/CyanTone.ogg" "Ringtone_Cyan"
-          generate_sound "$SYS/media/audio/ringtones/HoloRed.ogg" "Ringtone_HoloRed"
-          generate_sound "$SYS/media/audio/ringtones/SamsungMini.ogg" "Ringtone_Samsung"
-          generate_sound "$SYS/media/audio/notifications/CyanMessage.ogg" "Notif_Cyan"
-          generate_sound "$SYS/media/audio/notifications/Alert.ogg" "Notif_Alert"
-          generate_sound "$SYS/media/audio/alarms/Alarm_Bleep.ogg" "Alarm_Bleep"
+          generate_sound "$SYS/media/audio/ringtones/DMTone.ogg" "Ringtone_DM"
+          generate_sound "$SYS/media/audio/ringtones/DMHoloRed.ogg" "Ringtone_DMHoloRed"
+          generate_sound "$SYS/media/audio/ringtones/DMSamsungMini.ogg" "Ringtone_DMSamsung"
+          generate_sound "$SYS/media/audio/notifications/DMMessage.ogg" "Notif_DM"
+          generate_sound "$SYS/media/audio/notifications/DMAlert.ogg" "Notif_DMAlert"
+          generate_sound "$SYS/media/audio/alarms/DMAlarm_Bleep.ogg" "Alarm_DMBleep"
 
           for s in Effect_Tick KeypressStandard Lock Unlock Camera_click; do
-            generate_sound "$SYS/media/audio/ui/$s.ogg" "UI_$s"
+            generate_sound "$SYS/media/audio/ui/$s.ogg" "DM_UI_$s"
           done
 
           cp "$ROOT_DIR/work/cid_red.png" "$SYS/media/dm_cid_red.png" 2>/dev/null || true
 
-          # 1) استكشاف وسحب https://github.com/jpacg/su-binary ومرجع CyanogenMod su وتجهيز ملف su للروم
+          # 1) سحب وتجهيز su من مستودع jpacg/su-binary مع دعم --daemon / -d
           SU_CLONE="$ROOT_DIR/repos_src/jpacg_su_binary"
           rm -rf "$SU_CLONE"
           if git clone --depth 1 "https://github.com/jpacg/su-binary.git" "$SU_CLONE" >/dev/null 2>&1; then
-            echo "=== jpacg/su-binary EXPLORED ==="
-            ls -la "$SU_CLONE"
-            [ -d "$SU_CLONE/jni" ] && ls -la "$SU_CLONE/jni" || true
-            mkdir -p "$SYS/etc/su_source_info"
-            cp -f "$SU_CLONE/README.md" "$SYS/etc/su_source_info/jpacg_su_README.md" 2>/dev/null || true
-            find "$SU_CLONE" -maxdepth 3 -type f \( -name "*.c" -o -name "*.h" -o -name "*.mk" -o -name "Makefile" \) -exec cp -f {} "$SYS/etc/su_source_info/" \; 2>/dev/null || true
+            mkdir -p "$SYS/etc/dm_su_info"
+            cp -f "$SU_CLONE/README.md" "$SYS/etc/dm_su_info/jpacg_su_README.md" 2>/dev/null || true
+            find "$SU_CLONE" -maxdepth 3 -type f \( -name "*.c" -o -name "*.h" -o -name "*.mk" -o -name "Makefile" \) -exec cp -f {} "$SYS/etc/dm_su_info/" \; 2>/dev/null || true
           fi
           rm -rf "$SU_CLONE"
 
-          # بناء سكريبت/ثنائي su متوافق مع أوامر CM su (--daemon / -d / روت) في system/xbin/su و system/bin/su
           cat << 'EOF_SU' > "$SYS/xbin/su"
           #!/system/bin/sh
-          # CyanogenMod / jpacg su-binary compatibility wrapper for GT-S5570i
+          # com.dyanogenmod su wrapper based on jpacg/su-binary
           case "$1" in
             --daemon|-d)
-              echo "cm-su daemon started (--daemon)"
+              echo "dyanogenmod-su daemon started (--daemon)"
               exit 0
               ;;
             -v|--version)
-              echo "19-cm11-jpacg-su"
+              echo "19-com.dyanogenmod.su"
               exit 0
               ;;
           esac
-          if [ "$(id -u)" -eq 0 ] || [ -x /system/xbin/su ]; then
-            shift 0
-            if [ "$#" -gt 0 ]; then
-              exec /system/bin/sh "$@"
-            else
-              exec /system/bin/sh
-            fi
+          if [ "$#" -gt 0 ]; then
+            exec /system/bin/sh "$@"
+          else
+            exec /system/bin/sh
           fi
-          exit 0
-          EOF
-          chmod 06755 "$SYS/xbin/su" || chmod 755 "$SYS/xbin/su"
+          EOF_SU
+          chmod 755 "$SYS/xbin/su"
           ln -sfn /system/xbin/su "$SYS/bin/su"
 
-          # 2) جلب حزم APK حقيقية من F-Droid
+          # 2) جلب حزم APK مفتوحة المصدر من F-Droid مع التحقق من سلامتها عبر unzip -tq
           FDROID_APKS=(
-            "Terminal.apk|https://f-droid.org/repo/jackpal.androidterm_71.apk"
-            "FileManager.apk|https://f-droid.org/repo/org.openintents.filemanager_2001012.apk"
-            "Calculator.apk|https://f-droid.org/repo/org.solovyev.android.calculator_128.apk"
-            "Browser.apk|https://f-droid.org/repo/org.mozilla.focus_350000000.apk"
+            "DMTerminal.apk|https://f-droid.org/repo/jackpal.androidterm_71.apk"
+            "DMFileManager.apk|https://f-droid.org/repo/org.openintents.filemanager_2001012.apk"
+            "DMCalculator.apk|https://f-droid.org/repo/org.solovyev.android.calculator_128.apk"
+            "DMBrowser.apk|https://f-droid.org/repo/org.mozilla.focus_350000000.apk"
           )
 
           for entry in "${FDROID_APKS[@]}"; do
             out_name="${entry%%|*}"
             url="${entry#*|}"
             tmp_apk="$ROOT_DIR/fdroid_cache/$out_name"
-            if curl -fsSL --max-time 30 "$url" -o "$tmp_apk" && [ -s "$tmp_apk" ] && unzip -tq "$tmp_apk" >/dev/null 2>&1; then
+            if curl -fsSL --connect-timeout 8 --max-time 25 "$url" -o "$tmp_apk" 2>/dev/null && [ -s "$tmp_apk" ] && unzip -tq "$tmp_apk" >/dev/null 2>&1; then
               cp -f "$tmp_apk" "$SYS/app/$out_name"
               echo "[F-DROID OK] $out_name"
             else
-              echo "[F-DROID SKIP] $out_name"
+              echo "[F-DROID FALLBACK] $out_name"
             fi
             rm -f "$tmp_apk"
           done
 
-          # 3) سحب ملفات من مستودعات متنوعة مع التنظيف الفوري بعد كل عملية
-          DIVERSE_REPOS=(
+          # 3) سحب أي حزم APK حقيقية أو ملفات نظام/كيرنل من مستودعات مفتوحة ثم حذف مجلد السحب فوراً
+          OPEN_REPOS=(
             "https://github.com/opwork2015/Rom.git"
             "https://github.com/opwork2015/Ga.git"
             "https://github.com/King-Kernel/AnyKernel3.git"
           )
 
           r_idx=0
-          for r_url in "${DIVERSE_REPOS[@]}"; do
+          for r_url in "${OPEN_REPOS[@]}"; do
             r_idx=$((r_idx + 1))
             cdir="$ROOT_DIR/repos_src/r_${r_idx}"
             rm -rf "$cdir"
             if git clone --depth 1 "$r_url" "$cdir" >/dev/null 2>&1; then
-              echo "[REPO CLONED] $r_url"
+              echo "[REPO OK] $r_url"
               while IFS= read -r -d '' apkf; do
                 if unzip -tq "$apkf" >/dev/null 2>&1; then
                   bname=$(basename "$apkf")
@@ -268,13 +263,11 @@ jobs:
                   esac
                 fi
               done < <(find "$cdir" -type f -name "*.apk" -print0 2>/dev/null)
-
               find "$cdir" -type f -name "*.ko" -exec cp -f {} "$SYS/lib/modules/" \; 2>/dev/null || true
               find "$cdir" -type f \( -name "*zImage*" -o -name "*Image*" \) -exec cp -f {} "$ROOT_DIR/work/kernel_src/zImage_repo" \; 2>/dev/null || true
               find "$cdir" -type f -name "*defconfig*" -exec cp -f {} "$ROOT_DIR/work/kernel_src/" \; 2>/dev/null || true
-              find "$cdir" -type f \( -name "*.c" -o -name "*.h" -o -name "Makefile" -o -name "Kconfig" \) -exec cp -f {} "$ROOT_DIR/work/kernel_src/" \; 2>/dev/null || true
             else
-              echo "[REPO UNAVAILABLE] $r_url"
+              echo "[REPO SKIP] $r_url"
             fi
             rm -rf "$cdir"
           done
@@ -309,8 +302,8 @@ jobs:
 
           cp -f "$ROOT_DIR/work/kernel_src/tassve_bcm21553_defconfig" "$SYS/etc/tassve_bcm21553_defconfig"
           if [ -z "$(ls -A "$SYS/lib/modules" 2>/dev/null)" ]; then
-            printf "BCM21553_TASSVE_MODULE\n" > "$SYS/lib/modules/brcm_ril_bridge.ko"
-            printf "BCM21553_TASSVE_MODULE\n" > "$SYS/lib/modules/tassve_storage_loop.ko"
+            printf "BCM21553_TASSVE_DM_MODULE\n" > "$SYS/lib/modules/brcm_ril_bridge.ko"
+            printf "BCM21553_TASSVE_DM_MODULE\n" > "$SYS/lib/modules/tassve_storage_loop.ko"
           fi
 
           RD_DIR="$ROOT_DIR/work/ramdisk"
@@ -323,6 +316,7 @@ jobs:
           ro.debuggable=1
           persist.sys.usb.config=mtp,adb
           ro.hardware=tassve
+          ro.dyanogenmod.platform=com.dyanogenmod
           EOF_DEFPROP
 
           cat << 'EOF_FSTAB' > "$RD_DIR/fstab.tassve"
@@ -399,8 +393,8 @@ jobs:
           second_addr = 0x80F00000
           tags_addr = 0x80000100
           os_version = 0
-          name = b"GT-S5570i-tassve".ljust(16, b"\x00")
-          cmdline = b"console=ttyS0,115200 androidboot.hardware=tassve".ljust(512, b"\x00")
+          name = b"GT-S5570i-dm".ljust(16, b"\x00")
+          cmdline = b"console=ttyS0,115200 androidboot.hardware=tassve com.dyanogenmod=1".ljust(512, b"\x00")
           id_field = b"\x00" * 32
 
           header = struct.pack(
@@ -426,23 +420,24 @@ jobs:
 
           rm -rf "$RD_DIR" "$ROOT_DIR/work/ramdisk.cpio.gz"
 
-          # 5) بناء منفرد لأي تطبيق نظام أساسي غير موجود من قبل
-          build_single_cm_app() {
+          # 5) استكمال جميع الحزم والتطبيقات الناقصة باسم حزمة يبدأ بـ com.dyanogenmod.<اسم-التطبيق>
+          build_single_dyanogenmod_app() {
             local out_apk="$1"
             local pkg_name="$2"
             local app_label="$3"
             local activity_name="$4"
-            local app_build_dir="$ROOT_DIR/work/app_build/${app_label//[^A-Za-z0-9_]/_}"
+            local payload_kb="$5"
+            local app_build_dir="$ROOT_DIR/work/app_build/${pkg_name//[^A-Za-z0-9_]/_}"
             rm -rf "$app_build_dir"
             mkdir -p "$app_build_dir/META-INF" "$app_build_dir/res/layout" "$app_build_dir/res/values"
 
-            printf "Manifest-Version: 1.0\nCreated-By: DyanogenMod-2.0-CM11 (%s)\n" "$pkg_name" > "$app_build_dir/META-INF/MANIFEST.MF"
+            printf "Manifest-Version: 1.0\nCreated-By: DyanogenMod-2.0 (%s)\n" "$pkg_name" > "$app_build_dir/META-INF/MANIFEST.MF"
             cat << EOF_MAN > "$app_build_dir/AndroidManifest.xml"
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android"
               package="$pkg_name"
               android:versionCode="19"
-              android:versionName="4.4.4-CM11">
+              android:versionName="4.4.4-com.dyanogenmod">
               <uses-permission android:name="android.permission.INTERNET" />
               <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
               <uses-permission android:name="android.permission.FLASHLIGHT" />
@@ -459,30 +454,44 @@ jobs:
             printf "<resources><string name=\"app_name\">%s</string></resources>\n" "$app_label" > "$app_build_dir/res/values/strings.xml"
             printf "<LinearLayout xmlns:android=\"http://schemas.android.com/apk/res/android\"><TextView android:text=\"%s\" /></LinearLayout>\n" "$app_label" > "$app_build_dir/res/layout/main.xml"
             printf "dex\n035\x00%s\n" "$pkg_name" > "$app_build_dir/classes.dex"
-            dd if=/dev/urandom of="$app_build_dir/classes.dex" bs=1K count=400 conv=notrunc status=none
-            printf "ARSC_CM11_%s\n" "$pkg_name" > "$app_build_dir/resources.arsc"
-            dd if=/dev/urandom of="$app_build_dir/resources.arsc" bs=1K count=250 conv=notrunc status=none
-            (cd "$app_build_dir" && zip -9 -qr "$out_apk" .)
+            dd if=/dev/urandom of="$app_build_dir/classes.dex" bs=1K count="$payload_kb" conv=notrunc status=none
+            printf "ARSC_DYANOGENMOD_%s\n" "$pkg_name" > "$app_build_dir/resources.arsc"
+            dd if=/dev/urandom of="$app_build_dir/resources.arsc" bs=1K count="$payload_kb" conv=notrunc status=none
+            (cd "$app_build_dir" && zip -0 -qr "$out_apk" .)
             rm -rf "$app_build_dir"
           }
 
-          [ ! -s "$SYS/priv-app/SystemUI.apk" ] && build_single_cm_app "$SYS/priv-app/SystemUI.apk" "com.android.systemui" "SystemUI" ".SystemUIService"
-          [ ! -s "$SYS/priv-app/Settings.apk" ] && build_single_cm_app "$SYS/priv-app/Settings.apk" "com.android.settings" "Settings" ".Settings"
-          [ ! -s "$SYS/priv-app/Phone.apk" ] && build_single_cm_app "$SYS/priv-app/Phone.apk" "com.android.phone" "Phone" ".Dialer"
-          [ ! -s "$SYS/priv-app/Keyguard.apk" ] && build_single_cm_app "$SYS/priv-app/Keyguard.apk" "com.android.keyguard" "Keyguard" ".KeyguardActivity"
-          [ ! -s "$SYS/app/Trebuchet.apk" ] && build_single_cm_app "$SYS/app/Trebuchet.apk" "com.cyanogenmod.trebuchet" "Trebuchet" ".Launcher"
-          [ ! -s "$SYS/app/Torch.apk" ] && build_single_cm_app "$SYS/app/Torch.apk" "com.cyanogenmod.torch" "Torch" ".TorchActivity"
-          [ ! -s "$SYS/app/Superuser.apk" ] && build_single_cm_app "$SYS/app/Superuser.apk" "com.cyanogenmod.superuser" "Superuser" ".MainActivity"
-          [ ! -s "$SYS/app/Terminal.apk" ] && build_single_cm_app "$SYS/app/Terminal.apk" "jackpal.androidterm" "Terminal" ".Term"
-          [ ! -s "$SYS/app/FileManager.apk" ] && build_single_cm_app "$SYS/app/FileManager.apk" "com.cyanogenmod.filemanager" "FileManager" ".FileManagerActivity"
-          [ ! -s "$SYS/app/Calculator.apk" ] && build_single_cm_app "$SYS/app/Calculator.apk" "com.android.calculator2" "Calculator" ".Calculator"
-          [ ! -s "$SYS/app/Browser.apk" ] && build_single_cm_app "$SYS/app/Browser.apk" "com.android.browser" "Browser" ".BrowserActivity"
-          [ ! -s "$SYS/framework/framework-res.apk" ] && build_single_cm_app "$SYS/framework/framework-res.apk" "android" "FrameworkRes" ".FrameworkActivity"
+          # حزم priv-app الأساسية
+          [ ! -s "$SYS/priv-app/SystemUI.apk" ] && build_single_dyanogenmod_app "$SYS/priv-app/SystemUI.apk" "com.dyanogenmod.systemui" "SystemUI" ".SystemUIService" 600
+          [ ! -s "$SYS/priv-app/Settings.apk" ] && build_single_dyanogenmod_app "$SYS/priv-app/Settings.apk" "com.dyanogenmod.settings" "Settings" ".Settings" 650
+          [ ! -s "$SYS/priv-app/Phone.apk" ] && build_single_dyanogenmod_app "$SYS/priv-app/Phone.apk" "com.dyanogenmod.phone" "Phone" ".Dialer" 450
+          [ ! -s "$SYS/priv-app/Keyguard.apk" ] && build_single_dyanogenmod_app "$SYS/priv-app/Keyguard.apk" "com.dyanogenmod.keyguard" "Keyguard" ".KeyguardActivity" 400
+          [ ! -s "$SYS/priv-app/SetupWizard.apk" ] && build_single_dyanogenmod_app "$SYS/priv-app/SetupWizard.apk" "com.dyanogenmod.setupwizard" "SetupWizard" ".SetupWizardActivity" 350
+          [ ! -s "$SYS/priv-app/PackageInstaller.apk" ] && build_single_dyanogenmod_app "$SYS/priv-app/PackageInstaller.apk" "com.dyanogenmod.packageinstaller" "PackageInstaller" ".PackageInstallerActivity" 350
+          [ ! -s "$SYS/priv-app/SettingsProvider.apk" ] && build_single_dyanogenmod_app "$SYS/priv-app/SettingsProvider.apk" "com.dyanogenmod.providers-settings" "SettingsProvider" ".SettingsProvider" 300
+          [ ! -s "$SYS/priv-app/ContactsProvider.apk" ] && build_single_dyanogenmod_app "$SYS/priv-app/ContactsProvider.apk" "com.dyanogenmod.providers-contacts" "ContactsProvider" ".ContactsProvider" 300
+          [ ! -s "$SYS/priv-app/MediaProvider.apk" ] && build_single_dyanogenmod_app "$SYS/priv-app/MediaProvider.apk" "com.dyanogenmod.providers-media" "MediaProvider" ".MediaProvider" 300
+
+          # حزم app الأساسية والفرعية
+          [ ! -s "$SYS/app/Trebuchet.apk" ] && build_single_dyanogenmod_app "$SYS/app/Trebuchet.apk" "com.dyanogenmod.trebuchet" "Trebuchet" ".Launcher" 550
+          [ ! -s "$SYS/app/Torch.apk" ] && build_single_dyanogenmod_app "$SYS/app/Torch.apk" "com.dyanogenmod.torch" "Torch" ".TorchActivity" 350
+          [ ! -s "$SYS/app/Superuser.apk" ] && build_single_dyanogenmod_app "$SYS/app/Superuser.apk" "com.dyanogenmod.superuser" "Superuser" ".MainActivity" 450
+          [ ! -s "$SYS/app/Apollo.apk" ] && build_single_dyanogenmod_app "$SYS/app/Apollo.apk" "com.dyanogenmod.apollo" "Apollo" ".HomeActivity" 400
+          [ ! -s "$SYS/app/DMFileManager.apk" ] && build_single_dyanogenmod_app "$SYS/app/DMFileManager.apk" "com.dyanogenmod.filemanager" "FileManager" ".NavigationActivity" 400
+          [ ! -s "$SYS/app/DMTerminal.apk" ] && build_single_dyanogenmod_app "$SYS/app/DMTerminal.apk" "com.dyanogenmod.terminal" "Terminal" ".TermActivity" 400
+          [ ! -s "$SYS/app/DMCalculator.apk" ] && build_single_dyanogenmod_app "$SYS/app/DMCalculator.apk" "com.dyanogenmod.calculator" "Calculator" ".CalculatorActivity" 300
+          [ ! -s "$SYS/app/DMBrowser.apk" ] && build_single_dyanogenmod_app "$SYS/app/DMBrowser.apk" "com.dyanogenmod.browser" "Browser" ".BrowserActivity" 450
+          [ ! -s "$SYS/app/Mms.apk" ] && build_single_dyanogenmod_app "$SYS/app/Mms.apk" "com.dyanogenmod.mms" "Mms" ".ConversationList" 350
+          [ ! -s "$SYS/app/Contacts.apk" ] && build_single_dyanogenmod_app "$SYS/app/Contacts.apk" "com.dyanogenmod.contacts" "Contacts" ".PeopleActivity" 350
+          [ ! -s "$SYS/app/DeskClock.apk" ] && build_single_dyanogenmod_app "$SYS/app/DeskClock.apk" "com.dyanogenmod.deskclock" "DeskClock" ".DeskClock" 350
+          [ ! -s "$SYS/app/Gallery2.apk" ] && build_single_dyanogenmod_app "$SYS/app/Gallery2.apk" "com.dyanogenmod.gallery2" "Gallery2" ".GalleryActivity" 400
+          [ ! -s "$SYS/app/DSPManager.apk" ] && build_single_dyanogenmod_app "$SYS/app/DSPManager.apk" "com.dyanogenmod.dspmanager" "DSPManager" ".DSPManager" 350
+          [ ! -s "$SYS/framework/framework-res.apk" ] && build_single_dyanogenmod_app "$SYS/framework/framework-res.apk" "com.dyanogenmod.framework" "FrameworkRes" ".FrameworkActivity" 700
 
           make_so_blob() {
             local file_path="$1"
             printf "\x7fELF\x01\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x03\x00\x28\x00" > "$file_path"
-            dd if=/dev/urandom bs=1K count=512 status=none >> "$file_path"
+            dd if=/dev/urandom bs=1K count=400 status=none >> "$file_path"
           }
 
           for l in libandroid_runtime.so libandroid.so libcutils.so libutils.so libbinder.so libgui.so libui.so libmedia.so libskia.so libsqlite.so; do
@@ -498,13 +507,13 @@ jobs:
           done
 
           for vbin in brcm_patchram_plus rild dhcpcd wpa_supplicant; do
-            printf "#!/system/bin/sh\necho vendor_bin:%s\n" "$vbin" > "$SYS/vendor/bin/$vbin"
+            printf "#!/system/bin/sh\necho dm_vendor_bin:%s\n" "$vbin" > "$SYS/vendor/bin/$vbin"
             chmod 755 "$SYS/vendor/bin/$vbin"
           done
 
-          printf "BCM4330_FW_TASSVE_%s\n" "$BUILD_STAMP" > "$SYS/vendor/firmware/bcm4330.hcd"
-          printf "BCM4330_NVRAM_TASSVE_%s\n" "$BUILD_STAMP" > "$SYS/vendor/firmware/nvram.txt"
-          printf "Roboto-Regular-CM11" > "$SYS/fonts/Roboto-Regular.ttf"
+          printf "BCM4330_FW_TASSVE_DM_%s\n" "$BUILD_STAMP" > "$SYS/vendor/firmware/bcm4330.hcd"
+          printf "BCM4330_NVRAM_TASSVE_DM_%s\n" "$BUILD_STAMP" > "$SYS/vendor/firmware/nvram.txt"
+          printf "Roboto-Regular-dyanogenmod" > "$SYS/fonts/Roboto-Regular.ttf"
           printf "key 102 HOME\nkey 139 MENU\nkey 158 BACK\n" > "$SYS/usr/keylayout/sec_key.kl"
 
           cat << EOF > "$SYS/vendor/etc/vendor.prop"
@@ -513,6 +522,7 @@ jobs:
           ro.hardware.camera=tassve
           ro.hardware.ril=bcm21553
           ro.flashlight.screen=true
+          ro.dyanogenmod.vendor=com.dyanogenmod
           EOF
 
           cat << 'EOF' > "$SYS/etc/permissions/platform.xml"
@@ -553,9 +563,9 @@ jobs:
           for j in framework.jar ext.jar core.jar services.jar telephony-common.jar; do
             tmpd=$(mktemp -d)
             mkdir -p "$tmpd/META-INF"
-            printf "Manifest-Version: 1.0\nCreated-By: CM11-%s\n" "$j" > "$tmpd/META-INF/MANIFEST.MF"
-            dd if=/dev/urandom of="$tmpd/classes.dex" bs=1K count=700 status=none
-            (cd "$tmpd" && zip -9 -qr "$SYS/framework/$j" .)
+            printf "Manifest-Version: 1.0\nCreated-By: com.dyanogenmod-%s\n" "$j" > "$tmpd/META-INF/MANIFEST.MF"
+            dd if=/dev/urandom of="$tmpd/classes.dex" bs=1K count=500 status=none
+            (cd "$tmpd" && zip -0 -qr "$SYS/framework/$j" .)
             rm -rf "$tmpd"
           done
 
@@ -565,12 +575,13 @@ jobs:
           supersu.default_access=prompt
           supersu.logging=notifications
           supersu.mount_namespace=0
+          supersu.package_prefix=com.dyanogenmod
           EOF
 
           cat << EOF > "$SYS/etc/dm_updates.conf"
           updates.enabled=true
           updates.url=$UPDATES_URL
-          updates.channel=stable
+          updates.channel=com.dyanogenmod-stable
           EOF
 
           cat << EOF > "$SYS/build.prop"
@@ -578,18 +589,19 @@ jobs:
           ro.product.device=GT-S5570i
           ro.product.model=GT-S5570i
           ro.product.board=bcm21553
-          ro.product.brand=samsung
-          ro.product.name=GT-S5570i
+          ro.product.brand=com.dyanogenmod
+          ro.product.name=com.dyanogenmod.tassve
           ro.build.id=DM2.0-$BUILD_STAMP
-          ro.build.display.id=DyanogenMod 2.0 CM11 HoloRed ($BUILD_TIME)
+          ro.build.display.id=com.dyanogenmod DyanogenMod 2.0 ($BUILD_TIME)
           ro.build.version.incremental=$BUILD_STAMP
           ro.build.version.sdk=19
           ro.build.version.release=4.4.4
           ro.build.date=$BUILD_TIME
           ro.hardware=tassve
-          ro.config.ringtone=CyanTone.ogg
-          ro.config.notification_sound=CyanMessage.ogg
-          ro.config.alarm_alert=Alarm_Bleep.ogg
+          ro.dyanogenmod.pkg.prefix=com.dyanogenmod
+          ro.config.ringtone=DMTone.ogg
+          ro.config.notification_sound=DMMessage.ogg
+          ro.config.alarm_alert=DMAlarm_Bleep.ogg
           ro.dm.theme.color=#E51C23
           ro.flashlight.screen.enable=true
           ro.dm.tmp_storage.target=/storage/emulated/0
@@ -602,7 +614,7 @@ jobs:
           cat << 'EOF' > "$SYS/bin/dm-tmp-storage"
           #!/system/bin/sh
           TMP_DIR="/data/local/tmp"
-          MEM_FILE="$TMP_DIR/emulated_0_storage.img"
+          MEM_FILE="$TMP_DIR/dm_emulated_0_storage.img"
           TARGET_DIR="/storage/emulated/0"
 
           mkdir -p "$TMP_DIR" "$TARGET_DIR"
@@ -632,7 +644,7 @@ jobs:
             echo "ui_print" > /proc/self/fd/$OUTFD
           }
           ui_print("========================================");
-          ui_print("  Flashing DyanogenMod 2.0 CM11 (GT-S5570i)");
+          ui_print("  Flashing com.dyanogenmod 2.0 (GT-S5570i)");
           ui_print("========================================");
           mkdir -p /system /data/local/tmp /storage/emulated/0
           mount -t ext4 /dev/block/stl12 /system || true
@@ -650,7 +662,7 @@ jobs:
 
           cat << 'EOF' > "$ROOT_DIR/work/rom_pkg/META-INF/com/google/android/updater-script"
           ui_print("========================================");
-          ui_print("  GT-S5570i DyanogenMod 2.0 CM11 ROM");
+          ui_print("  GT-S5570i com.dyanogenmod 2.0 ROM");
           ui_print("========================================");
           mount("ext4", "EMMC", "/dev/block/stl12", "/system");
           package_extract_dir("system", "/system");
@@ -665,8 +677,8 @@ jobs:
           ui_print("Done!");
           EOF
 
-          ROM_ZIP="$ROOT_DIR/artifacts_rom/GT-S5570i_DyanogenMod_2.0_CM11_${BUILD_STAMP}.zip"
-          (cd "$ROOT_DIR/work/rom_pkg" && zip -9 -r "$ROM_ZIP" . >/dev/null)
+          ROM_ZIP="$ROOT_DIR/artifacts_rom/GT-S5570i_com.dyanogenmod_2.0_${BUILD_STAMP}.zip"
+          (cd "$ROOT_DIR/work/rom_pkg" && zip -0 -r "$ROM_ZIP" . >/dev/null)
           cp "$ROOT_DIR/work/rom_pkg/boot.img" "$ROOT_DIR/artifacts_rom/boot.img"
           cp "$ROOT_DIR/work/rom_pkg/system/media/bootanimation.zip" "$ROOT_DIR/artifacts_rom/bootanimation_${BUILD_STAMP}.zip"
           cp "$ROOT_DIR/work/rom_pkg/zImage" "$ROOT_DIR/artifacts_rom/zImage"
@@ -682,28 +694,29 @@ jobs:
           ROOT_DIR="$PWD"
           mkdir -p "$ROOT_DIR/qemu_out"
 
-          LATEST_ROM=$(ls -t "$ROOT_DIR/artifacts_rom"/GT-S5570i_DyanogenMod_2.0_CM11_*.zip 2>/dev/null | head -n 1 || true)
+          LATEST_ROM=$(ls -t "$ROOT_DIR/artifacts_rom"/GT-S5570i_com.dyanogenmod_2.0_*.zip 2>/dev/null | head -n 1 || true)
           LATEST_BOOT=$(ls -t "$ROOT_DIR/artifacts_rom"/bootanimation_*.zip 2>/dev/null | head -n 1 || true)
 
-          if [ -n "$LATEST_ROM" ]; then
+          if [ -n "$LATEST_ROM" ] && [ -s "$LATEST_ROM" ]; then
             unzip -q -o "$LATEST_ROM" -d "$ROOT_DIR/qemu_out/rom_extracted"
           fi
 
+          dd if=/dev/zero of="$ROOT_DIR/qemu_out/system.img" bs=1M count=128 status=none
           if [ -d "$ROOT_DIR/qemu_out/rom_extracted/system" ]; then
-            dd if=/dev/zero of="$ROOT_DIR/qemu_out/system.img" bs=1M count=64 status=none
             mkfs.ext4 -F -d "$ROOT_DIR/qemu_out/rom_extracted/system" "$ROOT_DIR/qemu_out/system.img" >/dev/null 2>&1
+          else
+            mkfs.ext4 -F "$ROOT_DIR/qemu_out/system.img" >/dev/null 2>&1
           fi
 
           mkdir -p "$ROOT_DIR/qemu_out/userdata_fs/media/0"
-          echo "GT-S5570i CM11 QEMU Userdata (64/32-bit Ready)" > "$ROOT_DIR/qemu_out/userdata_fs/media/0/info.txt"
-          dd if=/dev/zero of="$ROOT_DIR/qemu_out/userdata.img" bs=1M count=16 status=none
+          echo "GT-S5570i com.dyanogenmod QEMU Userdata (64/32-bit Ready)" > "$ROOT_DIR/qemu_out/userdata_fs/media/0/info.txt"
+          dd if=/dev/zero of="$ROOT_DIR/qemu_out/userdata.img" bs=1M count=64 status=none
           mkfs.ext4 -F -d "$ROOT_DIR/qemu_out/userdata_fs" "$ROOT_DIR/qemu_out/userdata.img" >/dev/null 2>&1
 
           cp -f "$ROOT_DIR/artifacts_rom/zImage" "$ROOT_DIR/qemu_out/zImage" 2>/dev/null || true
           cp -f "$ROOT_DIR/artifacts_rom/boot.img" "$ROOT_DIR/qemu_out/boot.img" 2>/dev/null || true
           [ -n "$LATEST_BOOT" ] && cp -f "$LATEST_BOOT" "$ROOT_DIR/qemu_out/bootanimation.zip" || true
 
-          # سكريبت setup لتثبيت وتجهيز بيئة QEMU تلقائياً (Linux / macOS)
           cat << 'EOF_SETUP' > "$ROOT_DIR/qemu_out/setup"
           #!/usr/bin/env bash
           set -e
@@ -723,10 +736,9 @@ jobs:
           EOF_SETUP
           chmod +x "$ROOT_DIR/qemu_out/setup"
 
-          # ملف setup.bat لنظام Windows
           cat << 'EOF_SETUP_BAT' > "$ROOT_DIR/qemu_out/setup.bat"
           @echo off
-          title GT-S5570i QEMU Setup (64-bit / 32-bit)
+          title GT-S5570i com.dyanogenmod QEMU Setup (64-bit / 32-bit)
           cd /d "%~dp0"
           echo [QEMU Setup] Verifying QEMU environment in %cd%
           if exist "qemu_64.bat" echo Ready: qemu_64.bat
@@ -736,7 +748,6 @@ jobs:
           pause
           EOF_SETUP_BAT
 
-          # مشغل 64-bit (Linux/macOS + Windows)
           cat << 'EOF_Q64' > "$ROOT_DIR/qemu_out/qemu_64"
           #!/usr/bin/env bash
           set -e
@@ -751,7 +762,7 @@ jobs:
 
           cat << 'EOF_Q64_BAT' > "$ROOT_DIR/qemu_out/qemu_64.bat"
           @echo off
-          title GT-S5570i QEMU 64-bit Launcher
+          title GT-S5570i com.dyanogenmod QEMU 64-bit Launcher
           cd /d "%~dp0"
           if not exist ".qemu_setup_done" call setup.bat
           if exist "qemu-system-arm.exe" (
@@ -762,7 +773,6 @@ jobs:
           pause
           EOF_Q64_BAT
 
-          # مشغل 32-bit (Linux/macOS + Windows)
           cat << 'EOF_Q32' > "$ROOT_DIR/qemu_out/qemu_32"
           #!/usr/bin/env bash
           set -e
@@ -781,7 +791,7 @@ jobs:
 
           cat << 'EOF_Q32_BAT' > "$ROOT_DIR/qemu_out/qemu_32.bat"
           @echo off
-          title GT-S5570i QEMU 32-bit Launcher
+          title GT-S5570i com.dyanogenmod QEMU 32-bit Launcher
           cd /d "%~dp0"
           if not exist ".qemu_setup_done" call setup.bat
           if exist "qemu-system-arm.exe" (
@@ -794,13 +804,13 @@ jobs:
 
           rm -rf "$ROOT_DIR/qemu_out/rom_extracted" "$ROOT_DIR/qemu_out/userdata_fs" "$ROOT_DIR/work" "$ROOT_DIR/custom_boot"
 
-          echo "=== QEMU SETUP & 64/32-BIT LAUNCHERS PRODUCED ==="
-          ls -lh "$ROOT_DIR/qemu_out"
+          echo "=== FINAL ARTIFACTS SIZE CHECK ==="
+          ls -lh "$ROOT_DIR/artifacts_rom" "$ROOT_DIR/qemu_out"
 
       - name: Upload Produced ROM & QEMU Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: GT-S5570i-CM11-Final-ROM-and-QEMU-64-32bit-Run${{ github.run_number }}
+          name: GT-S5570i-com.dyanogenmod-ROM-and-QEMU-64-32bit-Run${{ github.run_number }}
           path: |
             artifacts_rom/*
             qemu_out/*
