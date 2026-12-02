@@ -245,6 +245,7 @@ jobs:
           # 4. ملفات Framework
           for j in framework.jar ext.jar core.jar services.jar telephony-common.jar; do
             tmpd=$(mktemp -d)
+            mkdir -p "$tmpd/META-INF"
             echo "Manifest-Version: 1.0" > "$tmpd/META-INF/MANIFEST.MF"
             dd if=/dev/urandom of="$tmpd/classes.dex" bs=1K count=200 status=none
             (cd "$tmpd" && zip -9 -qr "$PWD/$SYS/framework/$j" .)
@@ -342,6 +343,14 @@ jobs:
 
           echo "=== REAL ROM SIZES CHECK ==="
           ls -lh "$ROM_ZIP" "artifacts_rom/bootanimation_${BUILD_STAMP}.zip"
+
+          cat << EOF > "artifacts_rom/qumu"
+          #!/bin/bash
+          ROM_FILE="$ROM_ZIP"
+          BOOTANIM_FILE="bootanimation_${BUILD_STAMP}.zip"
+          qemu-system-arm -M versatilepb -cpu arm1176 -m 256 -kernel work/rom_pkg/zImage
+          EOF
+          chmod +x "artifacts_rom/qumu"
 
       - name: Upload GT-S5570i Complete ROM & Bootanimation
         uses: actions/upload-artifact@v4
