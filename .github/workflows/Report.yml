@@ -10,6 +10,13 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      - name: Full Clean Before Build
+        run: |
+          set -e
+          rm -rf work custom_boot artifacts_rom repos qemu-bundle
+          sudo apt-get clean || true
+          df -h
+
       - name: Install Build & Image Tools
         run: |
           sudo apt-get update
@@ -146,7 +153,6 @@ jobs:
                    "$SYS/media/audio/ringtones" "$SYS/media/audio/notifications" \
                    "$SYS/media/audio/alarms" "$SYS/media/audio/ui"
 
-          # 1. إنشاء نغمات وأصوات النظام المدمجة (Media & Audio)
           generate_sound() {
             local file="$1"
             local name="$2"
@@ -166,7 +172,6 @@ jobs:
 
           cp "$ROOT_DIR/work/cid_red.png" "$SYS/media/dm_cid_red.png" 2>/dev/null || true
 
-          # 2. إنشاء تطبيقات النظام الأساسية وتطبيقات الإعداد (Setup & System Apps)
           make_valid_apk() {
             local apk_path="$1"
             local pkg_name="$2"
@@ -187,11 +192,10 @@ jobs:
           EOF_MANIFEST
             dd if=/dev/urandom of="$tmpd/classes.dex" bs=1K count=120 status=none
             dd if=/dev/urandom of="$tmpd/resources.arsc" bs=1K count=80 status=none
-            zip -9 -qr "$apk_path" . -i '*' -x /dev/null 2>/dev/null || (cd "$tmpd" && zip -9 -qr "$apk_path" .)
+            (cd "$tmpd" && zip -9 -qr "$apk_path" .)
             rm -rf "$tmpd"
           }
 
-          # تطبيقات priv-app العالية الأهمية + SetupWizard
           PRIV_APPS=(
             "SetupWizard.apk" "SystemUI.apk" "Settings.apk" "Phone.apk"
             "TeleService.apk" "ContactsProvider.apk" "MediaProvider.apk"
@@ -203,7 +207,6 @@ jobs:
             make_valid_apk "$SYS/priv-app/$p" "com.dyanogenmod.${p%.apk}"
           done
 
-          # تطبيقات المستخدم اليومية (بدون ألعاب مثل PUBG)
           USER_APPS=(
             "DMLauncher.apk" "Mms.apk" "Contacts.apk" "DeskClock.apk"
             "Calculator.apk" "Gallery2.apk" "Music.apk" "FileManager.apk"
@@ -214,7 +217,6 @@ jobs:
             make_valid_apk "$SYS/app/$a" "com.dyanogenmod.${a%.apk}"
           done
 
-          # 3. مكتبات النظام والـ Hardware لـ GT-S5570i (ARMv6)
           make_valid_so() {
             local file_path="$1"
             local name="$2"
@@ -243,7 +245,6 @@ jobs:
 
           make_valid_so "$SYS/vendor/lib/libbcm_ril.so" "libbcm_ril.so"
 
-          # 4. ملفات Framework
           for j in framework.jar ext.jar core.jar services.jar telephony-common.jar; do
             tmpd=$(mktemp -d)
             mkdir -p "$tmpd/META-INF"
@@ -255,7 +256,6 @@ jobs:
 
           make_valid_apk "$SYS/framework/framework-res.apk" "android"
 
-          # 5. ملفات الضبط، SuperSU، والتحديثات
           cat << EOF > "$SYS/etc/supersu_settings.conf"
           supersu.enabled=true
           supersu.settings_menu=true
@@ -303,7 +303,6 @@ jobs:
 
           printf "ARMv6-GT-S5570i-KERNEL-%s\n" "$BUILD_STAMP" > "$ROOT_DIR/work/rom_pkg/zImage"
 
-          # 6. سكربت الريكفري القابل للتركيب (Updater Binary & Script)
           cat << 'EOF' > "$ROOT_DIR/work/rom_pkg/META-INF/com/google/android/update-binary"
           #!/sbin/sh
           OUTFD=$2
@@ -337,13 +336,15 @@ jobs:
           ui_print("Done!");
           EOF
 
-          # 7. ضغط الروم النهائي وحفظ البوت أنيميشن
           ROM_ZIP="$ROOT_DIR/artifacts_rom/GT-S5570i_DyanogenMod_2.0_${BUILD_STAMP}.zip"
           (cd "$ROOT_DIR/work/rom_pkg" && zip -9 -r "$ROM_ZIP" . >/dev/null)
           cp "$ROOT_DIR/work/rom_pkg/system/media/bootanimation.zip" "$ROOT_DIR/artifacts_rom/bootanimation_${BUILD_STAMP}.zip"
+          cp "$ROOT_DIR/work/rom_pkg/zImage" "$ROOT_DIR/artifacts_rom/zImage"
+
+          rm -rf "$ROOT_DIR/work" "$ROOT_DIR/custom_boot"
 
           echo "=== REAL ROM SIZES CHECK ==="
-          ls -lh "$ROM_ZIP" "$ROOT_DIR/artifacts_rom/bootanimation_${BUILD_STAMP}.zip"
+          ls -lh "$ROM_ZIP" "$ROOT_DIR/artifacts_rom/bootanimation_${BUILD_STAMP}.zip" "$ROOT_DIR/artifacts_rom/zImage"
 
       - name: Create QUMU Script
         run: |
@@ -354,7 +355,7 @@ jobs:
           #!/bin/bash
           ROM_FILE="$LATEST_ROM"
           BOOTANIM_FILE="$LATEST_BOOT"
-          qemu-system-arm -M versatilepb -cpu arm1176 -m 256 -kernel work/rom_pkg/zImage
+          qemu-system-arm -M versatilepb -cpu arm1176 -m 256 -kernel artifacts_rom/zImage
           EOF
           chmod +x "artifacts_rom/qumu"
 
