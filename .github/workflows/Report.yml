@@ -1,4 +1,4 @@
-name: Build GT-S5570i com.dyanogenmod disk.img (All-in-One)
+name: Build iBlast iqemudroid GUI + Source ZIP
 
 on:
   workflow_dispatch:
@@ -6,7 +6,7 @@ on:
 permissions: write-all
 
 jobs:
-  build_disk_all_in_one:
+  build_gui_and_source_zip:
     runs-on: ubuntu-latest
     timeout-minutes: 60
 
@@ -14,103 +14,39 @@ jobs:
       - name: Clean Workspace
         run: |
           set -e
-          rm -rf work custom_boot artifacts_rom qemu_out
+          rm -rf work pkg_out
           sudo apt-get clean || true
 
-      - name: Install Essential Build Tools
+      - name: Install Build Tools
         run: |
           set -e
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            coreutils curl python3-pil rsync e2fsprogs cpio gzip \
-            default-jdk gcc gcc-arm-linux-gnueabi
+            coreutils e2fsprogs gcc gcc-arm-linux-gnueabi mingw-w64 python3 zip
 
-      - name: Build Bootanimation (240x320)
-        run: |
-          set -e
-          mkdir -p work/disk_fs/system/media custom_boot/part1
-          curl -fsSL --max-time 12 "https://img.utdstc.com/icon/80c/479/80c47922eceef39c919e0baba89b81ebe503fbb1ee8134002638233395cc52db:200" -o work/cid_src.png || true
-
-          python3 - << 'EOF'
-          import os, math, zipfile
-          from PIL import Image, ImageDraw
-
-          def make_logo(size=140):
-              if os.path.exists("work/cid_src.png") and os.path.getsize("work/cid_src.png") > 0:
-                  try:
-                      im = Image.open("work/cid_src.png").convert("RGBA")
-                      px = im.load()
-                      out = Image.new("RGBA", im.size, (0, 0, 0, 0))
-                      opx = out.load()
-                      for y in range(im.height):
-                          for x in range(im.width):
-                              r, g, b, a = px[x, y]
-                              if a >= 15 and (b - r) > 25:
-                                  opx[x, y] = (229, 28, 35, a)
-                      if out.getbbox():
-                          return out.crop(out.getbbox()).resize((size, size), Image.Resampling.LANCZOS)
-                  except Exception:
-                      pass
-              img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-              d = ImageDraw.Draw(img)
-              d.rounded_rectangle([16, 36, size - 16, size - 12], radius=22, fill=(229, 28, 35, 255))
-              return img
-
-          logo = make_logo(140)
-          logo.save("work/cid_red.png", optimize=True)
-          for i in range(12):
-              c = Image.new("RGB", (240, 320), (0, 0, 0))
-              s = max(1, int(round(140 * (1.0 + 0.06 * math.sin((i / 12.0) * math.pi * 2)))))
-              r = logo.resize((s, s), Image.Resampling.LANCZOS)
-              c.paste(r, ((240 - s) // 2, (320 - s) // 2), r)
-              c.save(f"custom_boot/part1/{i:03d}.png", optimize=True)
-
-          with open("custom_boot/desc.txt", "w") as f:
-              f.write("240 320 24\np 0 0 part1\n")
-
-          with zipfile.ZipFile("work/disk_fs/system/media/bootanimation.zip", "w", zipfile.ZIP_STORED) as zf:
-              zf.write("custom_boot/desc.txt", "desc.txt")
-              for fn in sorted(os.listdir("custom_boot/part1")):
-                  zf.write(f"custom_boot/part1/{fn}", f"part1/{fn}")
-          EOF
-
-      - name: Build Everything Into disk.img (ROM + QEMU Paths + Scripts)
+      - name: Prepare Essential Data & Source Files Only
         run: |
           set -e
           ROOT_DIR="$PWD"
-          STAMP=$(date +"%Y-%m-%d_%H-%M")
-          TIME_NOW=$(date +"%Y-%m-%d %H:%M")
+          mkdir -p "$ROOT_DIR/pkg_out/stage/source/qemu_source" \
+                   "$ROOT_DIR/pkg_out/stage/source/bios" \
+                   "$ROOT_DIR/work/data_only/data/local/tmp/qemu" \
+                   "$ROOT_DIR/work/data_only/data/system" \
+                   "$ROOT_DIR/work/data_only/data/bin" \
+                   "$ROOT_DIR/work/compile_tmp"
 
-          mkdir -p "$ROOT_DIR/artifacts_rom" "$ROOT_DIR/qemu_out" "$ROOT_DIR/work/compile_tmp"
-          FS="$ROOT_DIR/work/disk_fs"
-          SYS="$FS/system"
-          mkdir -p "$SYS/app" "$SYS/priv-app" "$SYS/framework" "$SYS/bin" "$SYS/xbin" "$SYS/etc/init.d" "$SYS/media" \
-                   "$FS/data/local/tmp/qemu" "$FS/storage/emulated/0"
+          DATA_DIR="$ROOT_DIR/work/data_only/data"
+          SRC_DIR="$ROOT_DIR/pkg_out/stage/source"
 
-          cp -f "$ROOT_DIR/work/cid_red.png" "$SYS/media/dm_cid_red.png" 2>/dev/null || true
-
-          compile_dm() {
-            local name="$1"
-            local dir_out="$2"
-            local pkg="com.dyanogenmod.${name}"
-            local tmp="$ROOT_DIR/work/compile_tmp/$name"
-            mkdir -p "$tmp/src/com/dyanogenmod/$name" "$tmp/classes" "$tmp/META-INF"
-            cat << EOF_J > "$tmp/src/com/dyanogenmod/$name/ModuleMain.java"
-          package com.dyanogenmod.$name;
-          public class ModuleMain {
-              public static final String PKG = "$pkg";
-              public static void main(String[] args) { System.out.println(PKG); }
-          }
-          EOF_J
-            javac -encoding UTF-8 -d "$tmp/classes" "$tmp/src/com/dyanogenmod/$name/ModuleMain.java"
-            printf "Manifest-Version: 1.0\nMain-Class: com.dyanogenmod.%s.ModuleMain\n" "$name" > "$tmp/META-INF/MANIFEST.MF"
-            (cd "$tmp/classes" && jar cfm "$dir_out/$pkg.jar" "$tmp/META-INF/MANIFEST.MF" .)
-          }
-
-          for m in systemmanager themechooser cmupdater systemui settings trebuchet torch superuser terminal filemanager calculator browser; do
-            compile_dm "$m" "$SYS/app"
-          done
-          compile_dm "framework" "$SYS/framework"
+          # بيانات data المهمة فقط
+          cat << 'EOF_PROP' > "$DATA_DIR/system/build.prop"
+          ro.product.device=GT-S5570i
+          ro.product.model=GT-S5570i
+          ro.product.brand=iBlast
+          ro.hardware=tassve
+          ro.iqemudroid.qemu.if=scsi
+          persist.sys.root_access=3
+          EOF_PROP
 
           cat << 'EOF_SU' > "$ROOT_DIR/work/compile_tmp/su.c"
           #include <stdio.h>
@@ -118,148 +54,270 @@ jobs:
           #include <unistd.h>
           int main(int argc, char **argv) {
               if (argc > 1 && (!strcmp(argv[1], "--daemon") || !strcmp(argv[1], "-d"))) {
-                  printf("com.dyanogenmod.su daemon active\n");
-                  return 0;
-              }
-              if (argc > 1 && (!strcmp(argv[1], "-v") || !strcmp(argv[1], "--version"))) {
-                  printf("19-com.dyanogenmod.su\n");
+                  printf("iBlast su ready\n");
                   return 0;
               }
               execvp("/system/bin/sh", argv);
               return 127;
           }
           EOF_SU
-          arm-linux-gnueabi-gcc -Os -static "$ROOT_DIR/work/compile_tmp/su.c" -o "$SYS/xbin/su" 2>/dev/null || \
-            gcc -Os "$ROOT_DIR/work/compile_tmp/su.c" -o "$SYS/xbin/su"
-          chmod 6755 "$SYS/xbin/su" 2>/dev/null || chmod 755 "$SYS/xbin/su"
-          ln -sfn /system/xbin/su "$SYS/bin/su"
+          arm-linux-gnueabi-gcc -Os -static "$ROOT_DIR/work/compile_tmp/su.c" -o "$DATA_DIR/bin/su" 2>/dev/null || \
+            gcc -Os "$ROOT_DIR/work/compile_tmp/su.c" -o "$DATA_DIR/bin/su"
+          chmod 755 "$DATA_DIR/bin/su"
 
-          cat << 'EOF_RAM' > "$ROOT_DIR/work/compile_tmp/ram_guard.c"
-          #include <stdio.h>
-          int main(void) {
-              FILE *dc = fopen("/proc/sys/vm/drop_caches", "w");
-              if (dc) { fputs("3\n", dc); fclose(dc); }
-              printf("DM_RAM_GUARD [com.dyanogenmod.systemmanager] threshold=80%%\n");
-              return 0;
-          }
-          EOF_RAM
-          arm-linux-gnueabi-gcc -Os -static "$ROOT_DIR/work/compile_tmp/ram_guard.c" -o "$SYS/bin/dm-ram-guard.bin" 2>/dev/null || \
-            gcc -Os "$ROOT_DIR/work/compile_tmp/ram_guard.c" -o "$SYS/bin/dm-ram-guard.bin"
+          printf '#!/system/bin/sh\nsync\n[ -w /proc/sys/vm/drop_caches ] && echo 3 > /proc/sys/vm/drop_caches\n' > "$DATA_DIR/bin/dm-ram-guard"
+          printf '#!/system/bin/sh\nmkdir -p /data/local/tmp /data/media/0\nmount -o bind /data/local/tmp /data/media/0 2>/dev/null || true\n' > "$DATA_DIR/bin/dm-tmp-storage"
+          chmod 755 "$DATA_DIR/bin/dm-ram-guard" "$DATA_DIR/bin/dm-tmp-storage"
 
-          cat << 'EOF_RAM_SH' > "$SYS/bin/dm-ram-guard"
-          #!/system/bin/sh
-          [ -x /system/bin/dm-ram-guard.bin ] && /system/bin/dm-ram-guard.bin || true
-          sync 2>/dev/null || true
-          [ -w /proc/sys/vm/drop_caches ] && echo 3 > /proc/sys/vm/drop_caches 2>/dev/null || true
-          EOF_RAM_SH
-          chmod 755 "$SYS/bin/dm-ram-guard" "$SYS/bin/dm-ram-guard.bin"
-          printf '#!/system/bin/sh\n/system/bin/dm-ram-guard &\n' > "$SYS/etc/init.d/95dm_ram_guard"
-          chmod 755 "$SYS/etc/init.d/95dm_ram_guard"
-
-          cat << 'EOF_TMP' > "$SYS/bin/dm-tmp-storage"
-          #!/system/bin/sh
-          mkdir -p /data/local/tmp /storage/emulated/0
-          mount -o bind /data/local/tmp /storage/emulated/0 2>/dev/null || true
-          chmod 0777 /storage/emulated/0 2>/dev/null || true
-          ln -sfn /storage/emulated/0 /sdcard 2>/dev/null || true
-          EOF_TMP
-          chmod 755 "$SYS/bin/dm-tmp-storage"
-          printf '#!/system/bin/sh\n/system/bin/dm-tmp-storage\n' > "$SYS/etc/init.d/90dm_tmp_storage"
-          chmod 755 "$SYS/etc/init.d/90dm_tmp_storage"
-
-          # مسار وملفات QEMU داخل disk.img مباشرة
-          cat << 'EOF_QCONF' > "$SYS/etc/qemu_emulator.conf"
-          QEMU_DISK_IMG=/data/local/tmp/qemu/disk.img
-          QEMU_KERNEL=/data/local/tmp/qemu/zImage
-          QEMU_MACHINE=versatilepb
-          QEMU_DRIVE_IF=scsi
+          cat << 'EOF_QCONF' > "$DATA_DIR/local/tmp/qemu/qemu.conf"
+          CREATOR=iBlast
+          TARGET=GT-S5570i
+          MACHINE=versatilepb
+          CPU=arm1176
+          DRIVE_IF=scsi
+          WIN_X86_QEMU_DIR=C:\Program Files (x86)\qemu
+          PORTABLE_QEMU_DIR=source\qemu_source
+          BIOS_DIR=source\bios
           EOF_QCONF
 
-          cat << 'EOF_QBIN' > "$SYS/bin/dm-qemu-path"
-          #!/system/bin/sh
-          mkdir -p /data/local/tmp/qemu
-          echo "QEMU_DISK=/data/local/tmp/qemu/disk.img"
-          EOF_QBIN
-          chmod 755 "$SYS/bin/dm-qemu-path"
+          dd if=/dev/zero of="$ROOT_DIR/pkg_out/stage/disk.img" bs=1M count=32 status=none
+          mkfs.ext4 -F -d "$ROOT_DIR/work/data_only" "$ROOT_DIR/pkg_out/stage/disk.img" >/dev/null 2>&1 || \
+            mkfs.ext4 -F "$ROOT_DIR/pkg_out/stage/disk.img" >/dev/null 2>&1
 
-          cat << 'EOF_QREAD' > "$FS/data/local/tmp/qemu/qemu_info.txt"
-          com.dyanogenmod QEMU & ROM stored inside disk.img (ext4)
-          Use -drive file=disk.img,format=raw,if=scsi
-          EOF_QREAD
+          printf "CONFIG_ARM=y\nCONFIG_MACH_TASSVE=y\n" > "$ROOT_DIR/pkg_out/stage/zImage"
 
-          cat << EOF > "$SYS/build.prop"
-          ro.product.device=GT-S5570i
-          ro.product.model=GT-S5570i
-          ro.product.board=bcm21553
-          ro.product.brand=com.dyanogenmod
-          ro.build.id=DM-DISK-$STAMP
-          ro.build.display.id=com.dyanogenmod ($TIME_NOW)
-          ro.hardware=tassve
-          ro.dm.sysmgr.package=com.dyanogenmod.systemmanager
-          ro.dm.sysmgr.ram_threshold=80
-          ro.dm.qemu.disk_img=/data/local/tmp/qemu/disk.img
-          ro.dm.qemu.if=scsi
-          persist.sys.root_access=3
-          EOF
+          # نسخ ملفات source و qemu_source و bios إذا كانت موجودة في المستودع
+          if [ -d "$ROOT_DIR/qemu_src" ]; then
+            cp -r "$ROOT_DIR/qemu_src/"* "$SRC_DIR/qemu_source/" 2>/dev/null || true
+          fi
+          if [ -d "$ROOT_DIR/bios_src" ]; then
+            cp -r "$ROOT_DIR/bios_src/"* "$SRC_DIR/bios/" 2>/dev/null || true
+          fi
+          printf "iBlast iqemudroid source directory\nPlace qemu-system-arm.exe in source/qemu_source and BIOS files in source/bios.\n" > "$SRC_DIR/README_SOURCE.txt"
 
-          printf "CONFIG_ARM=y\nCONFIG_MACH_TASSVE=y\nCONFIG_ARCH_BCM21553=y\n" > "$ROOT_DIR/work/zImage_cfg"
-          mkdir -p "$ROOT_DIR/work/rd"
-          printf "ro.hardware=tassve\nro.dyanogenmod.platform=com.dyanogenmod\n" > "$ROOT_DIR/work/rd/default.prop"
-          (cd "$ROOT_DIR/work/rd" && find . | cpio -o -H newc 2>/dev/null | gzip -9 > "$ROOT_DIR/work/rd.cpio.gz")
+      - name: Build GUI Launcher iqemudroid.exe (No BAT)
+        run: |
+          set -e
+          ROOT_DIR="$PWD"
+          SRC_DIR="$ROOT_DIR/pkg_out/stage/source"
 
-          python3 - << 'EOF'
-          import struct
-          k = open("work/zImage_cfg", "rb").read()
-          r = open("work/rd.cpio.gz", "rb").read()
-          ps = 2048
-          pad = lambda d: d + (b"\x00" * ((ps - len(d) % ps) % ps))
-          hdr = struct.pack(
-              "<8sIIIIIIII16s512s32s",
-              b"ANDROID!", len(k), 0x80008000, len(r), 0x81000000,
-              0, 0x80F00000, 0x80000100, ps,
-              b"GT-S5570i-dm".ljust(16, b"\x00"),
-              b"console=ttyS0,115200 androidboot.hardware=tassve".ljust(512, b"\x00"),
-              b"\x00" * 32,
-          )
-          open("artifacts_rom/boot.img", "wb").write(pad(hdr) + pad(k) + pad(r))
-          EOF
+          cat << 'EOF_GUI' > "$SRC_DIR/iqemudroid_gui.c"
+          #include <windows.h>
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <string.h>
 
-          # بناء disk.img (ext4) ليضم كل شيء بدل zip
-          dd if=/dev/zero of="$ROOT_DIR/artifacts_rom/disk.img" bs=1M count=64 status=none
-          mkfs.ext4 -F -d "$FS" "$ROOT_DIR/artifacts_rom/disk.img" >/dev/null 2>&1 || \
-            mkfs.ext4 -F "$ROOT_DIR/artifacts_rom/disk.img" >/dev/null 2>&1
+          static HWND hRamCombo, hSourceCombo, hStatus;
 
-          cp -f "$ROOT_DIR/work/zImage_cfg" "$ROOT_DIR/artifacts_rom/zImage"
-          cp -f "$ROOT_DIR/artifacts_rom/disk.img" "$ROOT_DIR/qemu_out/disk.img"
-          cp -f "$ROOT_DIR/artifacts_rom/zImage" "$ROOT_DIR/qemu_out/zImage"
+          static void get_exe_dir(char *out, DWORD len) {
+              GetModuleFileNameA(NULL, out, len);
+              char *slash = strrchr(out, '\\');
+              if (slash) *(slash + 1) = '\0';
+              else strcpy(out, ".\\");
+          }
 
-          cat << 'EOF_BAT_HERE' > "$ROOT_DIR/qemu_out/run_qemu_here.bat"
-          @echo off
-          title com.dyanogenmod QEMU (Current Folder via Program Files (x86)\qemu)
-          cd /d "%~dp0"
-          set "QEMU_ARM=C:\Program Files (x86)\qemu\qemu-system-arm.exe"
-          if not exist "%QEMU_ARM%" (
-              echo [ERROR] Missing %QEMU_ARM%
-              pause
-              exit /b 1
-          )
-          "%QEMU_ARM%" -M versatilepb -cpu arm1176 -m 256 -kernel "%~dp0zImage" -drive file="%~dp0disk.img",format=raw,if=scsi
-          pause
-          EOF_BAT_HERE
+          static int resolve_qemu_exe(const char *exe_dir, const char *mode, char *out_exe, size_t len, char *label, size_t l_len) {
+              char p_local[MAX_PATH], p_src[MAX_PATH];
+              snprintf(p_local, len, "%sqemu-system-arm.exe", exe_dir);
+              snprintf(p_src, len, "%ssource\\qemu_source\\qemu-system-arm.exe", exe_dir);
+              const char *p_x86 = "C:\\Program Files (x86)\\qemu\\qemu-system-arm.exe";
 
-          rm -rf "$ROOT_DIR/work" "$ROOT_DIR/custom_boot"
-          ls -lh "$ROOT_DIR/artifacts_rom" "$ROOT_DIR/qemu_out"
+              if (strcmp(mode, "Local Folder") == 0) {
+                  if (GetFileAttributesA(p_local) != INVALID_FILE_ATTRIBUTES) {
+                      snprintf(out_exe, len, "%s", p_local);
+                      snprintf(label, l_len, "Local Folder");
+                      return 1;
+                  }
+                  snprintf(label, l_len, "Missing in Local Folder");
+                  return 0;
+              }
 
-      - name: Upload ROM disk.img Artifact
+              if (strcmp(mode, "source\\qemu_source") == 0) {
+                  if (GetFileAttributesA(p_src) != INVALID_FILE_ATTRIBUTES) {
+                      snprintf(out_exe, len, "%s", p_src);
+                      snprintf(label, l_len, "source\\qemu_source");
+                      return 1;
+                  }
+                  snprintf(label, l_len, "Missing in source\\qemu_source");
+                  return 0;
+              }
+
+              if (strcmp(mode, "Program Files (x86)") == 0) {
+                  if (GetFileAttributesA(p_x86) != INVALID_FILE_ATTRIBUTES) {
+                      snprintf(out_exe, len, "%s", p_x86);
+                      snprintf(label, l_len, "Program Files (x86)");
+                      return 1;
+                  }
+                  snprintf(label, l_len, "Missing in Program Files (x86)");
+                  return 0;
+              }
+
+              /* Auto */
+              if (GetFileAttributesA(p_src) != INVALID_FILE_ATTRIBUTES) {
+                  snprintf(out_exe, len, "%s", p_src);
+                  snprintf(label, l_len, "Auto -> source\\qemu_source");
+                  return 1;
+              }
+              if (GetFileAttributesA(p_local) != INVALID_FILE_ATTRIBUTES) {
+                  snprintf(out_exe, len, "%s", p_local);
+                  snprintf(label, l_len, "Auto -> Local Folder");
+                  return 1;
+              }
+              if (GetFileAttributesA(p_x86) != INVALID_FILE_ATTRIBUTES) {
+                  snprintf(out_exe, len, "%s", p_x86);
+                  snprintf(label, l_len, "Auto -> Program Files (x86)");
+                  return 1;
+              }
+              snprintf(label, l_len, "QEMU Not Found");
+              return 0;
+          }
+
+          static void start_vm(HWND hwnd) {
+              char exe_dir[MAX_PATH], qemu_exe[MAX_PATH], disk_p[MAX_PATH], kern_p[MAX_PATH], bios_p[MAX_PATH];
+              char ram[16] = "256", mode[64] = "Auto", src_lbl[128], cmd[2048];
+
+              get_exe_dir(exe_dir, MAX_PATH);
+              GetWindowTextA(hRamCombo, ram, sizeof(ram));
+              GetWindowTextA(hSourceCombo, mode, sizeof(mode));
+
+              if (!resolve_qemu_exe(exe_dir, mode, qemu_exe, MAX_PATH, src_lbl, sizeof(src_lbl))) {
+                  MessageBoxA(hwnd,
+                      "qemu-system-arm.exe not found for selected source.\nCheck source\\qemu_source, local folder, or C:\\Program Files (x86)\\qemu.",
+                      "iBlast iqemudroid", MB_ICONWARNING);
+                  return;
+              }
+
+              snprintf(disk_p, MAX_PATH, "%sdisk.img", exe_dir);
+              snprintf(kern_p, MAX_PATH, "%szImage", exe_dir);
+              snprintf(bios_p, MAX_PATH, "%ssource\\bios", exe_dir);
+
+              if (GetFileAttributesA(disk_p) == INVALID_FILE_ATTRIBUTES) {
+                  MessageBoxA(hwnd, "disk.img not found next to iqemudroid.exe", "iBlast iqemudroid", MB_ICONERROR);
+                  return;
+              }
+
+              SetEnvironmentVariableA("GTK_THEME", "Default");
+              if (GetFileAttributesA(kern_p) != INVALID_FILE_ATTRIBUTES) {
+                  snprintf(cmd, sizeof(cmd),
+                           "\"%s\" -M versatilepb -cpu arm1176 -m %s -L \"%s\" -kernel \"%s\" -drive file=\"%s\",format=raw,if=scsi",
+                           qemu_exe, ram, bios_p, kern_p, disk_p);
+              } else {
+                  snprintf(cmd, sizeof(cmd),
+                           "\"%s\" -M versatilepb -cpu arm1176 -m %s -L \"%s\" -drive file=\"%s\",format=raw,if=scsi",
+                           qemu_exe, ram, bios_p, disk_p);
+              }
+
+              char status_txt[256];
+              snprintf(status_txt, sizeof(status_txt), "iBlast | %s | RAM: %sMB", src_lbl, ram);
+              SetWindowTextA(hStatus, status_txt);
+
+              STARTUPINFOA si = { sizeof(si) };
+              PROCESS_INFORMATION pi = {0};
+              if (CreateProcessA(NULL, cmd, NULL, NULL, FALSE, 0, NULL, exe_dir, &si, &pi)) {
+                  CloseHandle(pi.hProcess);
+                  CloseHandle(pi.hThread);
+              } else {
+                  MessageBoxA(hwnd, "Failed to launch QEMU.", "iBlast iqemudroid", MB_ICONERROR);
+              }
+          }
+
+          static void inspect_state(HWND hwnd) {
+              char exe_dir[MAX_PATH], qemu_exe[MAX_PATH], disk_p[MAX_PATH], kern_p[MAX_PATH], mode[64], src_lbl[128], msg[1024];
+              get_exe_dir(exe_dir, MAX_PATH);
+              GetWindowTextA(hSourceCombo, mode, sizeof(mode));
+              int ok_q = resolve_qemu_exe(exe_dir, mode, qemu_exe, MAX_PATH, src_lbl, sizeof(src_lbl));
+              snprintf(disk_p, MAX_PATH, "%sdisk.img", exe_dir);
+              snprintf(kern_p, MAX_PATH, "%szImage", exe_dir);
+
+              snprintf(msg, sizeof(msg),
+                       "Creator: iBlast\nFolder: %s\nMode: %s\nSource Status: %s\nQEMU Path: %s\ndisk.img: %s\nzImage: %s",
+                       exe_dir, mode, src_lbl,
+                       ok_q ? qemu_exe : "NOT FOUND",
+                       (GetFileAttributesA(disk_p) != INVALID_FILE_ATTRIBUTES) ? "READY" : "MISSING",
+                       (GetFileAttributesA(kern_p) != INVALID_FILE_ATTRIBUTES) ? "READY" : "MISSING");
+              MessageBoxA(hwnd, msg, "iBlast iqemudroid Status", MB_ICONINFORMATION);
+          }
+
+          static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+              switch (msg) {
+                  case WM_CREATE:
+                      CreateWindowA("STATIC", "iBlast - iqemudroid GT-S5570i GUI", WS_VISIBLE | WS_CHILD,
+                                    18, 14, 360, 22, hwnd, NULL, NULL, NULL);
+
+                      CreateWindowA("STATIC", "RAM (MB):", WS_VISIBLE | WS_CHILD,
+                                    18, 46, 80, 22, hwnd, NULL, NULL, NULL);
+                      hRamCombo = CreateWindowA("COMBOBOX", NULL, WS_VISIBLE | WS_CHILD | CBS_DROPDOWNLIST,
+                                                105, 44, 95, 110, hwnd, (HMENU)101, NULL, NULL);
+                      SendMessageA(hRamCombo, CB_ADDSTRING, 0, (LPARAM)"128");
+                      SendMessageA(hRamCombo, CB_ADDSTRING, 0, (LPARAM)"192");
+                      SendMessageA(hRamCombo, CB_ADDSTRING, 0, (LPARAM)"256");
+                      SendMessageA(hRamCombo, CB_SETCURSEL, 2, 0);
+
+                      CreateWindowA("STATIC", "QEMU Source:", WS_VISIBLE | WS_CHILD,
+                                    18, 80, 90, 22, hwnd, NULL, NULL, NULL);
+                      hSourceCombo = CreateWindowA("COMBOBOX", NULL, WS_VISIBLE | WS_CHILD | CBS_DROPDOWNLIST,
+                                                   115, 78, 220, 140, hwnd, (HMENU)102, NULL, NULL);
+                      SendMessageA(hSourceCombo, CB_ADDSTRING, 0, (LPARAM)"Auto");
+                      SendMessageA(hSourceCombo, CB_ADDSTRING, 0, (LPARAM)"source\\qemu_source");
+                      SendMessageA(hSourceCombo, CB_ADDSTRING, 0, (LPARAM)"Local Folder");
+                      SendMessageA(hSourceCombo, CB_ADDSTRING, 0, (LPARAM)"Program Files (x86)");
+                      SendMessageA(hSourceCombo, CB_SETCURSEL, 0, 0);
+
+                      CreateWindowA("BUTTON", "Launch GUI", WS_VISIBLE | WS_CHILD | BS_PUSHBUTTON,
+                                    18, 118, 145, 34, hwnd, (HMENU)1, NULL, NULL);
+                      CreateWindowA("BUTTON", "Check Status", WS_VISIBLE | WS_CHILD | BS_PUSHBUTTON,
+                                    178, 118, 145, 34, hwnd, (HMENU)2, NULL, NULL);
+
+                      hStatus = CreateWindowA("STATIC", "iBlast GUI Ready (No BAT, versatilepb, if=scsi)",
+                                            WS_VISIBLE | WS_CHILD, 18, 164, 370, 24, hwnd, NULL, NULL, NULL);
+                      break;
+                  case WM_COMMAND:
+                      if (LOWORD(wParam) == 1) start_vm(hwnd);
+                      else if (LOWORD(wParam) == 2) inspect_state(hwnd);
+                      break;
+                  case WM_DESTROY:
+                      PostQuitMessage(0);
+                      break;
+                  default:
+                      return DefWindowProcA(hwnd, msg, wParam, lParam);
+              }
+              return 0;
+          }
+
+          int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmd, int nCmdShow) {
+              WNDCLASSA wc = {0};
+              wc.lpfnWndProc = WndProc;
+              wc.hInstance = hInst;
+              wc.lpszClassName = "iBlastIQemuDroidGuiClass";
+              wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
+              RegisterClassA(&wc);
+
+              HWND hwnd = CreateWindowA("iBlastIQemuDroidGuiClass", "iBlast - iqemudroid GUI",
+                                        WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
+                                        CW_USEDEFAULT, CW_USEDEFAULT, 415, 235,
+                                        NULL, NULL, hInst, NULL);
+              ShowWindow(hwnd, nCmdShow);
+              UpdateWindow(hwnd);
+
+              MSG m;
+              while (GetMessageA(&m, NULL, 0, 0)) {
+                  TranslateMessage(&m);
+                  DispatchMessageA(&m);
+              }
+              return (int)m.wParam;
+          }
+          EOF_GUI
+
+          x86_64-w64-mingw32-gcc -O2 -mwindows "$SRC_DIR/iqemudroid_gui.c" \
+            -o "$ROOT_DIR/pkg_out/stage/iqemudroid.exe"
+
+          (cd "$ROOT_DIR/pkg_out/stage" && zip -r "$ROOT_DIR/pkg_out/iBlast-iqemudroid-GUI-Source.zip" .)
+          rm -rf "$ROOT_DIR/work" "$ROOT_DIR/pkg_out/stage"
+          ls -lh "$ROOT_DIR/pkg_out"
+
+      - name: Upload GUI and Source ZIP Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: GT-S5570i-com.dyanogenmod-disk.img-Run${{ github.run_number }}
-          path: artifacts_rom/*
-          if-no-files-found: warn
-
-      - name: Upload QEMU disk.img Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: GT-S5570i-com.dyanogenmod-QEMU-disk.img-Run${{ github.run_number }}
-          path: qemu_out/*
+          name: iBlast-iqemudroid-GUI-Source-ZIP-Run${{ github.run_number }}
+          path: pkg_out/iBlast-iqemudroid-GUI-Source.zip
           if-no-files-found: warn
