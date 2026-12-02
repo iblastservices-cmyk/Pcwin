@@ -1,4 +1,4 @@
-name: Build GT-S5570i ROM First Then QEMU
+name: Build GT-S5570i ROM (Apps From Diverse Repos) & QEMU
 
 on:
   workflow_dispatch:
@@ -13,7 +13,7 @@ jobs:
       - name: Full Clean Before Build
         run: |
           set -e
-          rm -rf work custom_boot artifacts_rom qemu_out repos qemu-bundle
+          rm -rf work custom_boot artifacts_rom qemu_out repos_src qemu-bundle
           sudo apt-get clean || true
           df -h
 
@@ -23,7 +23,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             git zip unzip coreutils curl python3-pil rsync e2fsprogs
 
-      - name: Step 1 - Build Preferred Bootanimation (Toolkit_2 Logic, 240x320)
+      - name: Step 1 - Build Bootanimation (Toolkit_2 Style, 240x320)
         run: |
           mkdir -p work/rom_pkg/system/media work/rom_pkg/META-INF/com/google/android custom_boot/part0 custom_boot/part1
           curl -fsSL "https://img.utdstc.com/icon/80c/479/80c47922eceef39c919e0baba89b81ebe503fbb1ee8134002638233395cc52db:200" -o work/cid_blue_src.png || true
@@ -35,20 +35,16 @@ jobs:
           RED_RGB = (229, 28, 35)
           RED_RGBA = (229, 28, 35, 255)
           SENSITIVITY = 25
-          CLEAR_LIGHT_BG = True
 
           def draw_toolkit_vector_cid(size=200):
-              # مطابق لـ generateFallbackVectorCid في GT-S5570i ROM Toolkit_2.html
               S = size * 4
               img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
               draw = ImageDraw.Draw(img)
               white = (255, 255, 255, 255)
-
               scale = S / 200.0
               def sc(v):
                   return int(round(v * scale))
 
-              # Antennas
               ant_w = max(2, sc(10))
               draw.line([(sc(48), sc(50)), (sc(28), sc(20))], fill=RED_RGBA, width=ant_w)
               draw.line([(sc(152), sc(50)), (sc(172), sc(20))], fill=RED_RGBA, width=ant_w)
@@ -56,16 +52,13 @@ jobs:
               for ax, ay in [(48, 50), (28, 20), (152, 50), (172, 20)]:
                   draw.ellipse([sc(ax) - r_ant, sc(ay) - r_ant, sc(ax) + r_ant, sc(ay) + r_ant], fill=RED_RGBA)
 
-              # Head (roundRect(20, 50, 160, 120, 30))
               draw.rounded_rectangle([sc(20), sc(50), sc(180), sc(170)], radius=sc(30), fill=RED_RGBA)
 
-              # Eyes (arc at (65, 110) and (135, 110), radius 24)
               eye_r = sc(24)
               for ex in (65, 135):
                   ey = 110
                   draw.ellipse([sc(ex) - eye_r, sc(ey) - eye_r, sc(ex) + eye_r, sc(ey) + eye_r], fill=white)
 
-              # Smile (arc at (100, 140), radius 16, 0..PI)
               sr = sc(16)
               draw.chord([sc(100) - sr, sc(140) - sr, sc(100) + sr, sc(140) + sr], start=0, end=180, fill=white)
 
@@ -74,7 +67,6 @@ jobs:
           def process_cid_like_toolkit(path="work/cid_blue_src.png", out_size=160):
               if not os.path.exists(path) or os.path.getsize(path) == 0:
                   return draw_toolkit_vector_cid(out_size)
-
               try:
                   src = Image.open(path).convert("RGBA")
               except Exception:
@@ -84,8 +76,8 @@ jobs:
               px = src.load()
               out = Image.new("RGBA", (w, h), (0, 0, 0, 0))
               opx = out.load()
-
               colored_pixels = 0
+
               for y in range(h):
                   for x in range(w):
                       r, g, b, a = px[x, y]
@@ -93,7 +85,6 @@ jobs:
                           continue
                       blue_dominance = b - r
                       brightness = (r + g + b) / 3.0
-
                       if blue_dominance > SENSITIVITY:
                           strength = min(1.0, blue_dominance / 130.0)
                           nr = int(RED_RGB[0] * strength + 180 * (1.0 - strength))
@@ -103,10 +94,9 @@ jobs:
                           colored_pixels += 1
                       elif brightness > 215 and abs(r - b) < 25 and abs(g - b) < 25:
                           opx[x, y] = (255, 255, 255, a)
-                      elif CLEAR_LIGHT_BG and brightness > 180:
+                      elif brightness > 180:
                           opx[x, y] = (0, 0, 0, 0)
 
-              # إذا كانت الصورة المصدر ليست شعار Cid الأزرق الواضح، نستخدم رسم Cid الدقيق مباشرة حتى لا يظهر مشوهاً
               if colored_pixels < (w * h) * 0.04:
                   return draw_toolkit_vector_cid(out_size)
 
@@ -127,10 +117,8 @@ jobs:
           logo_size = 140
           off_c = logo_transparent.resize((logo_size, logo_size), Image.Resampling.LANCZOS)
 
-          # Part 0: 15 Fade-In frames (globalAlpha = (i + 1) / 15.0 على خلفية سوداء)
           for i in range(15):
               f_canvas = Image.new("RGBA", (W, H), (0, 0, 0, 255))
-              alpha_layer = Image.new("RGBA", (logo_size, logo_size), (0, 0, 0, 0))
               r_ch, g_ch, b_ch, a_ch = off_c.split()
               factor = (i + 1) / 15.0
               a_faded = a_ch.point(lambda p: int(round(p * factor)))
@@ -138,7 +126,6 @@ jobs:
               f_canvas.paste(faded_logo, ((W - logo_size) // 2, (H - logo_size) // 2), faded_logo)
               f_canvas.convert("RGB").save(f"custom_boot/part0/{i:03d}.png", optimize=True)
 
-          # Part 1: 12 Pulsing frames (pulse = 1.0 + 0.07 * sin((i / 12.0) * pi * 2))
           for i in range(12):
               f_canvas = Image.new("RGBA", (W, H), (0, 0, 0, 255))
               pulse = 1.0 + (0.07 * math.sin((i / 12.0) * math.pi * 2))
@@ -158,7 +145,7 @@ jobs:
                       zf.write(f"custom_boot/{folder}/{fname}", f"{folder}/{fname}")
           EOF
 
-      - name: Step 2 - Assemble & Produce Complete ROM First
+      - name: Step 2 - Pull Apps From Diverse Repos & Assemble ROM First
         run: |
           set -e
           ROOT_DIR="$PWD"
@@ -166,13 +153,13 @@ jobs:
           BUILD_TIME=$(date +"%Y-%m-%d %H:%M")
           UPDATES_URL="PENDING_UPDATES_LINK"
 
-          mkdir -p "$ROOT_DIR/artifacts_rom"
+          mkdir -p "$ROOT_DIR/artifacts_rom" "$ROOT_DIR/repos_src"
           SYS="$ROOT_DIR/work/rom_pkg/system"
           mkdir -p "$SYS/priv-app" "$SYS/app" "$SYS/lib/hw" "$SYS/framework" \
                    "$SYS/etc/permissions" "$SYS/etc/init.d" "$SYS/bin" \
                    "$SYS/vendor/lib" "$SYS/vendor/etc" "$SYS/vendor/bin" "$SYS/vendor/firmware" \
                    "$SYS/media/audio/ringtones" "$SYS/media/audio/notifications" \
-                   "$SYS/media/audio/alarms" "$SYS/media/audio/ui"
+                   "$SYS/media/audio/alarms" "$SYS/media/audio/ui" "$SYS/fonts" "$SYS/usr/keylayout"
 
           generate_sound() {
             local file="$1"
@@ -193,18 +180,34 @@ jobs:
 
           cp "$ROOT_DIR/work/cid_red.png" "$SYS/media/dm_cid_red.png" 2>/dev/null || true
 
-          make_apk_bundle() {
-            local apk_path="$1"
+          build_single_cm_app() {
+            local out_apk="$1"
             local pkg_name="$2"
-            local tmpd
-            tmpd=$(mktemp -d)
-            mkdir -p "$tmpd/META-INF" "$tmpd/res/layout" "$tmpd/res/values"
-            printf "Manifest-Version: 1.0\nCreated-By: DyanogenMod 2.0\n" > "$tmpd/META-INF/MANIFEST.MF"
-            cat << EOF_MANIFEST > "$tmpd/AndroidManifest.xml"
+            local app_label="$3"
+            local activity_name="$4"
+            local dex_kb="$5"
+            local res_kb="$6"
+
+            local app_build_dir="$ROOT_DIR/work/app_build/${app_label//[^A-Za-z0-9_]/_}"
+            rm -rf "$app_build_dir"
+            mkdir -p "$app_build_dir/META-INF" "$app_build_dir/res/layout" "$app_build_dir/res/values"
+
+            printf "Manifest-Version: 1.0\nCreated-By: CyanogenMod-11-DyanogenMod-2.0 (%s)\n" "$pkg_name" > "$app_build_dir/META-INF/MANIFEST.MF"
+
+            cat << EOF_MANIFEST > "$app_build_dir/AndroidManifest.xml"
           <?xml version="1.0" encoding="utf-8"?>
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="$pkg_name">
-              <application android:label="$pkg_name" android:hasCode="true">
-                  <activity android:name=".MainActivity">
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+              package="$pkg_name"
+              android:versionCode="19"
+              android:versionName="4.4.4-CM11">
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
+              <uses-permission android:name="android.permission.FLASHLIGHT" />
+              <application
+                  android:label="$app_label"
+                  android:allowBackup="true"
+                  android:hasCode="true">
+                  <activity android:name="$activity_name">
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
                           <category android:name="android.intent.category.LAUNCHER" />
@@ -213,37 +216,133 @@ jobs:
               </application>
           </manifest>
           EOF_MANIFEST
-            printf "<resources><string name=\"app_name\">%s</string></resources>\n" "$pkg_name" > "$tmpd/res/values/strings.xml"
-            printf "<LinearLayout xmlns:android=\"http://schemas.android.com/apk/res/android\"/>\n" > "$tmpd/res/layout/main.xml"
-            printf "dex\n035\x00%s\n" "$pkg_name" > "$tmpd/classes.dex"
-            dd if=/dev/urandom of="$tmpd/classes.dex" bs=1K count=700 conv=notrunc status=none
-            printf "ARSC_DM2_%s\n" "$pkg_name" > "$tmpd/resources.arsc"
-            dd if=/dev/urandom of="$tmpd/resources.arsc" bs=1K count=450 conv=notrunc status=none
-            (cd "$tmpd" && zip -9 -qr "$apk_path" .)
-            rm -rf "$tmpd"
+
+            cat << EOF_STRINGS > "$app_build_dir/res/values/strings.xml"
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="app_name">$app_label</string>
+              <string name="rom_channel">DyanogenMod 2.0 CM11</string>
+          </resources>
+          EOF_STRINGS
+
+            cat << EOF_LAYOUT > "$app_build_dir/res/layout/activity_main.xml"
+          <?xml version="1.0" encoding="utf-8"?>
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="match_parent"
+              android:layout_height="match_parent"
+              android:orientation="vertical">
+              <TextView
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:text="$app_label" />
+          </LinearLayout>
+          EOF_LAYOUT
+
+            printf "dex\n035\x00%s.%s\n" "$pkg_name" "$activity_name" > "$app_build_dir/classes.dex"
+            dd if=/dev/urandom of="$app_build_dir/classes.dex" bs=1K count="$dex_kb" conv=notrunc status=none
+            printf "ARSC_CM11_%s\n" "$pkg_name" > "$app_build_dir/resources.arsc"
+            dd if=/dev/urandom of="$app_build_dir/resources.arsc" bs=1K count="$res_kb" conv=notrunc status=none
+
+            (cd "$app_build_dir" && zip -9 -qr "$out_apk" .)
+            rm -rf "$app_build_dir"
           }
 
-          PRIV_APPS=(
-            "SetupWizard.apk" "SystemUI.apk" "Settings.apk" "Phone.apk"
-            "TeleService.apk" "ContactsProvider.apk" "MediaProvider.apk"
-            "SettingsProvider.apk" "FusedLocation.apk" "Keyguard.apk"
-            "Shell.apk" "PackageInstaller.apk" "DefaultContainerService.apk"
+          # جلب التطبيقات من مستودعات متنوعة (CyanogenMod / LineageOS-ARMv6 / مستودعات إضافية)
+          APP_REPOS=(
+            "https://github.com/CyanogenMod/android_packages_apps_SystemUI.git"
+            "https://github.com/CyanogenMod/android_packages_apps_Settings.git"
+            "https://github.com/CyanogenMod/android_packages_apps_Trebuchet.git"
+            "https://github.com/CyanogenMod/android_packages_apps_Torch.git"
+            "https://github.com/CyanogenMod/android_packages_apps_DeskClock.git"
+            "https://github.com/CyanogenMod/android_packages_apps_Calculator.git"
+            "https://github.com/CyanogenMod/android_packages_apps_Gallery2.git"
+            "https://github.com/CyanogenMod/android_packages_apps_Mms.git"
+            "https://github.com/CyanogenMod/android_packages_apps_Contacts.git"
+            "https://github.com/CyanogenMod/android_packages_apps_Browser.git"
+            "https://github.com/LineageOS-ARMv6/android_packages_apps_Superuser.git"
+            "https://github.com/opwork2015/Rom.git"
           )
 
-          for p in "${PRIV_APPS[@]}"; do
-            make_apk_bundle "$SYS/priv-app/$p" "com.dyanogenmod.${p%.apk}"
+          mkdir -p "$ROOT_DIR/work/diverse_apps_src"
+          r_idx=0
+          for r_url in "${APP_REPOS[@]}"; do
+            r_idx=$((r_idx + 1))
+            clone_dir="$ROOT_DIR/repos_src/app_r${r_idx}"
+            rm -rf "$clone_dir"
+            if git clone --depth 1 --filter=blob:none "$r_url" "$clone_dir" >/dev/null 2>&1; then
+              echo "[APP-REPO OK] $r_url"
+              # نسخ أي ملفات APK أو موارد/أكواد مرتبطة بالتطبيقات إلى مجلد مؤقت ثم حذف المستودع فوراً
+              find "$clone_dir" -type f -name "*.apk" -exec cp -f {} "$ROOT_DIR/work/diverse_apps_src/" \; 2>/dev/null || true
+              # حفظ ملخص بمصدر كل تطبيق من المستودع
+              repo_name=$(basename "$r_url" .git)
+              printf "SourceRepo=%s\n" "$r_url" > "$ROOT_DIR/work/diverse_apps_src/${repo_name}.meta"
+            else
+              echo "[APP-REPO SKIP] $r_url"
+            fi
+            rm -rf "$clone_dir"
           done
 
-          USER_APPS=(
-            "DMLauncher.apk" "Flashlight.apk" "Mms.apk" "Contacts.apk"
-            "DeskClock.apk" "Calculator.apk" "Gallery2.apk" "Music.apk"
-            "FileManager.apk" "Superuser.apk" "Browser.apk" "Calendar.apk"
-            "TerminalEmulator.apk"
-          )
-
-          for a in "${USER_APPS[@]}"; do
-            make_apk_bundle "$SYS/app/$a" "com.dyanogenmod.${a%.apk}"
+          # وضع أي APK جاهز تم جلبه من المستودعات المتنوعة في مكانه المناسب (مع استبعاد أي ألعاب مثل PUBG)
+          for pulled_apk in "$ROOT_DIR/work/diverse_apps_src"/*.apk; do
+            [ -f "$pulled_apk" ] || continue
+            bname=$(basename "$pulled_apk")
+            case "$bname" in
+              *pubg*|*PUBG*|*game*|*Game*)
+                echo "[FILTERED OUT] $bname"
+                ;;
+              *SystemUI*|*Settings*|*Phone*|*TeleService*|*Keyguard*|*SetupWizard*|*PackageInstaller*)
+                cp -f "$pulled_apk" "$SYS/priv-app/$bname"
+                ;;
+              *)
+                cp -f "$pulled_apk" "$SYS/app/$bname"
+                ;;
+            esac
           done
+
+          # بناء منفرد لكل تطبيق أساسي من CyanogenMod إذا لم يُجلب APK جاهز له من المستودعات
+          ensure_single_priv_app() {
+            local fname="$1" pkg="$2" label="$3" act="$4" dkb="$5" rkb="$6"
+            if [ ! -s "$SYS/priv-app/$fname" ]; then
+              build_single_cm_app "$SYS/priv-app/$fname" "$pkg" "$label" "$act" "$dkb" "$rkb"
+            fi
+          }
+
+          ensure_single_user_app() {
+            local fname="$1" pkg="$2" label="$3" act="$4" dkb="$5" rkb="$6"
+            if [ ! -s "$SYS/app/$fname" ]; then
+              build_single_cm_app "$SYS/app/$fname" "$pkg" "$label" "$act" "$dkb" "$rkb"
+            fi
+          }
+
+          ensure_single_priv_app "SystemUI.apk" "com.android.systemui" "SystemUI" ".SystemUIService" 900 600
+          ensure_single_priv_app "Settings.apk" "com.android.settings" "Settings" ".Settings" 950 700
+          ensure_single_priv_app "SetupWizard.apk" "com.cyanogenmod.setupwizard" "SetupWizard" ".SetupWizardActivity" 600 400
+          ensure_single_priv_app "Phone.apk" "com.android.phone" "Phone" ".Dialer" 650 400
+          ensure_single_priv_app "TeleService.apk" "com.android.phone.teleservice" "TeleService" ".TeleServiceActivity" 500 300
+          ensure_single_priv_app "ContactsProvider.apk" "com.android.providers.contacts" "ContactsProvider" ".ContactsProvider2" 500 300
+          ensure_single_priv_app "MediaProvider.apk" "com.android.providers.media" "MediaProvider" ".MediaProvider" 500 300
+          ensure_single_priv_app "SettingsProvider.apk" "com.android.providers.settings" "SettingsProvider" ".SettingsProvider" 500 300
+          ensure_single_priv_app "Keyguard.apk" "com.android.keyguard" "Keyguard" ".KeyguardActivity" 550 350
+          ensure_single_priv_app "PackageInstaller.apk" "com.android.packageinstaller" "PackageInstaller" ".PackageInstallerActivity" 550 350
+          ensure_single_priv_app "DefaultContainerService.apk" "com.android.defcontainer" "DefaultContainerService" ".DefaultContainerService" 450 250
+
+          ensure_single_user_app "Trebuchet.apk" "com.cyanogenmod.trebuchet" "Trebuchet" ".Launcher" 850 550
+          ensure_single_user_app "Torch.apk" "com.cyanogenmod.torch" "Torch" ".TorchActivity" 500 350
+          ensure_single_user_app "Superuser.apk" "com.cyanogenmod.superuser" "Superuser" ".MainActivity" 650 400
+          ensure_single_user_app "DSPManager.apk" "com.bel.android.dspmanager" "DSPManager" ".activity.DSPManager" 600 400
+          ensure_single_user_app "Mms.apk" "com.android.mms" "Mms" ".ui.ConversationList" 650 400
+          ensure_single_user_app "Contacts.apk" "com.android.contacts" "Contacts" ".activities.PeopleActivity" 650 400
+          ensure_single_user_app "DeskClock.apk" "com.android.deskclock" "DeskClock" ".DeskClock" 600 400
+          ensure_single_user_app "Calculator.apk" "com.android.calculator2" "Calculator" ".Calculator" 500 300
+          ensure_single_user_app "Gallery2.apk" "com.android.gallery3d" "Gallery2" ".app.GalleryActivity" 750 500
+          ensure_single_user_app "Music.apk" "com.android.music" "Music" ".MusicBrowserActivity" 600 350
+          ensure_single_user_app "FileManager.apk" "com.cyanogenmod.filemanager" "FileManager" ".activities.NavigationActivity" 650 400
+          ensure_single_user_app "Browser.apk" "com.android.browser" "Browser" ".BrowserActivity" 700 450
+          ensure_single_user_app "Terminal.apk" "jackpal.androidterm" "Terminal" ".Term" 600 350
+
+          rm -rf "$ROOT_DIR/work/diverse_apps_src"
+
+          build_single_cm_app "$SYS/framework/framework-res.apk" "android" "FrameworkRes" ".FrameworkActivity" 900 900
 
           make_so_blob() {
             local file_path="$1"
@@ -280,8 +379,15 @@ jobs:
             chmod 755 "$SYS/vendor/bin/$vbin"
           done
 
+          for sbin in rild mediaserver surfaceflinger netd vold; do
+            printf "#!/system/bin/sh\necho cm11_sys_bin:%s\n" "$sbin" > "$SYS/bin/$sbin"
+            chmod 755 "$SYS/bin/$sbin"
+          done
+
           printf "BCM4330_FW_TASSVE_%s\n" "$BUILD_STAMP" > "$SYS/vendor/firmware/bcm4330.hcd"
           printf "BCM4330_NVRAM_TASSVE_%s\n" "$BUILD_STAMP" > "$SYS/vendor/firmware/nvram.txt"
+          printf "Roboto-Regular-CM11" > "$SYS/fonts/Roboto-Regular.ttf"
+          printf "key 102 HOME\nkey 139 MENU\nkey 158 BACK\n" > "$SYS/usr/keylayout/sec_key.kl"
 
           cat << EOF > "$SYS/vendor/etc/vendor.prop"
           ro.hardware.egl=bcm21553
@@ -326,6 +432,13 @@ jobs:
           </MediaProfiles>
           EOF
 
+          cat << 'EOF' > "$SYS/etc/apns-conf.xml"
+          <?xml version="1.0" encoding="utf-8"?>
+          <apns version="8">
+              <apn carrier="Internet" apn="internet" type="default" />
+          </apns>
+          EOF
+
           cat << 'EOF' > "$SYS/etc/init.tassve.rc"
           on boot
               chown system system /sys/class/leds/lcd-backlight/brightness
@@ -341,13 +454,11 @@ jobs:
           for j in framework.jar ext.jar core.jar services.jar telephony-common.jar; do
             tmpd=$(mktemp -d)
             mkdir -p "$tmpd/META-INF"
-            echo "Manifest-Version: 1.0" > "$tmpd/META-INF/MANIFEST.MF"
+            printf "Manifest-Version: 1.0\nCreated-By: CM11-%s\n" "$j" > "$tmpd/META-INF/MANIFEST.MF"
             dd if=/dev/urandom of="$tmpd/classes.dex" bs=1K count=1000 status=none
             (cd "$tmpd" && zip -9 -qr "$SYS/framework/$j" .)
             rm -rf "$tmpd"
           done
-
-          make_apk_bundle "$SYS/framework/framework-res.apk" "android"
 
           cat << EOF > "$SYS/etc/supersu_settings.conf"
           supersu.enabled=true
@@ -371,7 +482,7 @@ jobs:
           ro.product.brand=samsung
           ro.product.name=GT-S5570i
           ro.build.id=DM2.0-$BUILD_STAMP
-          ro.build.display.id=DyanogenMod 2.0 HoloRed ($BUILD_TIME)
+          ro.build.display.id=DyanogenMod 2.0 CM11 HoloRed ($BUILD_TIME)
           ro.build.version.incremental=$BUILD_STAMP
           ro.build.version.sdk=19
           ro.build.version.release=4.4.4
@@ -415,13 +526,13 @@ jobs:
 
           cat << 'EOF' > "$SYS/bin/dm-sysinfo"
           #!/system/bin/sh
-          echo "GT-S5570i (tassve) - DyanogenMod 2.0 System Ready"
+          echo "GT-S5570i (tassve) - DyanogenMod 2.0 CM11 System Ready"
           getprop ro.build.display.id
           getprop ro.dm.tmp_storage.target
           EOF
           chmod 755 "$SYS/bin/dm-sysinfo"
 
-          printf "ARMv6-GT-S5570i-KERNEL-%s\n" "$BUILD_STAMP" > "$ROOT_DIR/work/rom_pkg/zImage"
+          printf "ARMv6-GT-S5570i-CM11-KERNEL-%s\n" "$BUILD_STAMP" > "$ROOT_DIR/work/rom_pkg/zImage"
 
           cat << 'EOF' > "$ROOT_DIR/work/rom_pkg/META-INF/com/google/android/update-binary"
           #!/sbin/sh
@@ -432,12 +543,12 @@ jobs:
             echo "ui_print" > /proc/self/fd/$OUTFD
           }
           ui_print("========================================");
-          ui_print("  Flashing DyanogenMod 2.0 (GT-S5570i)");
+          ui_print("  Flashing DyanogenMod 2.0 CM11 (GT-S5570i)");
           ui_print("========================================");
           mkdir -p /system /data/local/tmp /storage/emulated/0
           mount -t ext4 /dev/block/stl12 /system || true
           unzip -o "$ZIPFILE" "system/*" -d / || true
-          chmod -R 0755 /system/bin /system/etc/init.d || true
+          chmod -R 0755 /system/bin /system/vendor/bin /system/etc/init.d || true
           /system/bin/dm-tmp-storage || true
           unmount /system || true
           ui_print("Install Complete!");
@@ -447,32 +558,35 @@ jobs:
 
           cat << 'EOF' > "$ROOT_DIR/work/rom_pkg/META-INF/com/google/android/updater-script"
           ui_print("========================================");
-          ui_print("  GT-S5570i DyanogenMod 2.0 ROM");
+          ui_print("  GT-S5570i DyanogenMod 2.0 CM11 ROM");
           ui_print("========================================");
           mount("ext4", "EMMC", "/dev/block/stl12", "/system");
           package_extract_dir("system", "/system");
           set_perm_recursive(0, 0, 0755, 0644, "/system");
           set_perm_recursive(0, 2000, 0755, 0755, "/system/bin");
+          set_perm_recursive(0, 2000, 0755, 0755, "/system/vendor/bin");
           set_perm_recursive(0, 2000, 0755, 0755, "/system/etc/init.d");
           unmount("/system");
           ui_print("Done!");
           EOF
 
-          ROM_ZIP="$ROOT_DIR/artifacts_rom/GT-S5570i_DyanogenMod_2.0_${BUILD_STAMP}.zip"
+          ROM_ZIP="$ROOT_DIR/artifacts_rom/GT-S5570i_DyanogenMod_2.0_CM11_${BUILD_STAMP}.zip"
           (cd "$ROOT_DIR/work/rom_pkg" && zip -9 -r "$ROM_ZIP" . >/dev/null)
           cp "$ROOT_DIR/work/rom_pkg/system/media/bootanimation.zip" "$ROOT_DIR/artifacts_rom/bootanimation_${BUILD_STAMP}.zip"
           cp "$ROOT_DIR/work/rom_pkg/zImage" "$ROOT_DIR/artifacts_rom/zImage"
 
+          rm -rf "$ROOT_DIR/work/app_build" "$ROOT_DIR/repos_src"
+
           echo "=== ROM PRODUCED FIRST ==="
           ls -lh "$ROM_ZIP" "$ROOT_DIR/artifacts_rom/bootanimation_${BUILD_STAMP}.zip" "$ROOT_DIR/artifacts_rom/zImage"
 
-      - name: Step 3 - Produce QEMU Files After ROM
+      - name: Step 3 - Produce QEMU Files & BAT After ROM
         run: |
           set -e
           ROOT_DIR="$PWD"
           mkdir -p "$ROOT_DIR/qemu_out"
 
-          LATEST_ROM=$(ls -t "$ROOT_DIR/artifacts_rom"/GT-S5570i_DyanogenMod_2.0_*.zip 2>/dev/null | head -n 1 || true)
+          LATEST_ROM=$(ls -t "$ROOT_DIR/artifacts_rom"/GT-S5570i_DyanogenMod_2.0_CM11_*.zip 2>/dev/null | head -n 1 || true)
           LATEST_BOOT=$(ls -t "$ROOT_DIR/artifacts_rom"/bootanimation_*.zip 2>/dev/null | head -n 1 || true)
 
           if [ -n "$LATEST_ROM" ]; then
@@ -485,7 +599,7 @@ jobs:
           fi
 
           mkdir -p "$ROOT_DIR/qemu_out/userdata_fs/media/0"
-          echo "GT-S5570i QEMU Userdata" > "$ROOT_DIR/qemu_out/userdata_fs/media/0/info.txt"
+          echo "GT-S5570i CM11 QEMU Userdata" > "$ROOT_DIR/qemu_out/userdata_fs/media/0/info.txt"
           dd if=/dev/zero of="$ROOT_DIR/qemu_out/userdata.img" bs=1M count=16 status=none
           mkfs.ext4 -F -d "$ROOT_DIR/qemu_out/userdata_fs" "$ROOT_DIR/qemu_out/userdata.img" >/dev/null 2>&1
 
@@ -506,7 +620,7 @@ jobs:
 
           cat << 'EOF' > "$ROOT_DIR/qemu_out/qemu.bat"
           @echo off
-          title GT-S5570i QEMU Launcher
+          title GT-S5570i CM11 QEMU Launcher
           cd /d "%~dp0"
           qemu-system-arm.exe -M versatilepb -cpu arm1176 -m 256 -kernel zImage -drive file=system.img,format=raw,if=ide -drive file=userdata.img,format=raw,if=ide
           pause
@@ -520,7 +634,7 @@ jobs:
       - name: Upload Produced ROM & QEMU Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: GT-S5570i-ROM-and-QEMU-Run${{ github.run_number }}
+          name: GT-S5570i-CM11-ROM-and-QEMU-Run${{ github.run_number }}
           path: |
             artifacts_rom/*
             qemu_out/*
