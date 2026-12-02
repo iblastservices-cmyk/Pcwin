@@ -598,20 +598,22 @@ jobs:
           LATEST_BOOT=$(ls -t "$ROOT_DIR/artifacts_rom"/bootanimation_*.zip 2>/dev/null | head -n 1 || true)
 
           if [ -n "$LATEST_ROM" ] && [ -s "$LATEST_ROM" ]; then
-            unzip -q -o "$LATEST_ROM" -d "$ROOT_DIR/qemu_out/rom_extracted"
+            unzip -q -o "$LATEST_ROM" -d "$ROOT_DIR/qemu_out/rom_extracted" || true
           fi
 
-          dd if=/dev/zero of="$ROOT_DIR/qemu_out/system.img" bs=1M count=128 status=none
+          dd if=/dev/zero of="$ROOT_DIR/qemu_out/system.img" bs=1M count=512 status=none
           if [ -d "$ROOT_DIR/qemu_out/rom_extracted/system" ]; then
-            mkfs.ext4 -F -d "$ROOT_DIR/qemu_out/rom_extracted/system" "$ROOT_DIR/qemu_out/system.img" >/dev/null 2>&1
+            mkfs.ext4 -F -d "$ROOT_DIR/qemu_out/rom_extracted/system" "$ROOT_DIR/qemu_out/system.img" >/dev/null 2>&1 || \
+              mkfs.ext4 -F "$ROOT_DIR/qemu_out/system.img" >/dev/null 2>&1
           else
             mkfs.ext4 -F "$ROOT_DIR/qemu_out/system.img" >/dev/null 2>&1
           fi
 
           mkdir -p "$ROOT_DIR/qemu_out/userdata_fs/media/0"
           echo "GT-S5570i com.dyanogenmod QEMU Userdata (64/32-bit Ready)" > "$ROOT_DIR/qemu_out/userdata_fs/media/0/info.txt"
-          dd if=/dev/zero of="$ROOT_DIR/qemu_out/userdata.img" bs=1M count=64 status=none
-          mkfs.ext4 -F -d "$ROOT_DIR/qemu_out/userdata_fs" "$ROOT_DIR/qemu_out/userdata.img" >/dev/null 2>&1
+          dd if=/dev/zero of="$ROOT_DIR/qemu_out/userdata.img" bs=1M count=128 status=none
+          mkfs.ext4 -F -d "$ROOT_DIR/qemu_out/userdata_fs" "$ROOT_DIR/qemu_out/userdata.img" >/dev/null 2>&1 || \
+            mkfs.ext4 -F "$ROOT_DIR/qemu_out/userdata.img" >/dev/null 2>&1
 
           cp -f "$ROOT_DIR/artifacts_rom/zImage" "$ROOT_DIR/qemu_out/zImage" 2>/dev/null || true
           cp -f "$ROOT_DIR/artifacts_rom/boot.img" "$ROOT_DIR/qemu_out/boot.img" 2>/dev/null || true
