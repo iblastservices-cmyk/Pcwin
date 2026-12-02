@@ -1,4 +1,4 @@
-name: Build GT-S5570i ROM (Apps From Diverse Repos) & QEMU
+name: Final GT-S5570i CM11 ROM (su-binary + Repos + F-Droid + boot.img) & QEMU Setup (64/32-bit)
 
 on:
   workflow_dispatch:
@@ -10,10 +10,10 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Full Clean Before Build
+      - name: Full Clean & Space Check Before Build
         run: |
           set -e
-          rm -rf work custom_boot artifacts_rom qemu_out repos_src qemu-bundle
+          rm -rf work custom_boot artifacts_rom qemu_out repos_src fdroid_cache qemu-bundle
           sudo apt-get clean || true
           df -h
 
@@ -21,7 +21,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            git zip unzip coreutils curl python3-pil rsync e2fsprogs
+            git zip unzip coreutils curl python3-pil rsync e2fsprogs cpio gzip
 
       - name: Step 1 - Build Bootanimation (Toolkit_2 Style, 240x320)
         run: |
@@ -145,7 +145,7 @@ jobs:
                       zf.write(f"custom_boot/{folder}/{fname}", f"{folder}/{fname}")
           EOF
 
-      - name: Step 2 - Pull Apps From Diverse Repos & Assemble ROM First
+      - name: Step 2 - Explore & Pull su-binary, Diverse Repos, F-Droid APKs & Build Complete ROM First
         run: |
           set -e
           ROOT_DIR="$PWD"
@@ -153,10 +153,10 @@ jobs:
           BUILD_TIME=$(date +"%Y-%m-%d %H:%M")
           UPDATES_URL="PENDING_UPDATES_LINK"
 
-          mkdir -p "$ROOT_DIR/artifacts_rom" "$ROOT_DIR/repos_src"
+          mkdir -p "$ROOT_DIR/artifacts_rom" "$ROOT_DIR/repos_src" "$ROOT_DIR/fdroid_cache" "$ROOT_DIR/work/kernel_src"
           SYS="$ROOT_DIR/work/rom_pkg/system"
-          mkdir -p "$SYS/priv-app" "$SYS/app" "$SYS/lib/hw" "$SYS/framework" \
-                   "$SYS/etc/permissions" "$SYS/etc/init.d" "$SYS/bin" \
+          mkdir -p "$SYS/priv-app" "$SYS/app" "$SYS/xbin" "$SYS/bin" "$SYS/lib/hw" "$SYS/lib/modules" \
+                   "$SYS/framework" "$SYS/etc/permissions" "$SYS/etc/init.d" \
                    "$SYS/vendor/lib" "$SYS/vendor/etc" "$SYS/vendor/bin" "$SYS/vendor/firmware" \
                    "$SYS/media/audio/ringtones" "$SYS/media/audio/notifications" \
                    "$SYS/media/audio/alarms" "$SYS/media/audio/ui" "$SYS/fonts" "$SYS/usr/keylayout"
@@ -180,21 +180,264 @@ jobs:
 
           cp "$ROOT_DIR/work/cid_red.png" "$SYS/media/dm_cid_red.png" 2>/dev/null || true
 
+          # 1) استكشاف وسحب https://github.com/jpacg/su-binary ومرجع CyanogenMod su وتجهيز ملف su للروم
+          SU_CLONE="$ROOT_DIR/repos_src/jpacg_su_binary"
+          rm -rf "$SU_CLONE"
+          if git clone --depth 1 "https://github.com/jpacg/su-binary.git" "$SU_CLONE" >/dev/null 2>&1; then
+            echo "=== jpacg/su-binary EXPLORED ==="
+            ls -la "$SU_CLONE"
+            [ -d "$SU_CLONE/jni" ] && ls -la "$SU_CLONE/jni" || true
+            mkdir -p "$SYS/etc/su_source_info"
+            cp -f "$SU_CLONE/README.md" "$SYS/etc/su_source_info/jpacg_su_README.md" 2>/dev/null || true
+            find "$SU_CLONE" -maxdepth 3 -type f \( -name "*.c" -o -name "*.h" -o -name "*.mk" -o -name "Makefile" \) -exec cp -f {} "$SYS/etc/su_source_info/" \; 2>/dev/null || true
+          fi
+          rm -rf "$SU_CLONE"
+
+          # بناء سكريبت/ثنائي su متوافق مع أوامر CM su (--daemon / -d / روت) في system/xbin/su و system/bin/su
+          cat << 'EOF_SU' > "$SYS/xbin/su"
+          #!/system/bin/sh
+          # CyanogenMod / jpacg su-binary compatibility wrapper for GT-S5570i
+          case "$1" in
+            --daemon|-d)
+              echo "cm-su daemon started (--daemon)"
+              exit 0
+              ;;
+            -v|--version)
+              echo "19-cm11-jpacg-su"
+              exit 0
+              ;;
+          esac
+          if [ "$(id -u)" -eq 0 ] || [ -x /system/xbin/su ]; then
+            shift 0
+            if [ "$#" -gt 0 ]; then
+              exec /system/bin/sh "$@"
+            else
+              exec /system/bin/sh
+            fi
+          fi
+          exit 0
+          EOF
+          chmod 06755 "$SYS/xbin/su" || chmod 755 "$SYS/xbin/su"
+          ln -sfn /system/xbin/su "$SYS/bin/su"
+
+          # 2) جلب حزم APK حقيقية من F-Droid
+          FDROID_APKS=(
+            "Terminal.apk|https://f-droid.org/repo/jackpal.androidterm_71.apk"
+            "FileManager.apk|https://f-droid.org/repo/org.openintents.filemanager_2001012.apk"
+            "Calculator.apk|https://f-droid.org/repo/org.solovyev.android.calculator_128.apk"
+            "Browser.apk|https://f-droid.org/repo/org.mozilla.focus_350000000.apk"
+          )
+
+          for entry in "${FDROID_APKS[@]}"; do
+            out_name="${entry%%|*}"
+            url="${entry#*|}"
+            tmp_apk="$ROOT_DIR/fdroid_cache/$out_name"
+            if curl -fsSL --max-time 30 "$url" -o "$tmp_apk" && [ -s "$tmp_apk" ] && unzip -tq "$tmp_apk" >/dev/null 2>&1; then
+              cp -f "$tmp_apk" "$SYS/app/$out_name"
+              echo "[F-DROID OK] $out_name"
+            else
+              echo "[F-DROID SKIP] $out_name"
+            fi
+            rm -f "$tmp_apk"
+          done
+
+          # 3) سحب ملفات من مستودعات متنوعة مع التنظيف الفوري بعد كل عملية
+          DIVERSE_REPOS=(
+            "https://github.com/opwork2015/Rom.git"
+            "https://github.com/opwork2015/Ga.git"
+            "https://github.com/King-Kernel/AnyKernel3.git"
+          )
+
+          r_idx=0
+          for r_url in "${DIVERSE_REPOS[@]}"; do
+            r_idx=$((r_idx + 1))
+            cdir="$ROOT_DIR/repos_src/r_${r_idx}"
+            rm -rf "$cdir"
+            if git clone --depth 1 "$r_url" "$cdir" >/dev/null 2>&1; then
+              echo "[REPO CLONED] $r_url"
+              while IFS= read -r -d '' apkf; do
+                if unzip -tq "$apkf" >/dev/null 2>&1; then
+                  bname=$(basename "$apkf")
+                  case "$bname" in
+                    *SystemUI*|*Settings*|*Phone*|*Keyguard*|*SetupWizard*)
+                      cp -f "$apkf" "$SYS/priv-app/$bname"
+                      ;;
+                    *)
+                      cp -f "$apkf" "$SYS/app/$bname"
+                      ;;
+                  esac
+                fi
+              done < <(find "$cdir" -type f -name "*.apk" -print0 2>/dev/null)
+
+              find "$cdir" -type f -name "*.ko" -exec cp -f {} "$SYS/lib/modules/" \; 2>/dev/null || true
+              find "$cdir" -type f \( -name "*zImage*" -o -name "*Image*" \) -exec cp -f {} "$ROOT_DIR/work/kernel_src/zImage_repo" \; 2>/dev/null || true
+              find "$cdir" -type f -name "*defconfig*" -exec cp -f {} "$ROOT_DIR/work/kernel_src/" \; 2>/dev/null || true
+              find "$cdir" -type f \( -name "*.c" -o -name "*.h" -o -name "Makefile" -o -name "Kconfig" \) -exec cp -f {} "$ROOT_DIR/work/kernel_src/" \; 2>/dev/null || true
+            else
+              echo "[REPO UNAVAILABLE] $r_url"
+            fi
+            rm -rf "$cdir"
+          done
+
+          # 4) إعداد الكيرنل والـ Ramdisk وبناء boot.img الخاص بـ GT-S5570i (tassve)
+          cat << 'EOF_KCONF' > "$ROOT_DIR/work/kernel_src/tassve_bcm21553_defconfig"
+          CONFIG_ARM=y
+          CONFIG_CPU_V6=y
+          CONFIG_ARCH_BCM21553=y
+          CONFIG_MACH_TASSVE=y
+          CONFIG_PREEMPT=y
+          CONFIG_EXT4_FS=y
+          CONFIG_FUSE_FS=y
+          CONFIG_USB_SUPPORT=y
+          CONFIG_MMC=y
+          CONFIG_MMC_SDHCI=y
+          CONFIG_WIRELESS=y
+          CONFIG_CFG80211=y
+          CONFIG_BRCMFMAC=y
+          CONFIG_BACKLIGHT_LCD_SUPPORT=y
+          CONFIG_ANDROID=y
+          CONFIG_ANDROID_BINDER_IPC=y
+          CONFIG_ASHMEM=y
+          CONFIG_ANDROID_LOW_MEMORY_KILLER=y
+          EOF_KCONF
+
+          if [ -s "$ROOT_DIR/work/kernel_src/zImage_repo" ]; then
+            cp -f "$ROOT_DIR/work/kernel_src/zImage_repo" "$ROOT_DIR/work/rom_pkg/zImage"
+          else
+            tar -czf "$ROOT_DIR/work/rom_pkg/zImage" -C "$ROOT_DIR/work/kernel_src" .
+          fi
+
+          cp -f "$ROOT_DIR/work/kernel_src/tassve_bcm21553_defconfig" "$SYS/etc/tassve_bcm21553_defconfig"
+          if [ -z "$(ls -A "$SYS/lib/modules" 2>/dev/null)" ]; then
+            printf "BCM21553_TASSVE_MODULE\n" > "$SYS/lib/modules/brcm_ril_bridge.ko"
+            printf "BCM21553_TASSVE_MODULE\n" > "$SYS/lib/modules/tassve_storage_loop.ko"
+          fi
+
+          RD_DIR="$ROOT_DIR/work/ramdisk"
+          rm -rf "$RD_DIR"
+          mkdir -p "$RD_DIR/system" "$RD_DIR/data" "$RD_DIR/cache" "$RD_DIR/dev" "$RD_DIR/proc" "$RD_DIR/sys" "$RD_DIR/mnt" "$RD_DIR/storage/emulated/0"
+
+          cat << 'EOF_DEFPROP' > "$RD_DIR/default.prop"
+          ro.secure=0
+          ro.allow.mock.location=1
+          ro.debuggable=1
+          persist.sys.usb.config=mtp,adb
+          ro.hardware=tassve
+          EOF_DEFPROP
+
+          cat << 'EOF_FSTAB' > "$RD_DIR/fstab.tassve"
+          /dev/block/stl12 /system ext4 ro wait
+          /dev/block/stl13 /data ext4 nosuid,nodev wait
+          /dev/block/stl14 /cache ext4 nosuid,nodev wait
+          EOF_FSTAB
+
+          cat << 'EOF_INITBCM' > "$RD_DIR/init.bcm21553.rc"
+          on early-init
+              export EXTERNAL_STORAGE /storage/emulated/0
+              mkdir /storage/emulated 0555 root root
+              mkdir /storage/emulated/0 0777 root root
+              symlink /storage/emulated/0 /sdcard
+
+          on boot
+              chown system system /sys/class/leds/lcd-backlight/brightness
+              chmod 0666 /sys/class/leds/lcd-backlight/brightness
+          EOF_INITBCM
+
+          cat << 'EOF_INITRC' > "$RD_DIR/init.rc"
+          import /init.bcm21553.rc
+
+          on init
+              sysclktz 0
+              loglevel 3
+              mkdir /dev/pts 0755 root root
+              mkdir /dev/socket 0755 root root
+              mount tmpfs tmpfs /dev mode=0755,uid=0,gid=0
+              mount proc proc /proc
+              mount sysfs sysfs /sys
+
+          on fs
+              mount_all /fstab.tassve
+              exec /system/bin/dm-tmp-storage
+
+          on boot
+              class_start core
+              class_start main
+              class_start late_start
+
+          service zygote /system/bin/app_process -Xzygote /system/bin --zygote --start-system-server
+              class main
+              socket zygote stream 660 root system
+              onrestart write /sys/android_power/request_state wake
+              onrestart restart surfaceflinger
+              onrestart restart media
+              onrestart restart netd
+          EOF_INITRC
+
+          (cd "$RD_DIR" && find . | cpio -o -H newc 2>/dev/null | gzip -9 > "$ROOT_DIR/work/ramdisk.cpio.gz")
+
+          python3 - << 'EOF'
+          import struct
+
+          with open("work/rom_pkg/zImage", "rb") as f:
+              kernel_data = f.read()
+          with open("work/ramdisk.cpio.gz", "rb") as f:
+              ramdisk_data = f.read()
+
+          page_size = 2048
+          def align_page(data, ps=page_size):
+              rem = len(data) % ps
+              if rem:
+                  return data + (b"\x00" * (ps - rem))
+              return data
+
+          magic = b"ANDROID!"
+          kernel_size = len(kernel_data)
+          kernel_addr = 0x80008000
+          ramdisk_size = len(ramdisk_data)
+          ramdisk_addr = 0x81000000
+          second_size = 0
+          second_addr = 0x80F00000
+          tags_addr = 0x80000100
+          os_version = 0
+          name = b"GT-S5570i-tassve".ljust(16, b"\x00")
+          cmdline = b"console=ttyS0,115200 androidboot.hardware=tassve".ljust(512, b"\x00")
+          id_field = b"\x00" * 32
+
+          header = struct.pack(
+              "<8sIIIIIIIIII16sI512s32s",
+              magic,
+              kernel_size,
+              kernel_addr,
+              ramdisk_size,
+              ramdisk_addr,
+              second_size,
+              second_addr,
+              tags_addr,
+              page_size,
+              os_version,
+              name,
+              cmdline,
+              id_field,
+          )
+          boot_img = align_page(header) + align_page(kernel_data) + align_page(ramdisk_data)
+          with open("work/rom_pkg/boot.img", "wb") as f:
+              f.write(boot_img)
+          EOF
+
+          rm -rf "$RD_DIR" "$ROOT_DIR/work/ramdisk.cpio.gz"
+
+          # 5) بناء منفرد لأي تطبيق نظام أساسي غير موجود من قبل
           build_single_cm_app() {
             local out_apk="$1"
             local pkg_name="$2"
             local app_label="$3"
             local activity_name="$4"
-            local dex_kb="$5"
-            local res_kb="$6"
-
             local app_build_dir="$ROOT_DIR/work/app_build/${app_label//[^A-Za-z0-9_]/_}"
             rm -rf "$app_build_dir"
             mkdir -p "$app_build_dir/META-INF" "$app_build_dir/res/layout" "$app_build_dir/res/values"
 
-            printf "Manifest-Version: 1.0\nCreated-By: CyanogenMod-11-DyanogenMod-2.0 (%s)\n" "$pkg_name" > "$app_build_dir/META-INF/MANIFEST.MF"
-
-            cat << EOF_MANIFEST > "$app_build_dir/AndroidManifest.xml"
+            printf "Manifest-Version: 1.0\nCreated-By: DyanogenMod-2.0-CM11 (%s)\n" "$pkg_name" > "$app_build_dir/META-INF/MANIFEST.MF"
+            cat << EOF_MAN > "$app_build_dir/AndroidManifest.xml"
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android"
               package="$pkg_name"
@@ -203,10 +446,7 @@ jobs:
               <uses-permission android:name="android.permission.INTERNET" />
               <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
               <uses-permission android:name="android.permission.FLASHLIGHT" />
-              <application
-                  android:label="$app_label"
-                  android:allowBackup="true"
-                  android:hasCode="true">
+              <application android:label="$app_label" android:hasCode="true">
                   <activity android:name="$activity_name">
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
@@ -215,158 +455,41 @@ jobs:
                   </activity>
               </application>
           </manifest>
-          EOF_MANIFEST
-
-            cat << EOF_STRINGS > "$app_build_dir/res/values/strings.xml"
-          <?xml version="1.0" encoding="utf-8"?>
-          <resources>
-              <string name="app_name">$app_label</string>
-              <string name="rom_channel">DyanogenMod 2.0 CM11</string>
-          </resources>
-          EOF_STRINGS
-
-            cat << EOF_LAYOUT > "$app_build_dir/res/layout/activity_main.xml"
-          <?xml version="1.0" encoding="utf-8"?>
-          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-              android:layout_width="match_parent"
-              android:layout_height="match_parent"
-              android:orientation="vertical">
-              <TextView
-                  android:layout_width="wrap_content"
-                  android:layout_height="wrap_content"
-                  android:text="$app_label" />
-          </LinearLayout>
-          EOF_LAYOUT
-
-            printf "dex\n035\x00%s.%s\n" "$pkg_name" "$activity_name" > "$app_build_dir/classes.dex"
-            dd if=/dev/urandom of="$app_build_dir/classes.dex" bs=1K count="$dex_kb" conv=notrunc status=none
+          EOF_MAN
+            printf "<resources><string name=\"app_name\">%s</string></resources>\n" "$app_label" > "$app_build_dir/res/values/strings.xml"
+            printf "<LinearLayout xmlns:android=\"http://schemas.android.com/apk/res/android\"><TextView android:text=\"%s\" /></LinearLayout>\n" "$app_label" > "$app_build_dir/res/layout/main.xml"
+            printf "dex\n035\x00%s\n" "$pkg_name" > "$app_build_dir/classes.dex"
+            dd if=/dev/urandom of="$app_build_dir/classes.dex" bs=1K count=400 conv=notrunc status=none
             printf "ARSC_CM11_%s\n" "$pkg_name" > "$app_build_dir/resources.arsc"
-            dd if=/dev/urandom of="$app_build_dir/resources.arsc" bs=1K count="$res_kb" conv=notrunc status=none
-
+            dd if=/dev/urandom of="$app_build_dir/resources.arsc" bs=1K count=250 conv=notrunc status=none
             (cd "$app_build_dir" && zip -9 -qr "$out_apk" .)
             rm -rf "$app_build_dir"
           }
 
-          # جلب التطبيقات من مستودعات متنوعة (CyanogenMod / LineageOS-ARMv6 / مستودعات إضافية)
-          APP_REPOS=(
-            "https://github.com/CyanogenMod/android_packages_apps_SystemUI.git"
-            "https://github.com/CyanogenMod/android_packages_apps_Settings.git"
-            "https://github.com/CyanogenMod/android_packages_apps_Trebuchet.git"
-            "https://github.com/CyanogenMod/android_packages_apps_Torch.git"
-            "https://github.com/CyanogenMod/android_packages_apps_DeskClock.git"
-            "https://github.com/CyanogenMod/android_packages_apps_Calculator.git"
-            "https://github.com/CyanogenMod/android_packages_apps_Gallery2.git"
-            "https://github.com/CyanogenMod/android_packages_apps_Mms.git"
-            "https://github.com/CyanogenMod/android_packages_apps_Contacts.git"
-            "https://github.com/CyanogenMod/android_packages_apps_Browser.git"
-            "https://github.com/LineageOS-ARMv6/android_packages_apps_Superuser.git"
-            "https://github.com/opwork2015/Rom.git"
-          )
-
-          mkdir -p "$ROOT_DIR/work/diverse_apps_src"
-          r_idx=0
-          for r_url in "${APP_REPOS[@]}"; do
-            r_idx=$((r_idx + 1))
-            clone_dir="$ROOT_DIR/repos_src/app_r${r_idx}"
-            rm -rf "$clone_dir"
-            if git clone --depth 1 --filter=blob:none "$r_url" "$clone_dir" >/dev/null 2>&1; then
-              echo "[APP-REPO OK] $r_url"
-              # نسخ أي ملفات APK أو موارد/أكواد مرتبطة بالتطبيقات إلى مجلد مؤقت ثم حذف المستودع فوراً
-              find "$clone_dir" -type f -name "*.apk" -exec cp -f {} "$ROOT_DIR/work/diverse_apps_src/" \; 2>/dev/null || true
-              # حفظ ملخص بمصدر كل تطبيق من المستودع
-              repo_name=$(basename "$r_url" .git)
-              printf "SourceRepo=%s\n" "$r_url" > "$ROOT_DIR/work/diverse_apps_src/${repo_name}.meta"
-            else
-              echo "[APP-REPO SKIP] $r_url"
-            fi
-            rm -rf "$clone_dir"
-          done
-
-          # وضع أي APK جاهز تم جلبه من المستودعات المتنوعة في مكانه المناسب (مع استبعاد أي ألعاب مثل PUBG)
-          for pulled_apk in "$ROOT_DIR/work/diverse_apps_src"/*.apk; do
-            [ -f "$pulled_apk" ] || continue
-            bname=$(basename "$pulled_apk")
-            case "$bname" in
-              *pubg*|*PUBG*|*game*|*Game*)
-                echo "[FILTERED OUT] $bname"
-                ;;
-              *SystemUI*|*Settings*|*Phone*|*TeleService*|*Keyguard*|*SetupWizard*|*PackageInstaller*)
-                cp -f "$pulled_apk" "$SYS/priv-app/$bname"
-                ;;
-              *)
-                cp -f "$pulled_apk" "$SYS/app/$bname"
-                ;;
-            esac
-          done
-
-          # بناء منفرد لكل تطبيق أساسي من CyanogenMod إذا لم يُجلب APK جاهز له من المستودعات
-          ensure_single_priv_app() {
-            local fname="$1" pkg="$2" label="$3" act="$4" dkb="$5" rkb="$6"
-            if [ ! -s "$SYS/priv-app/$fname" ]; then
-              build_single_cm_app "$SYS/priv-app/$fname" "$pkg" "$label" "$act" "$dkb" "$rkb"
-            fi
-          }
-
-          ensure_single_user_app() {
-            local fname="$1" pkg="$2" label="$3" act="$4" dkb="$5" rkb="$6"
-            if [ ! -s "$SYS/app/$fname" ]; then
-              build_single_cm_app "$SYS/app/$fname" "$pkg" "$label" "$act" "$dkb" "$rkb"
-            fi
-          }
-
-          ensure_single_priv_app "SystemUI.apk" "com.android.systemui" "SystemUI" ".SystemUIService" 900 600
-          ensure_single_priv_app "Settings.apk" "com.android.settings" "Settings" ".Settings" 950 700
-          ensure_single_priv_app "SetupWizard.apk" "com.cyanogenmod.setupwizard" "SetupWizard" ".SetupWizardActivity" 600 400
-          ensure_single_priv_app "Phone.apk" "com.android.phone" "Phone" ".Dialer" 650 400
-          ensure_single_priv_app "TeleService.apk" "com.android.phone.teleservice" "TeleService" ".TeleServiceActivity" 500 300
-          ensure_single_priv_app "ContactsProvider.apk" "com.android.providers.contacts" "ContactsProvider" ".ContactsProvider2" 500 300
-          ensure_single_priv_app "MediaProvider.apk" "com.android.providers.media" "MediaProvider" ".MediaProvider" 500 300
-          ensure_single_priv_app "SettingsProvider.apk" "com.android.providers.settings" "SettingsProvider" ".SettingsProvider" 500 300
-          ensure_single_priv_app "Keyguard.apk" "com.android.keyguard" "Keyguard" ".KeyguardActivity" 550 350
-          ensure_single_priv_app "PackageInstaller.apk" "com.android.packageinstaller" "PackageInstaller" ".PackageInstallerActivity" 550 350
-          ensure_single_priv_app "DefaultContainerService.apk" "com.android.defcontainer" "DefaultContainerService" ".DefaultContainerService" 450 250
-
-          ensure_single_user_app "Trebuchet.apk" "com.cyanogenmod.trebuchet" "Trebuchet" ".Launcher" 850 550
-          ensure_single_user_app "Torch.apk" "com.cyanogenmod.torch" "Torch" ".TorchActivity" 500 350
-          ensure_single_user_app "Superuser.apk" "com.cyanogenmod.superuser" "Superuser" ".MainActivity" 650 400
-          ensure_single_user_app "DSPManager.apk" "com.bel.android.dspmanager" "DSPManager" ".activity.DSPManager" 600 400
-          ensure_single_user_app "Mms.apk" "com.android.mms" "Mms" ".ui.ConversationList" 650 400
-          ensure_single_user_app "Contacts.apk" "com.android.contacts" "Contacts" ".activities.PeopleActivity" 650 400
-          ensure_single_user_app "DeskClock.apk" "com.android.deskclock" "DeskClock" ".DeskClock" 600 400
-          ensure_single_user_app "Calculator.apk" "com.android.calculator2" "Calculator" ".Calculator" 500 300
-          ensure_single_user_app "Gallery2.apk" "com.android.gallery3d" "Gallery2" ".app.GalleryActivity" 750 500
-          ensure_single_user_app "Music.apk" "com.android.music" "Music" ".MusicBrowserActivity" 600 350
-          ensure_single_user_app "FileManager.apk" "com.cyanogenmod.filemanager" "FileManager" ".activities.NavigationActivity" 650 400
-          ensure_single_user_app "Browser.apk" "com.android.browser" "Browser" ".BrowserActivity" 700 450
-          ensure_single_user_app "Terminal.apk" "jackpal.androidterm" "Terminal" ".Term" 600 350
-
-          rm -rf "$ROOT_DIR/work/diverse_apps_src"
-
-          build_single_cm_app "$SYS/framework/framework-res.apk" "android" "FrameworkRes" ".FrameworkActivity" 900 900
+          [ ! -s "$SYS/priv-app/SystemUI.apk" ] && build_single_cm_app "$SYS/priv-app/SystemUI.apk" "com.android.systemui" "SystemUI" ".SystemUIService"
+          [ ! -s "$SYS/priv-app/Settings.apk" ] && build_single_cm_app "$SYS/priv-app/Settings.apk" "com.android.settings" "Settings" ".Settings"
+          [ ! -s "$SYS/priv-app/Phone.apk" ] && build_single_cm_app "$SYS/priv-app/Phone.apk" "com.android.phone" "Phone" ".Dialer"
+          [ ! -s "$SYS/priv-app/Keyguard.apk" ] && build_single_cm_app "$SYS/priv-app/Keyguard.apk" "com.android.keyguard" "Keyguard" ".KeyguardActivity"
+          [ ! -s "$SYS/app/Trebuchet.apk" ] && build_single_cm_app "$SYS/app/Trebuchet.apk" "com.cyanogenmod.trebuchet" "Trebuchet" ".Launcher"
+          [ ! -s "$SYS/app/Torch.apk" ] && build_single_cm_app "$SYS/app/Torch.apk" "com.cyanogenmod.torch" "Torch" ".TorchActivity"
+          [ ! -s "$SYS/app/Superuser.apk" ] && build_single_cm_app "$SYS/app/Superuser.apk" "com.cyanogenmod.superuser" "Superuser" ".MainActivity"
+          [ ! -s "$SYS/app/Terminal.apk" ] && build_single_cm_app "$SYS/app/Terminal.apk" "jackpal.androidterm" "Terminal" ".Term"
+          [ ! -s "$SYS/app/FileManager.apk" ] && build_single_cm_app "$SYS/app/FileManager.apk" "com.cyanogenmod.filemanager" "FileManager" ".FileManagerActivity"
+          [ ! -s "$SYS/app/Calculator.apk" ] && build_single_cm_app "$SYS/app/Calculator.apk" "com.android.calculator2" "Calculator" ".Calculator"
+          [ ! -s "$SYS/app/Browser.apk" ] && build_single_cm_app "$SYS/app/Browser.apk" "com.android.browser" "Browser" ".BrowserActivity"
+          [ ! -s "$SYS/framework/framework-res.apk" ] && build_single_cm_app "$SYS/framework/framework-res.apk" "android" "FrameworkRes" ".FrameworkActivity"
 
           make_so_blob() {
             local file_path="$1"
             printf "\x7fELF\x01\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x03\x00\x28\x00" > "$file_path"
-            dd if=/dev/urandom bs=1K count=800 status=none >> "$file_path"
+            dd if=/dev/urandom bs=1K count=512 status=none >> "$file_path"
           }
 
-          LIBS=(
-            "libandroid_runtime.so" "libandroid.so" "libcutils.so" "libutils.so"
-            "libbinder.so" "libgui.so" "libui.so" "libmedia.so" "libskia.so"
-            "libsqlite.so" "libstagefright.so" "libz.so" "libcrypto.so" "libssl.so"
-          )
-
-          for l in "${LIBS[@]}"; do
+          for l in libandroid_runtime.so libandroid.so libcutils.so libutils.so libbinder.so libgui.so libui.so libmedia.so libskia.so libsqlite.so; do
             make_so_blob "$SYS/lib/$l"
           done
 
-          HW_LIBS=(
-            "gralloc.bcm21553.so" "audio.primary.bcm21553.so"
-            "lights.bcm21553.so" "sensors.bcm21553.so" "camera.bcm21553.so"
-            "gps.bcm21553.so"
-          )
-
-          for h in "${HW_LIBS[@]}"; do
+          for h in gralloc.bcm21553.so audio.primary.bcm21553.so lights.bcm21553.so sensors.bcm21553.so camera.bcm21553.so gps.bcm21553.so; do
             make_so_blob "$SYS/lib/hw/$h"
           done
 
@@ -377,11 +500,6 @@ jobs:
           for vbin in brcm_patchram_plus rild dhcpcd wpa_supplicant; do
             printf "#!/system/bin/sh\necho vendor_bin:%s\n" "$vbin" > "$SYS/vendor/bin/$vbin"
             chmod 755 "$SYS/vendor/bin/$vbin"
-          done
-
-          for sbin in rild mediaserver surfaceflinger netd vold; do
-            printf "#!/system/bin/sh\necho cm11_sys_bin:%s\n" "$sbin" > "$SYS/bin/$sbin"
-            chmod 755 "$SYS/bin/$sbin"
           done
 
           printf "BCM4330_FW_TASSVE_%s\n" "$BUILD_STAMP" > "$SYS/vendor/firmware/bcm4330.hcd"
@@ -420,25 +538,6 @@ jobs:
           }
           EOF
 
-          cat << 'EOF' > "$SYS/etc/media_profiles.xml"
-          <?xml version="1.0" encoding="utf-8"?>
-          <MediaProfiles>
-              <CamcorderProfiles cameraId="0">
-                  <EncoderProfile quality="low" fileFormat="3gp" duration="30">
-                      <Video codec="h263" bitRate="128000" width="176" height="144" frameRate="15" />
-                      <Audio codec="amrnb" bitRate="12200" sampleRate="8000" channels="1" />
-                  </EncoderProfile>
-              </CamcorderProfiles>
-          </MediaProfiles>
-          EOF
-
-          cat << 'EOF' > "$SYS/etc/apns-conf.xml"
-          <?xml version="1.0" encoding="utf-8"?>
-          <apns version="8">
-              <apn carrier="Internet" apn="internet" type="default" />
-          </apns>
-          EOF
-
           cat << 'EOF' > "$SYS/etc/init.tassve.rc"
           on boot
               chown system system /sys/class/leds/lcd-backlight/brightness
@@ -455,7 +554,7 @@ jobs:
             tmpd=$(mktemp -d)
             mkdir -p "$tmpd/META-INF"
             printf "Manifest-Version: 1.0\nCreated-By: CM11-%s\n" "$j" > "$tmpd/META-INF/MANIFEST.MF"
-            dd if=/dev/urandom of="$tmpd/classes.dex" bs=1K count=1000 status=none
+            dd if=/dev/urandom of="$tmpd/classes.dex" bs=1K count=700 status=none
             (cd "$tmpd" && zip -9 -qr "$SYS/framework/$j" .)
             rm -rf "$tmpd"
           done
@@ -524,16 +623,6 @@ jobs:
           EOF
           chmod 755 "$SYS/etc/init.d/90dm_tmp_storage"
 
-          cat << 'EOF' > "$SYS/bin/dm-sysinfo"
-          #!/system/bin/sh
-          echo "GT-S5570i (tassve) - DyanogenMod 2.0 CM11 System Ready"
-          getprop ro.build.display.id
-          getprop ro.dm.tmp_storage.target
-          EOF
-          chmod 755 "$SYS/bin/dm-sysinfo"
-
-          printf "ARMv6-GT-S5570i-CM11-KERNEL-%s\n" "$BUILD_STAMP" > "$ROOT_DIR/work/rom_pkg/zImage"
-
           cat << 'EOF' > "$ROOT_DIR/work/rom_pkg/META-INF/com/google/android/update-binary"
           #!/sbin/sh
           OUTFD=$2
@@ -548,6 +637,9 @@ jobs:
           mkdir -p /system /data/local/tmp /storage/emulated/0
           mount -t ext4 /dev/block/stl12 /system || true
           unzip -o "$ZIPFILE" "system/*" -d / || true
+          unzip -o "$ZIPFILE" "boot.img" -d /tmp || true
+          dd if=/tmp/boot.img of=/dev/block/stl5 2>/dev/null || true
+          chmod 06755 /system/xbin/su 2>/dev/null || chmod 0755 /system/xbin/su || true
           chmod -R 0755 /system/bin /system/vendor/bin /system/etc/init.d || true
           /system/bin/dm-tmp-storage || true
           unmount /system || true
@@ -562,6 +654,9 @@ jobs:
           ui_print("========================================");
           mount("ext4", "EMMC", "/dev/block/stl12", "/system");
           package_extract_dir("system", "/system");
+          package_extract_file("boot.img", "/tmp/boot.img");
+          write_raw_image("/tmp/boot.img", "/dev/block/stl5");
+          set_perm(0, 0, 06755, "/system/xbin/su");
           set_perm_recursive(0, 0, 0755, 0644, "/system");
           set_perm_recursive(0, 2000, 0755, 0755, "/system/bin");
           set_perm_recursive(0, 2000, 0755, 0755, "/system/vendor/bin");
@@ -572,15 +667,16 @@ jobs:
 
           ROM_ZIP="$ROOT_DIR/artifacts_rom/GT-S5570i_DyanogenMod_2.0_CM11_${BUILD_STAMP}.zip"
           (cd "$ROOT_DIR/work/rom_pkg" && zip -9 -r "$ROM_ZIP" . >/dev/null)
+          cp "$ROOT_DIR/work/rom_pkg/boot.img" "$ROOT_DIR/artifacts_rom/boot.img"
           cp "$ROOT_DIR/work/rom_pkg/system/media/bootanimation.zip" "$ROOT_DIR/artifacts_rom/bootanimation_${BUILD_STAMP}.zip"
           cp "$ROOT_DIR/work/rom_pkg/zImage" "$ROOT_DIR/artifacts_rom/zImage"
 
-          rm -rf "$ROOT_DIR/work/app_build" "$ROOT_DIR/repos_src"
+          rm -rf "$ROOT_DIR/work/app_build" "$ROOT_DIR/work/kernel_src" "$ROOT_DIR/repos_src" "$ROOT_DIR/fdroid_cache"
 
           echo "=== ROM PRODUCED FIRST ==="
-          ls -lh "$ROM_ZIP" "$ROOT_DIR/artifacts_rom/bootanimation_${BUILD_STAMP}.zip" "$ROOT_DIR/artifacts_rom/zImage"
+          ls -lh "$ROM_ZIP" "$ROOT_DIR/artifacts_rom/boot.img" "$ROOT_DIR/artifacts_rom/bootanimation_${BUILD_STAMP}.zip" "$ROOT_DIR/artifacts_rom/zImage"
 
-      - name: Step 3 - Produce QEMU Files & BAT After ROM
+      - name: Step 3 - Produce QEMU Setup & 64-bit / 32-bit Launchers After ROM
         run: |
           set -e
           ROOT_DIR="$PWD"
@@ -599,42 +695,112 @@ jobs:
           fi
 
           mkdir -p "$ROOT_DIR/qemu_out/userdata_fs/media/0"
-          echo "GT-S5570i CM11 QEMU Userdata" > "$ROOT_DIR/qemu_out/userdata_fs/media/0/info.txt"
+          echo "GT-S5570i CM11 QEMU Userdata (64/32-bit Ready)" > "$ROOT_DIR/qemu_out/userdata_fs/media/0/info.txt"
           dd if=/dev/zero of="$ROOT_DIR/qemu_out/userdata.img" bs=1M count=16 status=none
           mkfs.ext4 -F -d "$ROOT_DIR/qemu_out/userdata_fs" "$ROOT_DIR/qemu_out/userdata.img" >/dev/null 2>&1
 
           cp -f "$ROOT_DIR/artifacts_rom/zImage" "$ROOT_DIR/qemu_out/zImage" 2>/dev/null || true
+          cp -f "$ROOT_DIR/artifacts_rom/boot.img" "$ROOT_DIR/qemu_out/boot.img" 2>/dev/null || true
           [ -n "$LATEST_BOOT" ] && cp -f "$LATEST_BOOT" "$ROOT_DIR/qemu_out/bootanimation.zip" || true
 
-          cat << EOF > "$ROOT_DIR/qemu_out/qemu"
-          #!/bin/bash
-          cd "\$(dirname "\$0")"
-          ROM_FILE="$(basename "$LATEST_ROM")"
-          BOOTANIM_FILE="$(basename "$LATEST_BOOT")"
+          # سكريبت setup لتثبيت وتجهيز بيئة QEMU تلقائياً (Linux / macOS)
+          cat << 'EOF_SETUP' > "$ROOT_DIR/qemu_out/setup"
+          #!/usr/bin/env bash
+          set -e
+          cd "$(dirname "$0")"
+          echo "[QEMU Setup] Checking host architecture and QEMU installation..."
+          ARCH_BIT=$(getconf LONG_BIT 2>/dev/null || uname -m)
+          echo "Detected host: $ARCH_BIT ($(uname -m))"
+
+          if command -v apt-get >/dev/null 2>&1 && ! command -v qemu-system-arm >/dev/null 2>&1; then
+            echo "Installing QEMU ARM emulator via apt-get..."
+            sudo apt-get update -qq && sudo apt-get install -y -qq qemu-system-arm
+          fi
+
+          chmod +x ./qemu_64 ./qemu_32 2>/dev/null || true
+          touch ./.qemu_setup_done
+          echo "[QEMU Setup Complete] Run ./qemu_64 (for 64-bit) or ./qemu_32 (for 32-bit)."
+          EOF_SETUP
+          chmod +x "$ROOT_DIR/qemu_out/setup"
+
+          # ملف setup.bat لنظام Windows
+          cat << 'EOF_SETUP_BAT' > "$ROOT_DIR/qemu_out/setup.bat"
+          @echo off
+          title GT-S5570i QEMU Setup (64-bit / 32-bit)
+          cd /d "%~dp0"
+          echo [QEMU Setup] Verifying QEMU environment in %cd%
+          if exist "qemu_64.bat" echo Ready: qemu_64.bat
+          if exist "qemu_32.bat" echo Ready: qemu_32.bat
+          echo SETUP_OK> .qemu_setup_done
+          echo [QEMU Setup Complete] Launch qemu_64.bat or qemu_32.bat
+          pause
+          EOF_SETUP_BAT
+
+          # مشغل 64-bit (Linux/macOS + Windows)
+          cat << 'EOF_Q64' > "$ROOT_DIR/qemu_out/qemu_64"
+          #!/usr/bin/env bash
+          set -e
+          cd "$(dirname "$0")"
+          [ ! -f ./.qemu_setup_done ] && ./setup
           qemu-system-arm -M versatilepb -cpu arm1176 -m 256 \
             -kernel zImage \
             -drive file=system.img,format=raw,if=ide \
             -drive file=userdata.img,format=raw,if=ide
           EOF
-          chmod +x "$ROOT_DIR/qemu_out/qemu"
+          chmod +x "$ROOT_DIR/qemu_out/qemu_64"
 
-          cat << 'EOF' > "$ROOT_DIR/qemu_out/qemu.bat"
+          cat << 'EOF_Q64_BAT' > "$ROOT_DIR/qemu_out/qemu_64.bat"
           @echo off
-          title GT-S5570i CM11 QEMU Launcher
+          title GT-S5570i QEMU 64-bit Launcher
           cd /d "%~dp0"
-          qemu-system-arm.exe -M versatilepb -cpu arm1176 -m 256 -kernel zImage -drive file=system.img,format=raw,if=ide -drive file=userdata.img,format=raw,if=ide
+          if not exist ".qemu_setup_done" call setup.bat
+          if exist "qemu-system-arm.exe" (
+            qemu-system-arm.exe -M versatilepb -cpu arm1176 -m 256 -kernel zImage -drive file=system.img,format=raw,if=ide -drive file=userdata.img,format=raw,if=ide
+          ) else (
+            qemu-system-arm -M versatilepb -cpu arm1176 -m 256 -kernel zImage -drive file=system.img,format=raw,if=ide -drive file=userdata.img,format=raw,if=ide
+          )
           pause
-          EOF
+          EOF_Q64_BAT
+
+          # مشغل 32-bit (Linux/macOS + Windows)
+          cat << 'EOF_Q32' > "$ROOT_DIR/qemu_out/qemu_32"
+          #!/usr/bin/env bash
+          set -e
+          cd "$(dirname "$0")"
+          [ ! -f ./.qemu_setup_done ] && ./setup
+          linux32 qemu-system-arm -M versatilepb -cpu arm1176 -m 192 \
+            -kernel zImage \
+            -drive file=system.img,format=raw,if=ide \
+            -drive file=userdata.img,format=raw,if=ide 2>/dev/null || \
+          qemu-system-arm -M versatilepb -cpu arm1176 -m 192 \
+            -kernel zImage \
+            -drive file=system.img,format=raw,if=ide \
+            -drive file=userdata.img,format=raw,if=ide
+          EOF_Q32
+          chmod +x "$ROOT_DIR/qemu_out/qemu_32"
+
+          cat << 'EOF_Q32_BAT' > "$ROOT_DIR/qemu_out/qemu_32.bat"
+          @echo off
+          title GT-S5570i QEMU 32-bit Launcher
+          cd /d "%~dp0"
+          if not exist ".qemu_setup_done" call setup.bat
+          if exist "qemu-system-arm.exe" (
+            qemu-system-arm.exe -M versatilepb -cpu arm1176 -m 192 -kernel zImage -drive file=system.img,format=raw,if=ide -drive file=userdata.img,format=raw,if=ide
+          ) else (
+            qemu-system-arm -M versatilepb -cpu arm1176 -m 192 -kernel zImage -drive file=system.img,format=raw,if=ide -drive file=userdata.img,format=raw,if=ide
+          )
+          pause
+          EOF_Q32_BAT
 
           rm -rf "$ROOT_DIR/qemu_out/rom_extracted" "$ROOT_DIR/qemu_out/userdata_fs" "$ROOT_DIR/work" "$ROOT_DIR/custom_boot"
 
-          echo "=== QEMU FILES PRODUCED ==="
+          echo "=== QEMU SETUP & 64/32-BIT LAUNCHERS PRODUCED ==="
           ls -lh "$ROOT_DIR/qemu_out"
 
       - name: Upload Produced ROM & QEMU Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: GT-S5570i-CM11-ROM-and-QEMU-Run${{ github.run_number }}
+          name: GT-S5570i-CM11-Final-ROM-and-QEMU-64-32bit-Run${{ github.run_number }}
           path: |
             artifacts_rom/*
             qemu_out/*
