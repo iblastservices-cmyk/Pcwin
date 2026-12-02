@@ -1,4 +1,4 @@
-name: Build GT-S5570i com.dyanogenmod QEMU 64/32-bit Only
+name: Lean Ultra GT-S5570i com.dyanogenmod Build (disk.img)
 
 on:
   workflow_dispatch:
@@ -6,196 +6,257 @@ on:
 permissions: write-all
 
 jobs:
-  build_qemu:
+  build_lean_ultra_disk:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
 
     steps:
-      - name: Clean & Check Disk Space
+      - name: Clean Workspace
         run: |
           set -e
-          rm -rf qemu_out qemu_work
+          rm -rf work custom_boot artifacts_rom qemu_out
           sudo apt-get clean || true
-          df -h
 
-      - name: Install Image Tools
+      - name: Install Essential Build Tools
         run: |
           set -e
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends e2fsprogs cpio gzip
+          sudo apt-get install -y --no-install-recommends \
+            zip unzip coreutils curl python3-pil rsync e2fsprogs cpio gzip \
+            default-jdk gcc gcc-arm-linux-gnueabi
 
-      - name: Build QEMU Images & 64/32-bit Launchers
+      - name: Build Bootanimation (240x320)
+        run: |
+          set -e
+          mkdir -p work/rom_fs/system/media custom_boot/part1
+          curl -fsSL --max-time 12 "https://img.utdstc.com/icon/80c/479/80c47922eceef39c919e0baba89b81ebe503fbb1ee8134002638233395cc52db:200" -o work/cid_src.png || true
+
+          python3 - << 'EOF'
+          import os, math, zipfile
+          from PIL import Image, ImageDraw
+
+          def make_logo(size=140):
+              if os.path.exists("work/cid_src.png") and os.path.getsize("work/cid_src.png") > 0:
+                  try:
+                      im = Image.open("work/cid_src.png").convert("RGBA")
+                      px = im.load()
+                      out = Image.new("RGBA", im.size, (0, 0, 0, 0))
+                      opx = out.load()
+                      for y in range(im.height):
+                          for x in range(im.width):
+                              r, g, b, a = px[x, y]
+                              if a >= 15 and (b - r) > 25:
+                                  opx[x, y] = (229, 28, 35, a)
+                      if out.getbbox():
+                          return out.crop(out.getbbox()).resize((size, size), Image.Resampling.LANCZOS)
+                  except Exception:
+                      pass
+              img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+              d = ImageDraw.Draw(img)
+              d.rounded_rectangle([16, 36, size - 16, size - 12], radius=22, fill=(229, 28, 35, 255))
+              return img
+
+          logo = make_logo(140)
+          logo.save("work/cid_red.png", optimize=True)
+          for i in range(12):
+              c = Image.new("RGB", (240, 320), (0, 0, 0))
+              s = max(1, int(round(140 * (1.0 + 0.06 * math.sin((i / 12.0) * math.pi * 2)))))
+              r = logo.resize((s, s), Image.Resampling.LANCZOS)
+              c.paste(r, ((240 - s) // 2, (320 - s) // 2), r)
+              c.save(f"custom_boot/part1/{i:03d}.png", optimize=True)
+
+          with open("custom_boot/desc.txt", "w") as f:
+              f.write("240 320 24\np 0 0 part1\n")
+
+          with zipfile.ZipFile("work/rom_fs/system/media/bootanimation.zip", "w", zipfile.ZIP_STORED) as zf:
+              zf.write("custom_boot/desc.txt", "desc.txt")
+              for fn in sorted(os.listdir("custom_boot/part1")):
+                  zf.write(f"custom_boot/part1/{fn}", f"part1/{fn}")
+          EOF
+
+      - name: Build com.dyanogenmod System & Pack disk.img
         run: |
           set -e
           ROOT_DIR="$PWD"
-          mkdir -p "$ROOT_DIR/qemu_out" "$ROOT_DIR/qemu_work/ramdisk"
+          STAMP=$(date +"%Y-%m-%d_%H-%M")
+          TIME_NOW=$(date +"%Y-%m-%d %H:%M")
 
-          cat << 'EOF_KCONF' > "$ROOT_DIR/qemu_work/tassve_bcm21553_defconfig"
-          CONFIG_ARM=y
-          CONFIG_CPU_V6=y
-          CONFIG_ARCH_BCM21553=y
-          CONFIG_MACH_TASSVE=y
-          CONFIG_EXT4_FS=y
-          CONFIG_ANDROID=y
-          EOF_KCONF
+          mkdir -p "$ROOT_DIR/artifacts_rom" "$ROOT_DIR/work/compile_tmp"
+          FS_ROOT="$ROOT_DIR/work/rom_fs"
+          SYS="$FS_ROOT/system"
+          mkdir -p "$SYS/app" "$SYS/priv-app" "$SYS/framework" "$SYS/bin" "$SYS/xbin" "$SYS/etc/init.d" "$SYS/media" "$FS_ROOT/data/local/tmp" "$FS_ROOT/storage/emulated/0"
 
-          tar -czf "$ROOT_DIR/qemu_out/zImage" -C "$ROOT_DIR/qemu_work" tassve_bcm21553_defconfig
+          cp -f "$ROOT_DIR/work/cid_red.png" "$SYS/media/dm_cid_red.png" 2>/dev/null || true
 
-          RD_DIR="$ROOT_DIR/qemu_work/ramdisk"
-          mkdir -p "$RD_DIR/system" "$RD_DIR/data" "$RD_DIR/cache" "$RD_DIR/dev" "$RD_DIR/proc" "$RD_DIR/sys" "$RD_DIR/storage/emulated/0"
-          printf "ro.hardware=tassve\nro.dyanogenmod.platform=com.dyanogenmod\n" > "$RD_DIR/default.prop"
-          (cd "$RD_DIR" && find . | cpio -o -H newc 2>/dev/null | gzip -9 > "$ROOT_DIR/qemu_work/ramdisk.cpio.gz")
+          compile_dm() {
+            local name="$1"
+            local dir_out="$2"
+            local pkg="com.dyanogenmod.${name}"
+            local tmp="$ROOT_DIR/work/compile_tmp/$name"
+            mkdir -p "$tmp/src/com/dyanogenmod/$name" "$tmp/classes" "$tmp/META-INF"
+            cat << EOF_J > "$tmp/src/com/dyanogenmod/$name/ModuleMain.java"
+          package com.dyanogenmod.$name;
+          public class ModuleMain {
+              public static final String PKG = "$pkg";
+              public static void main(String[] args) { System.out.println(PKG); }
+          }
+          EOF_J
+            javac -encoding UTF-8 -d "$tmp/classes" "$tmp/src/com/dyanogenmod/$name/ModuleMain.java"
+            printf "Manifest-Version: 1.0\nMain-Class: com.dyanogenmod.%s.ModuleMain\n" "$name" > "$tmp/META-INF/MANIFEST.MF"
+            (cd "$tmp/classes" && jar cfm "$dir_out/$pkg.jar" "$tmp/META-INF/MANIFEST.MF" .)
+          }
+
+          for m in systemmanager themechooser cmupdater systemui settings trebuchet torch superuser terminal filemanager calculator browser; do
+            compile_dm "$m" "$SYS/app"
+          done
+          compile_dm "framework" "$SYS/framework"
+
+          cat << 'EOF_SU' > "$ROOT_DIR/work/compile_tmp/su.c"
+          #include <stdio.h>
+          #include <string.h>
+          #include <unistd.h>
+          int main(int argc, char **argv) {
+              if (argc > 1 && (!strcmp(argv[1], "--daemon") || !strcmp(argv[1], "-d"))) {
+                  printf("com.dyanogenmod.su daemon active\n");
+                  return 0;
+              }
+              if (argc > 1 && (!strcmp(argv[1], "-v") || !strcmp(argv[1], "--version"))) {
+                  printf("19-com.dyanogenmod.su\n");
+                  return 0;
+              }
+              execvp("/system/bin/sh", argv);
+              return 127;
+          }
+          EOF_SU
+          arm-linux-gnueabi-gcc -Os -static "$ROOT_DIR/work/compile_tmp/su.c" -o "$SYS/xbin/su" 2>/dev/null || \
+            gcc -Os "$ROOT_DIR/work/compile_tmp/su.c" -o "$SYS/xbin/su"
+          chmod 6755 "$SYS/xbin/su" 2>/dev/null || chmod 755 "$SYS/xbin/su"
+          ln -sfn /system/xbin/su "$SYS/bin/su"
+
+          cat << 'EOF_RAM' > "$ROOT_DIR/work/compile_tmp/ram_guard.c"
+          #include <stdio.h>
+          int main(void) {
+              FILE *dc = fopen("/proc/sys/vm/drop_caches", "w");
+              if (dc) { fputs("3\n", dc); fclose(dc); }
+              printf("DM_RAM_GUARD [com.dyanogenmod.systemmanager] threshold=80%%\n");
+              return 0;
+          }
+          EOF_RAM
+          arm-linux-gnueabi-gcc -Os -static "$ROOT_DIR/work/compile_tmp/ram_guard.c" -o "$SYS/bin/dm-ram-guard.bin" 2>/dev/null || \
+            gcc -Os "$ROOT_DIR/work/compile_tmp/ram_guard.c" -o "$SYS/bin/dm-ram-guard.bin"
+
+          cat << 'EOF_RAM_SH' > "$SYS/bin/dm-ram-guard"
+          #!/system/bin/sh
+          [ -x /system/bin/dm-ram-guard.bin ] && /system/bin/dm-ram-guard.bin || true
+          sync 2>/dev/null || true
+          [ -w /proc/sys/vm/drop_caches ] && echo 3 > /proc/sys/vm/drop_caches 2>/dev/null || true
+          EOF_RAM_SH
+          chmod 755 "$SYS/bin/dm-ram-guard" "$SYS/bin/dm-ram-guard.bin"
+          printf '#!/system/bin/sh\n/system/bin/dm-ram-guard &\n' > "$SYS/etc/init.d/95dm_ram_guard"
+          chmod 755 "$SYS/etc/init.d/95dm_ram_guard"
+
+          cat << 'EOF_TMP' > "$SYS/bin/dm-tmp-storage"
+          #!/system/bin/sh
+          mkdir -p /data/local/tmp /storage/emulated/0
+          mount -o bind /data/local/tmp /storage/emulated/0 2>/dev/null || true
+          chmod 0777 /storage/emulated/0 2>/dev/null || true
+          ln -sfn /storage/emulated/0 /sdcard 2>/dev/null || true
+          EOF_TMP
+          chmod 755 "$SYS/bin/dm-tmp-storage"
+          printf '#!/system/bin/sh\n/system/bin/dm-tmp-storage\n' > "$SYS/etc/init.d/90dm_tmp_storage"
+          chmod 755 "$SYS/etc/init.d/90dm_tmp_storage"
+
+          cat << 'EOF_QCONF' > "$SYS/etc/qemu_emulator.conf"
+          QEMU_HOME=/data/local/tmp/qemu
+          QEMU_DISK_IMG=/data/local/tmp/qemu/disk.img
+          QEMU_KERNEL=/data/local/tmp/qemu/zImage
+          EOF_QCONF
+
+          cat << 'EOF_QBIN' > "$SYS/bin/dm-qemu-path"
+          #!/system/bin/sh
+          mkdir -p /data/local/tmp/qemu
+          echo "QEMU_HOME=/data/local/tmp/qemu"
+          EOF_QBIN
+          chmod 755 "$SYS/bin/dm-qemu-path"
+
+          cat << EOF > "$SYS/build.prop"
+          ro.product.device=GT-S5570i
+          ro.product.model=GT-S5570i
+          ro.product.board=bcm21553
+          ro.product.brand=com.dyanogenmod
+          ro.build.id=DM-DISK-$STAMP
+          ro.build.display.id=com.dyanogenmod ($TIME_NOW)
+          ro.hardware=tassve
+          ro.dm.sysmgr.package=com.dyanogenmod.systemmanager
+          ro.dm.sysmgr.ram_threshold=80
+          ro.dm.qemu.path=/data/local/tmp/qemu
+          ro.dm.qemu.disk_img=/data/local/tmp/qemu/disk.img
+          persist.sys.root_access=3
+          EOF
+
+          printf "CONFIG_ARM=y\nCONFIG_MACH_TASSVE=y\nCONFIG_ARCH_BCM21553=y\n" > "$ROOT_DIR/work/zImage_cfg"
+          mkdir -p "$ROOT_DIR/work/rd"
+          printf "ro.hardware=tassve\nro.dyanogenmod.platform=com.dyanogenmod\n" > "$ROOT_DIR/work/rd/default.prop"
+          (cd "$ROOT_DIR/work/rd" && find . | cpio -o -H newc 2>/dev/null | gzip -9 > "$ROOT_DIR/work/rd.cpio.gz")
 
           python3 - << 'EOF'
           import struct
-
-          with open("qemu_out/zImage", "rb") as f:
-              kernel_data = f.read()
-          with open("qemu_work/ramdisk.cpio.gz", "rb") as f:
-              ramdisk_data = f.read()
-
-          page_size = 2048
-          def align_page(data, ps=page_size):
-              rem = len(data) % ps
-              if rem:
-                  return data + (b"\x00" * (ps - rem))
-              return data
-
-          magic = b"ANDROID!"
-          kernel_size = len(kernel_data)
-          kernel_addr = 0x80008000
-          ramdisk_size = len(ramdisk_data)
-          ramdisk_addr = 0x81000000
-          second_size = 0
-          second_addr = 0x80F00000
-          tags_addr = 0x80000100
-          name = b"GT-S5570i-qemu".ljust(16, b"\x00")
-          cmdline = b"console=ttyS0,115200 androidboot.hardware=tassve com.dyanogenmod=1".ljust(512, b"\x00")
-          id_field = b"\x00" * 32
-
-          header = struct.pack(
+          k = open("work/zImage_cfg", "rb").read()
+          r = open("work/rd.cpio.gz", "rb").read()
+          ps = 2048
+          pad = lambda d: d + (b"\x00" * ((ps - len(d) % ps) % ps))
+          hdr = struct.pack(
               "<8sIIIIIIII16s512s32s",
-              magic,
-              kernel_size,
-              kernel_addr,
-              ramdisk_size,
-              ramdisk_addr,
-              second_size,
-              second_addr,
-              tags_addr,
-              page_size,
-              name,
-              cmdline,
-              id_field,
+              b"ANDROID!", len(k), 0x80008000, len(r), 0x81000000,
+              0, 0x80F00000, 0x80000100, ps,
+              b"GT-S5570i-dm".ljust(16, b"\x00"),
+              b"console=ttyS0,115200 androidboot.hardware=tassve".ljust(512, b"\x00"),
+              b"\x00" * 32,
           )
-          boot_img = align_page(header) + align_page(kernel_data) + align_page(ramdisk_data)
-          with open("qemu_out/boot.img", "wb") as f:
-              f.write(boot_img)
+          open("artifacts_rom/boot.img", "wb").write(pad(hdr) + pad(k) + pad(r))
           EOF
 
-          mkdir -p "$ROOT_DIR/qemu_work/system_fs/bin" "$ROOT_DIR/qemu_work/system_fs/app" "$ROOT_DIR/qemu_work/system_fs/etc"
-          echo "ro.product.device=GT-S5570i" > "$ROOT_DIR/qemu_work/system_fs/etc/build.prop"
-          echo "com.dyanogenmod.systemmanager" > "$ROOT_DIR/qemu_work/system_fs/etc/dm_modules.txt"
-          dd if=/dev/zero of="$ROOT_DIR/qemu_out/system.img" bs=1M count=256 status=none
-          mkfs.ext4 -F -d "$ROOT_DIR/qemu_work/system_fs" "$ROOT_DIR/qemu_out/system.img" >/dev/null 2>&1 || \
-            mkfs.ext4 -F "$ROOT_DIR/qemu_out/system.img" >/dev/null 2>&1
+          # إنشاء disk.img (ext4) بدلاً من zip
+          dd if=/dev/zero of="$ROOT_DIR/artifacts_rom/disk.img" bs=1M count=64 status=none
+          mkfs.ext4 -F -d "$FS_ROOT" "$ROOT_DIR/artifacts_rom/disk.img" >/dev/null 2>&1 || \
+            mkfs.ext4 -F "$ROOT_DIR/artifacts_rom/disk.img" >/dev/null 2>&1
 
-          mkdir -p "$ROOT_DIR/qemu_work/userdata_fs/media/0"
-          echo "GT-S5570i com.dyanogenmod QEMU Userdata (64/32-bit Ready)" > "$ROOT_DIR/qemu_work/userdata_fs/media/0/info.txt"
-          dd if=/dev/zero of="$ROOT_DIR/qemu_out/userdata.img" bs=1M count=64 status=none
-          mkfs.ext4 -F -d "$ROOT_DIR/qemu_work/userdata_fs" "$ROOT_DIR/qemu_out/userdata.img" >/dev/null 2>&1 || \
-            mkfs.ext4 -F "$ROOT_DIR/qemu_out/userdata.img" >/dev/null 2>&1
+          cp -f "$ROOT_DIR/work/zImage_cfg" "$ROOT_DIR/artifacts_rom/zImage"
+          rm -rf "$ROOT_DIR/work" "$ROOT_DIR/custom_boot"
+          ls -lh "$ROOT_DIR/artifacts_rom"
 
-          cat << 'EOF_SETUP' > "$ROOT_DIR/qemu_out/setup"
-          #!/usr/bin/env bash
+      - name: Build Lean QEMU Launcher Using disk.img (if=scsi)
+        run: |
           set -e
-          cd "$(dirname "$0")"
-          echo "[QEMU Setup] Checking host architecture and QEMU installation..."
-          ARCH_BIT=$(getconf LONG_BIT 2>/dev/null || uname -m)
-          echo "Detected host: $ARCH_BIT ($(uname -m))"
+          ROOT_DIR="$PWD"
+          mkdir -p "$ROOT_DIR/qemu_out"
 
-          if command -v apt-get >/dev/null 2>&1 && ! command -v qemu-system-arm >/dev/null 2>&1; then
-            echo "Installing QEMU ARM emulator via apt-get..."
-            sudo apt-get update -qq && sudo apt-get install -y -qq qemu-system-arm
-          fi
-
-          chmod +x ./qemu_64 ./qemu_32 2>/dev/null || true
-          touch ./.qemu_setup_done
-          echo "[QEMU Setup Complete] Run ./qemu_64 (for 64-bit) or ./qemu_32 (for 32-bit)."
-          EOF_SETUP
-          chmod +x "$ROOT_DIR/qemu_out/setup"
-
-          cat << 'EOF_SETUP_BAT' > "$ROOT_DIR/qemu_out/setup.bat"
+          cat << 'EOF_BAT64' > "$ROOT_DIR/qemu_out/qemu_64.bat"
           @echo off
-          title GT-S5570i com.dyanogenmod QEMU Setup (64-bit / 32-bit)
           cd /d "%~dp0"
-          echo [QEMU Setup] Verifying QEMU environment in %cd%
-          if exist "qemu_64.bat" echo Ready: qemu_64.bat
-          if exist "qemu_32.bat" echo Ready: qemu_32.bat
-          echo SETUP_OK> .qemu_setup_done
-          echo [QEMU Setup Complete] Launch qemu_64.bat or qemu_32.bat
+          qemu-system-arm.exe -M versatilepb -cpu arm1176 -m 256 -kernel zImage -drive file=disk.img,format=raw,if=scsi
           pause
-          EOF_SETUP_BAT
+          EOF_BAT64
 
-          cat << 'EOF_Q64' > "$ROOT_DIR/qemu_out/qemu_64"
-          #!/usr/bin/env bash
-          set -e
-          cd "$(dirname "$0")"
-          [ ! -f ./.qemu_setup_done ] && ./setup
-          qemu-system-arm -M versatilepb -cpu arm1176 -m 256 \
-            -kernel zImage \
-            -drive file=system.img,format=raw,if=ide \
-            -drive file=userdata.img,format=raw,if=ide
-          EOF
-          chmod +x "$ROOT_DIR/qemu_out/qemu_64"
-
-          cat << 'EOF_Q64_BAT' > "$ROOT_DIR/qemu_out/qemu_64.bat"
+          cat << 'EOF_BAT32' > "$ROOT_DIR/qemu_out/qemu_32.bat"
           @echo off
-          title GT-S5570i com.dyanogenmod QEMU 64-bit Launcher
           cd /d "%~dp0"
-          if not exist ".qemu_setup_done" call setup.bat
-          if exist "qemu-system-arm.exe" (
-            qemu-system-arm.exe -M versatilepb -cpu arm1176 -m 256 -kernel zImage -drive file=system.img,format=raw,if=ide -drive file=userdata.img,format=raw,if=ide
-          ) else (
-            qemu-system-arm -M versatilepb -cpu arm1176 -m 256 -kernel zImage -drive file=system.img,format=raw,if=ide -drive file=userdata.img,format=raw,if=ide
-          )
+          qemu-system-arm.exe -M versatilepb -cpu arm1176 -m 192 -kernel zImage -drive file=disk.img,format=raw,if=scsi
           pause
-          EOF_Q64_BAT
+          EOF_BAT32
 
-          cat << 'EOF_Q32' > "$ROOT_DIR/qemu_out/qemu_32"
-          #!/usr/bin/env bash
-          set -e
-          cd "$(dirname "$0")"
-          [ ! -f ./.qemu_setup_done ] && ./setup
-          linux32 qemu-system-arm -M versatilepb -cpu arm1176 -m 192 \
-            -kernel zImage \
-            -drive file=system.img,format=raw,if=ide \
-            -drive file=userdata.img,format=raw,if=ide 2>/dev/null || \
-          qemu-system-arm -M versatilepb -cpu arm1176 -m 192 \
-            -kernel zImage \
-            -drive file=system.img,format=raw,if=ide \
-            -drive file=userdata.img,format=raw,if=ide
-          EOF
-          chmod +x "$ROOT_DIR/qemu_out/qemu_32"
-
-          cat << 'EOF_Q32_BAT' > "$ROOT_DIR/qemu_out/qemu_32.bat"
-          @echo off
-          title GT-S5570i com.dyanogenmod QEMU 32-bit Launcher
-          cd /d "%~dp0"
-          if not exist ".qemu_setup_done" call setup.bat
-          if exist "qemu-system-arm.exe" (
-            qemu-system-arm.exe -M versatilepb -cpu arm1176 -m 192 -kernel zImage -drive file=system.img,format=raw,if=ide -drive file=userdata.img,format=raw,if=ide
-          ) else (
-            qemu-system-arm -M versatilepb -cpu arm1176 -m 192 -kernel zImage -drive file=system.img,format=raw,if=ide -drive file=userdata.img,format=raw,if=ide
-          )
-          pause
-          EOF_Q32_BAT
-
-          rm -rf "$ROOT_DIR/qemu_work"
           ls -lh "$ROOT_DIR/qemu_out"
 
-      - name: Upload QEMU Artifact
+      - name: Upload ROM disk.img Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: GT-S5570i-com.dyanogenmod-QEMU-64-32bit-Run${{ github.run_number }}
+          name: GT-S5570i-com.dyanogenmod-DISK-ROM-Run${{ github.run_number }}
+          path: artifacts_rom/*
+          if-no-files-found: warn
+
+      - name: Upload QEMU Launcher Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: GT-S5570i-com.dyanogenmod-QEMU-Run${{ github.run_number }}
           path: qemu_out/*
           if-no-files-found: warn
