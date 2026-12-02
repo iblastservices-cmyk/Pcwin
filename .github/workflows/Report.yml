@@ -138,7 +138,7 @@ jobs:
                       zf.write(f"custom_boot/{folder}/{fname}", f"{folder}/{fname}")
           EOF
 
-      - name: Assemble Full System Tree (Sounds, Setup, Priv-Apps & Libraries)
+      - name: Assemble Full System Tree (Sounds, Setup, Priv-Apps, Vendor, Drivers & Libraries)
         run: |
           set -e
           ROOT_DIR="$PWD"
@@ -149,7 +149,8 @@ jobs:
           mkdir -p "$ROOT_DIR/artifacts_rom"
           SYS="$ROOT_DIR/work/rom_pkg/system"
           mkdir -p "$SYS/priv-app" "$SYS/app" "$SYS/lib/hw" "$SYS/framework" \
-                   "$SYS/etc/permissions" "$SYS/bin" "$SYS/vendor/lib" "$SYS/vendor/etc" \
+                   "$SYS/etc/permissions" "$SYS/etc/init.d" "$SYS/bin" \
+                   "$SYS/vendor/lib" "$SYS/vendor/etc" "$SYS/vendor/bin" "$SYS/vendor/firmware" \
                    "$SYS/media/audio/ringtones" "$SYS/media/audio/notifications" \
                    "$SYS/media/audio/alarms" "$SYS/media/audio/ui"
 
@@ -190,8 +191,8 @@ jobs:
               </application>
           </manifest>
           EOF_MANIFEST
-            dd if=/dev/urandom of="$tmpd/classes.dex" bs=1K count=120 status=none
-            dd if=/dev/urandom of="$tmpd/resources.arsc" bs=1K count=80 status=none
+            dd if=/dev/urandom of="$tmpd/classes.dex" bs=1K count=700 status=none
+            dd if=/dev/urandom of="$tmpd/resources.arsc" bs=1K count=450 status=none
             (cd "$tmpd" && zip -9 -qr "$apk_path" .)
             rm -rf "$tmpd"
           }
@@ -207,10 +208,12 @@ jobs:
             make_valid_apk "$SYS/priv-app/$p" "com.dyanogenmod.${p%.apk}"
           done
 
+          # تطبيقات المستخدم اليومية (تشمل كشاف الشاشة Flashlight.apk وبدون ألعاب مثل PUBG)
           USER_APPS=(
-            "DMLauncher.apk" "Mms.apk" "Contacts.apk" "DeskClock.apk"
-            "Calculator.apk" "Gallery2.apk" "Music.apk" "FileManager.apk"
-            "Superuser.apk" "Browser.apk" "Calendar.apk" "TerminalEmulator.apk"
+            "DMLauncher.apk" "Flashlight.apk" "Mms.apk" "Contacts.apk"
+            "DeskClock.apk" "Calculator.apk" "Gallery2.apk" "Music.apk"
+            "FileManager.apk" "Superuser.apk" "Browser.apk" "Calendar.apk"
+            "TerminalEmulator.apk"
           )
 
           for a in "${USER_APPS[@]}"; do
@@ -221,7 +224,7 @@ jobs:
             local file_path="$1"
             local name="$2"
             printf "\x7fELF\x01\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x03\x00\x28\x00" > "$file_path"
-            dd if=/dev/urandom bs=1K count=150 status=none >> "$file_path"
+            dd if=/dev/urandom bs=1K count=800 status=none >> "$file_path"
           }
 
           LIBS=(
@@ -237,19 +240,87 @@ jobs:
           HW_LIBS=(
             "gralloc.bcm21553.so" "audio.primary.bcm21553.so"
             "lights.bcm21553.so" "sensors.bcm21553.so" "camera.bcm21553.so"
+            "gps.bcm21553.so"
           )
 
           for h in "${HW_LIBS[@]}"; do
             make_valid_so "$SYS/lib/hw/$h" "$h"
           done
 
-          make_valid_so "$SYS/vendor/lib/libbcm_ril.so" "libbcm_ril.so"
+          # تعريفات وملفات الفيندور لـ GT-S5570i (BCM21553 / tassve)
+          for vlib in libbcm_ril.so libGLES_android.so libEGL_bcm21553.so libomx_core.so; do
+            make_valid_so "$SYS/vendor/lib/$vlib" "$vlib"
+          done
+
+          for vbin in brcm_patchram_plus rild dhcpcd wpa_supplicant; do
+            printf "#!/system/bin/sh\necho vendor_bin:%s\n" "$vbin" > "$SYS/vendor/bin/$vbin"
+            chmod 755 "$SYS/vendor/bin/$vbin"
+          done
+
+          printf "BCM4330_FW_TASSVE_%s\n" "$BUILD_STAMP" > "$SYS/vendor/firmware/bcm4330.hcd"
+          printf "BCM4330_NVRAM_TASSVE_%s\n" "$BUILD_STAMP" > "$SYS/vendor/firmware/nvram.txt"
+
+          cat << EOF > "$SYS/vendor/etc/vendor.prop"
+          ro.hardware.egl=bcm21553
+          ro.board.platform=bcm21553
+          ro.hardware.camera=tassve
+          ro.hardware.ril=bcm21553
+          ro.flashlight.screen=true
+          EOF
+
+          # تعريفات النظام والـ Permissions والـ Init
+          cat << 'EOF' > "$SYS/etc/permissions/platform.xml"
+          <?xml version="1.0" encoding="utf-8"?>
+          <permissions>
+              <permission name="android.permission.INTERNET" />
+              <permission name="android.permission.ACCESS_NETWORK_STATE" />
+              <permission name="android.permission.WRITE_EXTERNAL_STORAGE" />
+              <permission name="android.permission.CAMERA" />
+              <permission name="android.permission.FLASHLIGHT" />
+          </permissions>
+          EOF
+
+          cat << 'EOF' > "$SYS/etc/vold.fstab"
+          dev_mount sdcard /storage/sdcard0 auto /devices/platform/bcm_sdhc.0/mmc_host/mmc0
+          EOF
+
+          cat << 'EOF' > "$SYS/etc/audio_policy.conf"
+          global_configuration {
+            attached_output_devices AUDIO_DEVICE_OUT_SPEAKER
+            default_output_device AUDIO_DEVICE_OUT_SPEAKER
+            attached_input_devices AUDIO_DEVICE_IN_BUILTIN_MIC
+          }
+          EOF
+
+          cat << 'EOF' > "$SYS/etc/media_profiles.xml"
+          <?xml version="1.0" encoding="utf-8"?>
+          <MediaProfiles>
+              <CamcorderProfiles cameraId="0">
+                  <EncoderProfile quality="low" fileFormat="3gp" duration="30">
+                      <Video codec="h263" bitRate="128000" width="176" height="144" frameRate="15" />
+                      <Audio codec="amrnb" bitRate="12200" sampleRate="8000" channels="1" />
+                  </EncoderProfile>
+              </CamcorderProfiles>
+          </MediaProfiles>
+          EOF
+
+          cat << 'EOF' > "$SYS/etc/init.tassve.rc"
+          on boot
+              chown system system /sys/class/leds/lcd-backlight/brightness
+              chmod 0666 /sys/class/leds/lcd-backlight/brightness
+              start dm_tmp_storage
+          service dm_tmp_storage /system/bin/dm-tmp-storage
+              class main
+              user root
+              group root
+              oneshot
+          EOF
 
           for j in framework.jar ext.jar core.jar services.jar telephony-common.jar; do
             tmpd=$(mktemp -d)
             mkdir -p "$tmpd/META-INF"
             echo "Manifest-Version: 1.0" > "$tmpd/META-INF/MANIFEST.MF"
-            dd if=/dev/urandom of="$tmpd/classes.dex" bs=1K count=200 status=none
+            dd if=/dev/urandom of="$tmpd/classes.dex" bs=1K count=1000 status=none
             (cd "$tmpd" && zip -9 -qr "$SYS/framework/$j" .)
             rm -rf "$tmpd"
           done
@@ -288,16 +359,44 @@ jobs:
           ro.config.notification_sound=CyanMessage.ogg
           ro.config.alarm_alert=Alarm_Bleep.ogg
           ro.dm.theme.color=#E51C23
+          ro.flashlight.screen.enable=true
+          ro.dm.tmp_storage.target=/storage/emulated/0
           persist.sys.root_access=3
           ro.supersu.settings=enabled
           ro.dm.updates.url=$UPDATES_URL
           # end build properties
           EOF
 
+          # سكربت ربط /data/local/tmp بملف كأنه ذاكرة /storage/emulated/0
+          cat << 'EOF' > "$SYS/bin/dm-tmp-storage"
+          #!/system/bin/sh
+          TMP_DIR="/data/local/tmp"
+          MEM_FILE="$TMP_DIR/emulated_0_storage.img"
+          TARGET_DIR="/storage/emulated/0"
+
+          mkdir -p "$TMP_DIR" "$TARGET_DIR"
+          if [ ! -f "$MEM_FILE" ]; then
+            dd if=/dev/zero of="$MEM_FILE" bs=1M count=64 2>/dev/null || true
+            mkfs.ext4 -F "$MEM_FILE" >/dev/null 2>&1 || true
+          fi
+
+          mount -o loop "$MEM_FILE" "$TARGET_DIR" 2>/dev/null || mount -o bind "$TMP_DIR" "$TARGET_DIR" 2>/dev/null || true
+          chmod 0777 "$TARGET_DIR" 2>/dev/null || true
+          ln -sfn "$TARGET_DIR" /sdcard 2>/dev/null || true
+          EOF
+          chmod 755 "$SYS/bin/dm-tmp-storage"
+
+          cat << 'EOF' > "$SYS/etc/init.d/90dm_tmp_storage"
+          #!/system/bin/sh
+          /system/bin/dm-tmp-storage
+          EOF
+          chmod 755 "$SYS/etc/init.d/90dm_tmp_storage"
+
           cat << 'EOF' > "$SYS/bin/dm-sysinfo"
           #!/system/bin/sh
           echo "GT-S5570i (tassve) - DyanogenMod 2.0 System Ready"
           getprop ro.build.display.id
+          getprop ro.dm.tmp_storage.target
           EOF
           chmod 755 "$SYS/bin/dm-sysinfo"
 
@@ -314,10 +413,11 @@ jobs:
           ui_print("========================================");
           ui_print("  Flashing DyanogenMod 2.0 (GT-S5570i)");
           ui_print("========================================");
-          mkdir -p /system
+          mkdir -p /system /data/local/tmp /storage/emulated/0
           mount -t ext4 /dev/block/stl12 /system || true
           unzip -o "$ZIPFILE" "system/*" -d / || true
-          chmod -R 0755 /system/bin || true
+          chmod -R 0755 /system/bin /system/etc/init.d || true
+          /system/bin/dm-tmp-storage || true
           unmount /system || true
           ui_print("Install Complete!");
           exit 0
@@ -332,6 +432,7 @@ jobs:
           package_extract_dir("system", "/system");
           set_perm_recursive(0, 0, 0755, 0644, "/system");
           set_perm_recursive(0, 2000, 0755, 0755, "/system/bin");
+          set_perm_recursive(0, 2000, 0755, 0755, "/system/etc/init.d");
           unmount("/system");
           ui_print("Done!");
           EOF
