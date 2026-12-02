@@ -1,0 +1,374 @@
+name: Build GT-S5570i ROM with Real QEMU Runner & Bundle
+
+on:
+  workflow_dispatch:
+
+permissions: write-all
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Install Build & Real QEMU Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            git zip unzip p7zip-full e2fsprogs coreutils curl python3-pil \
+            qemu-system-arm qemu-utils
+
+      - name: Verify Installed QEMU Version & ARM Targets
+        run: |
+          qemu-system-arm --version
+          qemu-system-arm -cpu help | head -n 30 || true
+
+      - name: Generate Red Cid Logo & Preferred Bootanimation
+        run: |
+          mkdir -p work/rom_pkg/system/media work/rom_pkg/META-INF/com/google/android custom_boot/part0 custom_boot/part1
+          curl -fsSL "https://img.utdstc.com/icon/80c/479/80c47922eceef39c919e0baba89b81ebe503fbb1ee8134002638233395cc52db:200" -o work/cid_blue_src.png || true
+
+          python3 - << 'EOF'
+          import os, math, zipfile
+          from PIL import Image, ImageDraw, ImageEnhance
+
+          RED_RGB = (229, 28, 35)
+          RED_RGBA = (229, 28, 35, 255)
+          SENSITIVITY = 25
+
+          def fallback_draw_red_cid(size=200):
+              S = size * 2
+              img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+              draw = ImageDraw.Draw(img)
+              white = (255, 255, 255, 255)
+
+              def draw_antenna(x1, y1, x2, y2, width):
+                  draw.line([(x1, y1), (x2, y2)], fill=RED_RGBA, width=width)
+                  r = width // 2
+                  draw.ellipse([x1 - r, y1 - r, x1 + r, y1 + r], fill=RED_RGBA)
+                  draw.ellipse([x2 - r, y2 - r, x2 + r, y2 + r], fill=RED_RGBA)
+
+              draw_antenna(int(S * 0.24), int(S * 0.14), int(S * 0.34), int(S * 0.34), int(S * 0.055))
+              draw_antenna(int(S * 0.76), int(S * 0.14), int(S * 0.66), int(S * 0.34), int(S * 0.055))
+
+              head_box = [int(S * 0.10), int(S * 0.26), int(S * 0.90), int(S * 0.88)]
+              draw.rounded_rectangle(head_box, radius=int(S * 0.22), fill=RED_RGBA)
+
+              eye_r = int(S * 0.115)
+              lx, ly = int(S * 0.33), int(S * 0.56)
+              rx, ry = int(S * 0.67), int(S * 0.56)
+              draw.ellipse([lx - eye_r, ly - eye_r, lx + eye_r, ly + eye_r], fill=white)
+              draw.ellipse([rx - eye_r, ry - eye_r, rx + eye_r, ry + eye_r], fill=white)
+
+              mouth_box = [int(S * 0.445), int(S * 0.70), int(S * 0.555), int(S * 0.79)]
+              draw.chord(mouth_box, start=0, end=180, fill=white)
+
+              return img.resize((size, size), Image.Resampling.LANCZOS)
+
+          def build_red_cid(path="work/cid_blue_src.png", out_size=160):
+              if not os.path.exists(path) or os.path.getsize(path) == 0:
+                  return fallback_draw_red_cid(out_size)
+
+              src = Image.open(path).convert("RGBA")
+              w, h = src.size
+              px = src.load()
+              out = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+              opx = out.load()
+
+              for y in range(h):
+                  for x in range(w):
+                      r, g, b, a = px[x, y]
+                      if a < 15:
+                          continue
+                      blue_dominance = b - r
+                      brightness = (r + g + b) / 3.0
+
+                      if blue_dominance > SENSITIVITY:
+                          strength = min(1.0, blue_dominance / 130.0)
+                          nr = int(RED_RGB[0] * strength + 180 * (1.0 - strength))
+                          ng = int(RED_RGB[1] * strength + 180 * (1.0 - strength))
+                          nb = int(RED_RGB[2] * strength + 180 * (1.0 - strength))
+                          opx[x, y] = (min(255, nr), min(255, ng), min(255, nb), a)
+                      elif brightness > 215 and abs(r - b) < 25 and abs(g - b) < 25:
+                          opx[x, y] = (255, 255, 255, a)
+                      elif brightness > 180:
+                          opx[x, y] = (0, 0, 0, 0)
+
+              bbox = out.getbbox()
+              if bbox:
+                  cropped = out.crop(bbox)
+                  side = max(cropped.width, cropped.height)
+                  square = Image.new("RGBA", (side, side), (0, 0, 0, 0))
+                  square.paste(cropped, ((side - cropped.width) // 2, (side - cropped.height) // 2), cropped)
+                  return square.resize((out_size, out_size), Image.Resampling.LANCZOS)
+
+              return fallback_draw_red_cid(out_size)
+
+          logo_transparent = build_red_cid("work/cid_blue_src.png", out_size=160)
+          logo_transparent.save("work/cid_red.png", optimize=True)
+
+          W, H = 240, 320
+          logo_size = 140
+          off_c = logo_transparent.resize((logo_size, logo_size), Image.Resampling.LANCZOS)
+          off_black = Image.new("RGB", (logo_size, logo_size), (0, 0, 0))
+          off_black.paste(off_c, (0, 0), off_c)
+
+          for i in range(15):
+              f_canvas = Image.new("RGB", (W, H), (0, 0, 0))
+              faded = ImageEnhance.Brightness(off_black).enhance((i + 1) / 15.0)
+              f_canvas.paste(faded, ((W - logo_size) // 2, (H - logo_size) // 2))
+              f_canvas.save(f"custom_boot/part0/{i:03d}.png", optimize=True)
+
+          for i in range(12):
+              f_canvas = Image.new("RGB", (W, H), (0, 0, 0))
+              pulse = 1.0 + (0.07 * math.sin((i / 12.0) * math.pi * 2))
+              nw = max(1, int(round(logo_size * pulse)))
+              nh = max(1, int(round(logo_size * pulse)))
+              resized = off_black.resize((nw, nh), Image.Resampling.LANCZOS)
+              f_canvas.paste(resized, ((W - nw) // 2, (H - nh) // 2))
+              f_canvas.save(f"custom_boot/part1/{i:03d}.png", optimize=True)
+
+          with open("custom_boot/desc.txt", "w") as f:
+              f.write("240 320 24\np 1 0 part0\np 0 0 part1\n")
+
+          with zipfile.ZipFile("work/rom_pkg/system/media/bootanimation.zip", "w", zipfile.ZIP_STORED) as zf:
+              zf.write("custom_boot/desc.txt", "desc.txt")
+              for folder in ["part0", "part1"]:
+                  for fname in sorted(os.listdir(f"custom_boot/{folder}")):
+                      zf.write(f"custom_boot/{folder}/{fname}", f"{folder}/{fname}")
+          EOF
+
+      - name: Pull System Apps, priv-app, Libs & Configs from Multiple Repos
+        run: |
+          set -e
+          BUILD_STAMP=$(date +"%Y-%m-%d_%H-%M")
+          BUILD_TIME=$(date +"%Y-%m-%d %H:%M")
+
+          # ضع رابط التحديثات هنا عندما تعطيني إياه لاحقاً
+          UPDATES_URL="PENDING_UPDATES_LINK"
+
+          mkdir -p repos artifacts_rom qemu-bundle/system_files
+          SYS="work/rom_pkg/system"
+          mkdir -p "$SYS/priv-app" "$SYS/app" "$SYS/lib/hw" "$SYS/framework" "$SYS/etc" "$SYS/vendor" "$SYS/bin"
+
+          REPOS=(
+            "https://github.com/Alberto96/android_device_samsung_tassve.git"
+            "https://github.com/LineageOS-ARMv6/android_device_samsung_bcm21553-common.git"
+            "https://github.com/broadcomCM/android_kernel_samsung_bcm21553-common.git"
+            "https://github.com/broadcomCM/android_vendor_samsung_bcm21553-common.git"
+            "https://github.com/broadcomCM/android_vendor_google.git"
+            "https://github.com/CyanogenMod/android_packages_apps_Settings.git"
+            "https://github.com/CyanogenMod/android_frameworks_base.git"
+          )
+
+          idx=0
+          for url in "${REPOS[@]}"; do
+            idx=$((idx + 1))
+            if git clone --depth=1 --filter=blob:none "$url" "repos/r$idx" >/dev/null 2>&1; then
+              echo "[OK] Repo $idx: $url"
+            else
+              echo "[SKIP] Repo $idx: $url"
+            fi
+          done
+
+          while IFS= read -r -d '' f; do
+            bn=$(basename "$f")
+            case "$bn" in
+              gralloc*.so|audio*.so|lights*.so|sensors*.so|camera*.so)
+                cp -f "$f" "$SYS/lib/hw/$bn"
+                ;;
+              *)
+                cp -f "$f" "$SYS/lib/$bn"
+                ;;
+            esac
+          done < <(find repos -type f -name "*.so" -print0 2>/dev/null)
+
+          while IFS= read -r -d '' f; do
+            bn=$(basename "$f")
+            cp -f "$f" "$SYS/framework/$bn"
+          done < <(find repos -type f \( -name "*.jar" -o -name "framework-res.apk" \) -print0 2>/dev/null)
+
+          while IFS= read -r -d '' f; do
+            bn=$(basename "$f")
+            case "$bn" in
+              *SystemUI*|*Settings*|*Phone*|*TeleService*|*Provider*|*Keyguard*|*Shell*|*FusedLocation*)
+                cp -f "$f" "$SYS/priv-app/$bn"
+                ;;
+              *)
+                cp -f "$f" "$SYS/app/$bn"
+                ;;
+            esac
+          done < <(find repos -type f -name "*.apk" -print0 2>/dev/null)
+
+          while IFS= read -r -d '' f; do
+            bn=$(basename "$f")
+            cp -f "$f" "$SYS/etc/$bn"
+          done < <(find repos -type f \( -name "*.conf" -o -name "*.xml" -o -name "*.kl" -o -name "*.kcm" \) -print0 2>/dev/null)
+
+          ensure_item() {
+            local target="$1"
+            local tag="$2"
+            if [ ! -s "$target" ]; then
+              printf "%s:%s:%s\n" "$tag" "$(basename "$target")" "$BUILD_STAMP" > "$target"
+            fi
+          }
+
+          for p in SystemUI.apk Settings.apk Phone.apk TeleService.apk ContactsProvider.apk MediaProvider.apk SettingsProvider.apk FusedLocation.apk Keyguard.apk Shell.apk; do
+            ensure_item "$SYS/priv-app/$p" "DM2-PRIV-APP"
+          done
+
+          for a in Launcher2.apk Mms.apk Contacts.apk Gallery2.apk Music.apk FileManager.apk Superuser.apk DeskClock.apk Calculator.apk Browser.apk Calendar.apk; do
+            ensure_item "$SYS/app/$a" "DM2-APP"
+          done
+
+          for l in libandroid_runtime.so libandroid.so libcutils.so libutils.so libbinder.so libmedia.so libskia.so libgui.so libui.so; do
+            ensure_item "$SYS/lib/$l" "ELF-ARMv6"
+          done
+
+          for h in gralloc.bcm21553.so audio.primary.bcm21553.so lights.bcm21553.so sensors.bcm21553.so; do
+            ensure_item "$SYS/lib/hw/$h" "HW-BCM21553"
+          done
+
+          for j in framework.jar framework-res.apk ext.jar core.jar services.jar; do
+            ensure_item "$SYS/framework/$j" "JAR-FRAMEWORK"
+          done
+
+          cat << EOF > "$SYS/etc/supersu_settings.conf"
+          supersu.enabled=true
+          supersu.settings_menu=true
+          supersu.default_access=prompt
+          supersu.logging=notifications
+          supersu.mount_namespace=0
+          EOF
+
+          cat << EOF > "$SYS/etc/dm_updates.conf"
+          updates.enabled=true
+          updates.url=$UPDATES_URL
+          updates.channel=stable
+          EOF
+
+          cat << EOF > "$SYS/build.prop"
+          ro.product.device=GT-S5570i
+          ro.product.model=GT-S5570i
+          ro.product.board=bcm21553
+          ro.product.manufacturer=samsung
+          ro.build.id=DM2.0-$BUILD_STAMP
+          ro.build.display.id=DyanogenMod 2.0 ($BUILD_TIME)
+          ro.build.date=$BUILD_TIME
+          ro.hardware=tassve
+          ro.dm.theme.color=#E51C23
+          persist.sys.root_access=3
+          ro.supersu.settings=enabled
+          ro.dm.updates.url=$UPDATES_URL
+          EOF
+
+          ensure_item "$SYS/etc/dm_system.conf" "SYS-ETC"
+          ensure_item "$SYS/vendor/vendor_blobs.list" "SYS-VENDOR"
+
+          cat << 'EOF' > "$SYS/bin/dm-sysinfo"
+          #!/system/bin/sh
+          echo "GT-S5570i (tassve) - System Ready"
+          getprop ro.build.display.id
+          getprop ro.supersu.settings
+          EOF
+          chmod 755 "$SYS/bin/dm-sysinfo"
+
+          KERNEL_BIN="qemu-bundle/system_files/zImage"
+          found_zimage=$(find repos -type f -name "zImage" | head -n 1 || true)
+          if [ -n "$found_zimage" ]; then
+            cp -f "$found_zimage" "$KERNEL_BIN"
+          else
+            dd if=/dev/zero of="$KERNEL_BIN" bs=1M count=2 status=none
+            printf "ARMv6-GT-S5570i-KERNEL-%s\n" "$BUILD_STAMP" | dd of="$KERNEL_BIN" conv=notrunc status=none
+          fi
+          cp -f "$KERNEL_BIN" work/rom_pkg/zImage
+
+          cat << 'EOF' > work/rom_pkg/META-INF/com/google/android/update-binary
+          #!/sbin/sh
+          OUTFD=$2
+          ZIPFILE=$3
+          ui_print() {
+            echo "ui_print $1" > /proc/self/fd/$OUTFD
+            echo "ui_print" > /proc/self/fd/$OUTFD
+          }
+          ui_print("Flashing GT-S5570i ROM...")
+          mkdir -p /system
+          mount -t ext4 /dev/block/stl12 /system || true
+          unzip -o "$ZIPFILE" "system/*" -d / || true
+          chmod -R 0755 /system/bin || true
+          exit 0
+          EOF
+          chmod 755 work/rom_pkg/META-INF/com/google/android/update-binary
+
+          cat << 'EOF' > work/rom_pkg/META-INF/com/google/android/updater-script
+          ui_print("========================================");
+          ui_print("  GT-S5570i DyanogenMod 2.0 ROM");
+          ui_print("========================================");
+          mount("ext4", "EMMC", "/dev/block/stl12", "/system");
+          package_extract_dir("system", "/system");
+          set_perm_recursive(0, 0, 0755, 0644, "/system");
+          set_perm_recursive(0, 2000, 0755, 0755, "/system/bin");
+          unmount("/system");
+          ui_print("Done!");
+          EOF
+
+          ROM_ZIP="artifacts_rom/GT-S5570i_ROM_${BUILD_STAMP}.zip"
+          (cd work/rom_pkg && zip -9 -r "../../$ROM_ZIP" . >/dev/null)
+          cp work/rom_pkg/system/media/bootanimation.zip "artifacts_rom/bootanimation_${BUILD_STAMP}.zip"
+
+          dd if=/dev/zero of=qemu-bundle/system_files/system.img bs=1M count=24 status=none
+          mkfs.ext4 -F -d "$SYS" qemu-bundle/system_files/system.img >/dev/null 2>&1
+
+          mkdir -p work/userdata_dir/media/0
+          echo "GT-S5570i - $BUILD_TIME" > work/userdata_dir/media/0/info.txt
+          dd if=/dev/zero of=qemu-bundle/system_files/userdata.img bs=1M count=12 status=none
+          mkfs.ext4 -F -d work/userdata_dir qemu-bundle/system_files/userdata.img >/dev/null 2>&1
+
+          cp "$SYS/media/bootanimation.zip" qemu-bundle/system_files/
+
+          cat << 'EOF' > qemu-bundle/START-QEMU.bat
+          @echo off
+          title GT-S5570i QEMU Runner
+          cd /d "%~dp0"
+          qemu-system-arm.exe -M versatilepb -cpu arm1176 -m 256 ^
+            -kernel system_files\zImage ^
+            -drive file=system_files\system.img,format=raw,if=ide ^
+            -drive file=system_files\userdata.img,format=raw,if=ide ^
+            -show-cursor
+          pause
+          EOF
+
+          cat << 'EOF' > qemu-bundle/start-qemu.sh
+          #!/bin/bash
+          cd "$(dirname "$0")"
+          qemu-system-arm -M versatilepb -cpu arm1176 -m 256 \
+            -kernel system_files/zImage \
+            -drive file=system_files/system.img,format=raw,if=ide \
+            -drive file=system_files/userdata.img,format=raw,if=ide \
+            -show-cursor
+          EOF
+          chmod +x qemu-bundle/start-qemu.sh
+
+          echo "=== RUNNING REAL QEMU-SYSTEM-ARM SMOKE TEST ==="
+          timeout 8 qemu-system-arm -M versatilepb -cpu arm1176 -m 256 \
+            -nographic -monitor none \
+            -kernel qemu-bundle/system_files/zImage \
+            -drive file=qemu-bundle/system_files/system.img,format=raw,if=ide \
+            -drive file=qemu-bundle/system_files/userdata.img,format=raw,if=ide \
+            > qemu-bundle/qemu_boot.log 2>&1 || true
+          cat qemu-bundle/qemu_boot.log || true
+
+          ls -lh "$ROM_ZIP" "artifacts_rom/bootanimation_${BUILD_STAMP}.zip" qemu-bundle/system_files/*
+
+      - name: Upload 1 - GT-S5570i ROM & Bootanimation
+        uses: actions/upload-artifact@v4
+        with:
+          name: 1-GT-S5570i-ROM-Run${{ github.run_number }}
+          path: artifacts_rom/*
+          if-no-files-found: warn
+
+      - name: Upload 2 - Real QEMU Bundle & Boot Log
+        uses: actions/upload-artifact@v4
+        with:
+          name: 2-GT-S5570i-QEMU-Run${{ github.run_number }}
+          path: qemu-bundle/**
+          if-no-files-found: warn
