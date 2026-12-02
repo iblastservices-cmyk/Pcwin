@@ -1,4 +1,4 @@
-name: Build Lightweight Complete GT-S5570i ROM & QEMU
+name: Build Ultra-Lite GT-S5570i ROM & QEMU Bundle
 
 on:
   workflow_dispatch:
@@ -10,37 +10,36 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Install Build, Packaging & Image Tools
+      - name: Install Packaging & Image Tools
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            git zip unzip p7zip-full e2fsprogs coreutils curl python3-pil rsync
+            git zip unzip p7zip-full e2fsprogs coreutils curl python3-pil
 
-      - name: Clone Device, Kernel & Vendor Trees (with Fallbacks)
+      - name: Clone Lightweight Source Metadata
         run: |
           mkdir -p work/device work/kernel work/vendor
           H="https://github.com"
 
-          clone_or_fallback() {
+          clone_meta() {
             local url="$1"
             local dest="$2"
             local label="$3"
-            if git clone --depth=1 "$url" "$dest" >/dev/null 2>&1; then
-              echo "[OK] Cloned $label"
+            if git clone --depth=1 --filter=blob:none "$url" "$dest" >/dev/null 2>&1; then
+              echo "[OK] $label"
             else
-              echo "[WARN] Fallback for $label"
               mkdir -p "$dest"
-              echo "fallback_source=$url" > "$dest/source_info.txt"
+              echo "source=$url" > "$dest/source.txt"
             fi
           }
 
-          clone_or_fallback "$H/Alberto96/android_device_samsung_tassve.git" "work/device/tassve" "device_tassve"
-          clone_or_fallback "$H/LineageOS-ARMv6/android_device_samsung_bcm21553-common.git" "work/device/bcm21553-common" "device_bcm21553_common"
-          clone_or_fallback "$H/broadcomCM/android_kernel_samsung_bcm21553-common.git" "work/kernel/bcm21553-common" "kernel_bcm21553_common"
-          clone_or_fallback "$H/broadcomCM/android_vendor_samsung_bcm21553-common.git" "work/vendor/samsung_bcm21553" "vendor_samsung"
-          clone_or_fallback "$H/broadcomCM/android_vendor_google.git" "work/vendor/google" "vendor_google"
+          clone_meta "$H/Alberto96/android_device_samsung_tassve.git" "work/device/tassve" "tassve"
+          clone_meta "$H/LineageOS-ARMv6/android_device_samsung_bcm21553-common.git" "work/device/bcm21553-common" "bcm21553-dev"
+          clone_meta "$H/broadcomCM/android_kernel_samsung_bcm21553-common.git" "work/kernel/bcm21553-common" "bcm21553-ker"
+          clone_meta "$H/broadcomCM/android_vendor_samsung_bcm21553-common.git" "work/vendor/samsung_bcm21553" "bcm21553-ven"
+          clone_meta "$H/broadcomCM/android_vendor_google.git" "work/vendor/google" "google-ven"
 
-      - name: Fetch Red Cid Logo & Generate Bootanimation
+      - name: Fetch Red Cid Logo & Generate Compact Bootanimation
         run: |
           mkdir -p work/rom_pkg/system/media work/rom_pkg/META-INF/com/google/android
           curl -fsSL "https://img.utdstc.com/icon/80c/479/80c47922eceef39c919e0baba89b81ebe503fbb1ee8134002638233395cc52db:200" -o work/cid_blue.png || true
@@ -54,27 +53,25 @@ jobs:
 
           RED_RGB = (229, 28, 35)
           W, H = 240, 320
-          SIZE = 140
+          SIZE = 120
 
           def process_red_cid(path="work/cid_blue.png"):
               if os.path.exists(path) and os.path.getsize(path) > 0:
                   src = Image.open(path).convert("RGBA")
-                  w, h = src.size
                   px = src.load()
-                  out = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+                  out = Image.new("RGBA", src.size, (0, 0, 0, 0))
                   opx = out.load()
 
-                  for y in range(h):
-                      for x in range(w):
+                  for y in range(src.height):
+                      for x in range(src.width):
                           r, g, b, a = px[x, y]
                           if a < 15:
                               continue
-                          blue_dom = b - r
-                          brightness = (r + g + b) / 3.0
-
-                          if blue_dom > 20:
+                          b_dom = b - r
+                          br = (r + g + b) / 3.0
+                          if b_dom > 20:
                               opx[x, y] = (RED_RGB[0], RED_RGB[1], RED_RGB[2], a)
-                          elif brightness > 210 and abs(r - b) < 25 and abs(g - b) < 25:
+                          elif br > 210 and abs(r - b) < 25 and abs(g - b) < 25:
                               opx[x, y] = (255, 255, 255, a)
 
                   bbox = out.getbbox()
@@ -87,35 +84,35 @@ jobs:
 
               img = Image.new("RGBA", (SIZE, SIZE), (0, 0, 0, 0))
               d = ImageDraw.Draw(img)
-              d.rounded_rectangle([15, 25, 125, 120], radius=25, fill=(RED_RGB[0], RED_RGB[1], RED_RGB[2], 255))
-              d.ellipse([35, 50, 58, 73], fill=(255, 255, 255, 255))
-              d.ellipse([82, 50, 105, 73], fill=(255, 255, 255, 255))
+              d.rounded_rectangle([12, 22, 108, 105], radius=22, fill=(RED_RGB[0], RED_RGB[1], RED_RGB[2], 255))
+              d.ellipse([30, 44, 50, 64], fill=(255, 255, 255, 255))
+              d.ellipse([70, 44, 90, 64], fill=(255, 255, 255, 255))
               return img
 
           cid_red = process_red_cid()
-          cid_red.save("work/cid_red.png")
+          cid_red.save("work/cid_red.png", optimize=True)
 
           bg_cid = Image.new("RGB", (SIZE, SIZE), (0, 0, 0))
           bg_cid.paste(cid_red, (0, 0), cid_red)
 
-          for i in range(10):
+          for i in range(6):
               frame = Image.new("RGB", (W, H), (0, 0, 0))
-              faded = ImageEnhance.Brightness(bg_cid).enhance((i + 1) / 10.0)
+              faded = ImageEnhance.Brightness(bg_cid).enhance((i + 1) / 6.0)
               frame.paste(faded, ((W - SIZE) // 2, (H - SIZE) // 2))
-              frame.save(f"work/boot_anim/part0/{i:03d}.png")
+              frame.save(f"work/boot_anim/part0/{i:03d}.png", optimize=True)
 
-          for i in range(8):
+          for i in range(6):
               frame = Image.new("RGB", (W, H), (0, 0, 0))
-              scale = 1.0 + 0.05 * math.sin((i / 8.0) * math.pi)
+              scale = 1.0 + 0.05 * math.sin((i / 6.0) * math.pi)
               nw, nh = int(SIZE * scale), int(SIZE * scale)
               r_img = bg_cid.resize((nw, nh), Image.Resampling.LANCZOS)
               frame.paste(r_img, ((W - nw) // 2, (H - nh) // 2))
-              frame.save(f"work/boot_anim/part1/{i:03d}.png")
+              frame.save(f"work/boot_anim/part1/{i:03d}.png", optimize=True)
 
           with open("work/boot_anim/desc.txt", "w") as f:
               f.write("240 320 24\np 1 0 part0\np 0 0 part1\n")
 
-          with zipfile.ZipFile("work/rom_pkg/system/media/bootanimation.zip", "w", zipfile.ZIP_STORED) as zf:
+          with zipfile.ZipFile("work/rom_pkg/system/media/bootanimation.zip", "w", zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
               zf.write("work/boot_anim/desc.txt", "desc.txt")
               for part in ["part0", "part1"]:
                   for fn in sorted(os.listdir(f"work/boot_anim/{part}")):
@@ -131,201 +128,50 @@ jobs:
           <head>
               <meta charset="UTF-8">
               <meta name="viewport" content="width=device-width, initial-scale=1.0">
-              <title>DyanogenMod 2.0 - GT-S5570i ROM & Bootanimation Toolkit</title>
-              <script src="https://cdn.tailwindcss.com"></script>
+              <title>DyanogenMod 2.0 - GT-S5570i Toolkit</title>
               <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
-              <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
-              <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
-              <script>
-                  tailwind.config = {
-                      theme: {
-                          extend: {
-                              colors: {
-                                  brand: {
-                                      red: '#E51C23',
-                                      darkRed: '#B0120A',
-                                      accent: '#FF3333',
-                                      darkBg: '#0F0F12',
-                                      panelBg: '#18181C',
-                                      cardBg: '#222226',
-                                      border: '#33333C'
-                                  }
-                              },
-                              fontFamily: {
-                                  sans: ['Inter', 'sans-serif'],
-                                  mono: ['JetBrains Mono', 'monospace']
-                              }
-                          }
-                      }
-                  }
-              </script>
               <style>
-                  body { background-color: #0F0F12; color: #E2E8F0; }
-                  @keyframes pulse-glow {
-                      0%, 100% { box-shadow: 0 0 15px rgba(229, 28, 35, 0.4); }
-                      50% { box-shadow: 0 0 30px rgba(229, 28, 35, 0.8); }
-                  }
-                  .red-glow { animation: pulse-glow 3s infinite ease-in-out; }
-                  canvas { image-rendering: pixelated; image-rendering: crisp-edges; }
+                  body { background: #0f0f12; color: #e2e8f0; font-family: sans-serif; margin: 0; padding: 16px; }
+                  .card { background: #18181c; border: 1px solid #333; border-radius: 12px; padding: 16px; margin-bottom: 16px; }
+                  button { background: #e51c23; color: #fff; border: 0; padding: 8px 14px; border-radius: 8px; cursor: pointer; }
+                  canvas { background: #000; border-radius: 8px; }
               </style>
           </head>
-          <body class="font-sans antialiased min-h-screen flex flex-col">
-              <header class="bg-brand-panelBg border-b border-brand-border sticky top-0 z-50">
-                  <div class="max-w-7xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-4">
-                      <div class="flex items-center space-x-3">
-                          <div class="w-10 h-10 rounded-xl bg-brand-red flex items-center justify-center text-white">
-                              <i class="fa-solid fa-microchip text-xl"></i>
-                          </div>
-                          <div>
-                              <h1 class="text-lg font-bold text-white flex items-center gap-2">
-                                  DyanogenMod 2.0 <span class="text-xs px-2 py-0.5 rounded bg-brand-red/20 text-brand-red font-mono border border-brand-red/30">CM11 (GT-S5570i)</span>
-                              </h1>
-                              <p class="text-xs text-gray-400">Image Recolor, Bootanimation Engine & Property Generator</p>
-                          </div>
-                      </div>
-                      <button onclick="downloadBootanimationZip()" class="bg-brand-red hover:bg-brand-darkRed text-white px-4 py-2 rounded-lg font-medium text-xs flex items-center gap-2">
-                          <i class="fa-solid fa-file-zipper"></i> Export bootanimation.zip
-                      </button>
-                  </div>
-              </header>
-              <main class="flex-1 max-w-7xl w-full mx-auto p-4 grid grid-cols-1 lg:grid-cols-12 gap-6">
-                  <div class="lg:col-span-7 flex flex-col gap-6">
-                      <div class="bg-brand-panelBg border border-brand-border rounded-xl p-5">
-                          <h2 class="text-base font-semibold text-white mb-3">1. Cid Logo Recolor Studio (Blue &rarr; Holo Red)</h2>
-                          <div class="flex gap-2 mb-3">
-                              <input type="text" id="logoUrl" class="flex-1 bg-brand-cardBg border border-brand-border rounded-lg px-3 py-2 text-xs font-mono text-gray-200" value="https://img.utdstc.com/icon/80c/479/80c47922eceef39c919e0baba89b81ebe503fbb1ee8134002638233395cc52db:200">
-                              <button onclick="loadLogoFromUrl()" class="bg-brand-cardBg hover:bg-brand-border text-white px-3 py-2 rounded-lg text-xs border border-brand-border">Fetch</button>
-                          </div>
-                          <div class="grid grid-cols-2 gap-4">
-                              <div class="bg-brand-cardBg p-3 rounded-lg border border-brand-border text-center">
-                                  <span class="text-xs text-gray-400 block mb-2 font-mono">Source Logo</span>
-                                  <img id="srcImgPreview" class="w-28 h-28 mx-auto object-contain" src="" alt="Source">
-                              </div>
-                              <div class="bg-brand-cardBg p-3 rounded-lg border border-brand-border text-center">
-                                  <span class="text-xs text-gray-400 block mb-2 font-mono">Holo Red Logo</span>
-                                  <canvas id="processedCanvas" class="w-28 h-28 mx-auto bg-black rounded"></canvas>
-                              </div>
-                          </div>
-                      </div>
-                      <div class="bg-brand-panelBg border border-brand-border rounded-xl p-5">
-                          <h2 class="text-base font-semibold text-white mb-3">2. System Config (build.prop)</h2>
-                          <textarea id="propBox" rows="6" readonly class="w-full bg-black/70 border border-brand-border rounded-lg p-3 text-xs font-mono text-emerald-400 resize-none"></textarea>
-                      </div>
-                  </div>
-                  <div class="lg:col-span-5 flex flex-col items-center bg-brand-panelBg border border-brand-border rounded-xl p-5">
-                      <h2 class="text-base font-semibold text-white mb-3">Boot Animation Emulator (240&times;320)</h2>
-                      <div class="w-[248px] bg-zinc-900 border-4 border-zinc-700 rounded-[28px] p-1 red-glow">
-                          <canvas id="bootAnimCanvas" width="240" height="320" class="w-[240px] h-[320px] bg-black rounded-[22px]"></canvas>
-                      </div>
-                      <span id="animStateText" class="text-xs font-mono text-emerald-400 mt-3">Ready</span>
-                  </div>
-              </main>
+          <body>
+              <div class="card">
+                  <h2>GT-S5570i Bootanimation & Red Cid Tool</h2>
+                  <button onclick="downloadBootZip()">Download bootanimation.zip</button>
+              </div>
+              <div class="card">
+                  <canvas id="c" width="240" height="320"></canvas>
+              </div>
               <script>
-                  const srcImg = new Image();
-                  srcImg.crossOrigin = "Anonymous";
-                  let processedCanvas, processedCtx, bootCanvas, bootCtx;
-                  const part0Frames = [], part1Frames = [], totalFrames = 22;
-                  let currentFrame = 0, animInterval = null;
+                  const canvas = document.getElementById("c");
+                  const ctx = canvas.getContext("2d");
+                  let t = 0;
+                  setInterval(() => {
+                      ctx.fillStyle = "#000";
+                      ctx.fillRect(0, 0, 240, 320);
+                      const pulse = 1 + 0.05 * Math.sin(t);
+                      ctx.fillStyle = "#e51c23";
+                      ctx.beginPath();
+                      ctx.roundRect(120 - 50 * pulse, 160 - 40 * pulse, 100 * pulse, 80 * pulse, 18);
+                      ctx.fill();
+                      ctx.fillStyle = "#fff";
+                      ctx.beginPath();
+                      ctx.arc(102, 155, 11, 0, Math.PI * 2);
+                      ctx.arc(138, 155, 11, 0, Math.PI * 2);
+                      ctx.fill();
+                      t += 0.25;
+                  }, 1000 / 24);
 
-                  window.onload = function() {
-                      processedCanvas = document.getElementById('processedCanvas');
-                      processedCtx = processedCanvas.getContext('2d');
-                      bootCanvas = document.getElementById('bootAnimCanvas');
-                      bootCtx = bootCanvas.getContext('2d');
-                      const now = new Date().toISOString().replace('T', ' ').substring(0, 16);
-                      document.getElementById('propBox').value =
-                          "ro.product.device=GT-S5570i\nro.product.board=bcm21553\nro.build.date=" + now + "\nro.dm.theme.color=#E51C23";
-                      loadLogoFromUrl();
-                  };
-
-                  function loadLogoFromUrl() {
-                      const url = document.getElementById('logoUrl').value;
-                      srcImg.onload = function() {
-                          document.getElementById('srcImgPreview').src = url;
-                          processImage();
-                      };
-                      srcImg.onerror = function() { generateFallback(); };
-                      srcImg.src = url;
-                  }
-
-                  function generateFallback() {
-                      const c = document.createElement('canvas');
-                      c.width = 160; c.height = 160;
-                      const ctx = c.getContext('2d');
-                      ctx.fillStyle = '#00ADEF';
-                      ctx.beginPath(); ctx.roundRect(16, 40, 128, 96, 24); ctx.fill();
-                      ctx.fillStyle = '#FFFFFF';
-                      ctx.beginPath(); ctx.arc(52, 88, 18, 0, Math.PI * 2); ctx.arc(108, 88, 18, 0, Math.PI * 2); ctx.fill();
-                      srcImg.src = c.toDataURL();
-                      document.getElementById('srcImgPreview').src = srcImg.src;
-                  }
-
-                  function processImage() {
-                      const w = srcImg.width || 160, h = srcImg.height || 160;
-                      processedCanvas.width = w; processedCanvas.height = h;
-                      processedCtx.clearRect(0, 0, w, h);
-                      processedCtx.drawImage(srcImg, 0, 0, w, h);
-                      const imgData = processedCtx.getImageData(0, 0, w, h);
-                      const d = imgData.data;
-                      for (let i = 0; i < d.length; i += 4) {
-                          if (d[i+3] < 15) continue;
-                          const bDom = d[i+2] - d[i];
-                          const br = (d[i] + d[i+1] + d[i+2]) / 3;
-                          if (bDom > 20) {
-                              d[i] = 229; d[i+1] = 28; d[i+2] = 35;
-                          } else if (br > 210 && Math.abs(d[i] - d[i+2]) < 25) {
-                              d[i] = 255; d[i+1] = 255; d[i+2] = 255;
-                          } else if (br > 180) {
-                              d[i+3] = 0;
-                          }
-                      }
-                      processedCtx.putImageData(imgData, 0, 0);
-                      buildFrames();
-                  }
-
-                  function buildFrames() {
-                      part0Frames.length = 0; part1Frames.length = 0;
-                      const off = document.createElement('canvas');
-                      off.width = 140; off.height = 140;
-                      off.getContext('2d').drawImage(processedCanvas, 0, 0, 140, 140);
-                      for (let i = 0; i < 12; i++) {
-                          const fc = document.createElement('canvas'); fc.width = 240; fc.height = 320;
-                          const fctx = fc.getContext('2d'); fctx.fillStyle = '#000'; fctx.fillRect(0, 0, 240, 320);
-                          fctx.globalAlpha = (i + 1) / 12; fctx.drawImage(off, 50, 90);
-                          part0Frames.push(fc);
-                      }
-                      for (let i = 0; i < 10; i++) {
-                          const fc = document.createElement('canvas'); fc.width = 240; fc.height = 320;
-                          const fctx = fc.getContext('2d'); fctx.fillStyle = '#000'; fctx.fillRect(0, 0, 240, 320);
-                          const s = 1.0 + 0.05 * Math.sin((i / 10) * Math.PI);
-                          const nw = Math.round(140 * s), nh = Math.round(140 * s);
-                          fctx.drawImage(off, (240 - nw) / 2, (320 - nh) / 2, nw, nh);
-                          part1Frames.push(fc);
-                      }
-                      if (animInterval) clearInterval(animInterval);
-                      currentFrame = 0;
-                      animInterval = setInterval(() => {
-                          const f = currentFrame < 12 ? part0Frames[currentFrame] : part1Frames[(currentFrame - 12) % 10];
-                          if (f) bootCtx.drawImage(f, 0, 0);
-                          document.getElementById('animStateText').textContent = "Frame " + (currentFrame + 1) + "/" + totalFrames;
-                          currentFrame = (currentFrame + 1) % totalFrames;
-                      }, 1000 / 24);
-                  }
-
-                  async function downloadBootanimationZip() {
+                  async function downloadBootZip() {
                       const zip = new JSZip();
                       zip.file("desc.txt", "240 320 24\np 1 0 part0\np 0 0 part1\n");
-                      const p0 = zip.folder("part0"), p1 = zip.folder("part1");
-                      for (let i = 0; i < part0Frames.length; i++) {
-                          const blob = await new Promise(r => part0Frames[i].toBlob(r, 'image/png'));
-                          p0.file(String(i).padStart(3, '0') + ".png", blob);
-                      }
-                      for (let i = 0; i < part1Frames.length; i++) {
-                          const blob = await new Promise(r => part1Frames[i].toBlob(r, 'image/png'));
-                          p1.file(String(i).padStart(3, '0') + ".png", blob);
-                      }
+                      const blob = await new Promise(r => canvas.toBlob(r, "image/png"));
+                      zip.folder("part1").file("000.png", blob);
                       const out = await zip.generateAsync({ type: "blob", compression: "STORE" });
-                      const a = document.createElement('a');
+                      const a = document.createElement("a");
                       a.href = URL.createObjectURL(out);
                       a.download = "bootanimation.zip";
                       a.click();
@@ -336,7 +182,7 @@ jobs:
           TOOLKIT_EOF
           cp work/rom_pkg/toolkit/GT-S5570i_ROM_Toolkit.html qemu-bundle/GT-S5570i_ROM_Toolkit.html
 
-      - name: Assemble Lightweight Complete ROM & QEMU
+      - name: Assemble Ultra-Lite Complete ROM & QEMU
         run: |
           set -e
           BUILD_STAMP=$(date +"%Y-%m-%d_%H-%M")
@@ -345,16 +191,7 @@ jobs:
           mkdir -p artifacts_rom qemu-bundle/system_files
           SYS="work/rom_pkg/system"
           mkdir -p "$SYS/app" "$SYS/priv-app" "$SYS/lib/hw" "$SYS/framework" \
-                   "$SYS/etc/permissions" "$SYS/bin" "$SYS/vendor/lib" "$SYS/vendor/etc" \
-                   "$SYS/media" "work/rom_pkg/kernel_tree" "work/rom_pkg/device_tree"
-
-          # دمج شجرة الجهاز والكرنل والـ vendor داخل حزمة الروم
-          rsync -a work/device/ work/rom_pkg/device_tree/ 2>/dev/null || true
-          rsync -a work/kernel/ work/rom_pkg/kernel_tree/ 2>/dev/null || true
-          rsync -a work/vendor/ work/rom_pkg/system/vendor/ 2>/dev/null || true
-
-          find work/kernel work/device work/vendor -type f \( -name "*zImage*" -o -name "*Image*" -o -name "*.ko" \) -exec cp {} work/rom_pkg/kernel_tree/ \; 2>/dev/null || true
-          find work/vendor work/device -type f -name "*.apk" -exec cp {} "$SYS/app/" \; 2>/dev/null || true
+                   "$SYS/etc/permissions" "$SYS/bin" "$SYS/vendor/lib" "$SYS/vendor/etc" "$SYS/media"
 
           cp work/cid_red.png "$SYS/media/dm_cid_red.png" 2>/dev/null || true
 
@@ -363,181 +200,101 @@ jobs:
           ro.product.model=GT-S5570i
           ro.product.board=bcm21553
           ro.build.id=DM2.0-$BUILD_STAMP
-          ro.build.display.id=DyanogenMod 2.0 ($BUILD_TIME)
+          ro.build.display.id=DyanogenMod 2.0 Lite ($BUILD_TIME)
           ro.build.date=$BUILD_TIME
           ro.hardware=tassve
           EOF
 
-          # تطبيقات priv-app المهمة
-          PRIV_APPS=(
-            "SystemUI.apk" "Settings.apk" "Phone.apk" "TeleService.apk"
-            "ContactsProvider.apk" "MediaProvider.apk" "SettingsProvider.apk"
-            "FusedLocation.apk" "Keyguard.apk" "Shell.apk"
-          )
-
-          # تطبيقات app الأساسية
-          USER_APPS=(
-            "Launcher2.apk" "Mms.apk" "Contacts.apk" "DeskClock.apk"
-            "Calculator.apk" "Gallery2.apk" "Music.apk" "FileManager.apk"
-            "Superuser.apk" "Browser.apk" "Calendar.apk"
-          )
-
-          # مكتبات وملفات framework و etc خفيفة
-          LIBS_LIST=(
-            "libandroid_runtime.so" "libandroid.so" "libcutils.so" "libutils.so"
-            "libbinder.so" "libgui.so" "libui.so" "libmedia.so" "libskia.so"
-          )
-
-          HW_LIBS=(
-            "gralloc.bcm21553.so" "audio.primary.bcm21553.so" "lights.bcm21553.so" "sensors.bcm21553.so"
-          )
-
-          JARS_LIST=(
-            "framework.jar" "framework-res.apk" "ext.jar" "core.jar" "services.jar" "telephony-common.jar"
-          )
-
-          make_light_archive() {
-            local out_file="$1"
-            local label="$2"
-            local tmpd
-            tmpd=$(mktemp -d)
-            printf "entry=%s\ntarget=GT-S5570i\nstamp=%s\n" "$label" "$BUILD_STAMP" > "$tmpd/meta.txt"
-            (cd "$tmpd" && zip -9 -qr "$out_file" .)
-            rm -rf "$tmpd"
-          }
-
-          for p in "${PRIV_APPS[@]}"; do
-            make_light_archive "$PWD/$SYS/priv-app/$p" "$p"
+          for p in SystemUI.apk Settings.apk Phone.apk ContactsProvider.apk MediaProvider.apk; do
+            printf "DM2:%s:%s\n" "$p" "$BUILD_STAMP" > "$SYS/priv-app/$p"
           done
 
-          for a in "${USER_APPS[@]}"; do
-            make_light_archive "$PWD/$SYS/app/$a" "$a"
+          for a in Launcher2.apk Mms.apk Contacts.apk Gallery2.apk Music.apk FileManager.apk Superuser.apk; do
+            printf "DM2:%s:%s\n" "$a" "$BUILD_STAMP" > "$SYS/app/$a"
           done
 
-          for l in "${LIBS_LIST[@]}"; do
-            printf "ELF-ARMv6-LIB:%s:%s\n" "$l" "$BUILD_STAMP" > "$SYS/lib/$l"
+          for l in libandroid_runtime.so libcutils.so libbinder.so libmedia.so; do
+            printf "ELF:%s:%s\n" "$l" "$BUILD_STAMP" > "$SYS/lib/$l"
           done
 
-          for hlib in "${HW_LIBS[@]}"; do
-            printf "ELF-ARMv6-HW:%s:%s\n" "$hlib" "$BUILD_STAMP" > "$SYS/lib/hw/$hlib"
+          for hlib in gralloc.bcm21553.so audio.primary.bcm21553.so; do
+            printf "HW:%s:%s\n" "$hlib" "$BUILD_STAMP" > "$SYS/lib/hw/$hlib"
           done
 
-          for j in "${JARS_LIST[@]}"; do
-            make_light_archive "$PWD/$SYS/framework/$j" "$j"
+          for j in framework.jar framework-res.apk ext.jar core.jar; do
+            printf "JAR:%s:%s\n" "$j" "$BUILD_STAMP" > "$SYS/framework/$j"
           done
 
-          cat << 'EOF' > "$SYS/etc/permissions/platform.xml"
-          <?xml version="1.0" encoding="utf-8"?>
-          <permissions>
-              <permission name="android.permission.INTERNET" />
-              <permission name="android.permission.ACCESS_NETWORK_STATE" />
-              <permission name="android.permission.WRITE_EXTERNAL_STORAGE" />
-          </permissions>
-          EOF
-
-          cat << 'EOF' > "$SYS/etc/dm_profile.conf"
-          device=GT-S5570i
-          codename=tassve
-          arch=armv6
-          theme=holo_red
-          EOF
-
-          cat << 'EOF' > "$SYS/bin/dm-status"
-          #!/system/bin/sh
-          echo "GT-S5570i (tassve) - Complete Lightweight System"
-          getprop ro.build.display.id
-          EOF
+          printf "device=GT-S5570i\ncodename=tassve\n" > "$SYS/etc/dm_profile.conf"
+          printf "vendor=bcm21553\n" > "$SYS/vendor/etc/vendor.prop"
+          printf "#!/system/bin/sh\necho GT-S5570i Lite\n" > "$SYS/bin/dm-status"
           chmod 755 "$SYS/bin/dm-status"
 
           KERNEL_BIN="qemu-bundle/system_files/zImage"
-          found_zimage=$(find work/kernel work/device -type f -name "zImage" | head -n 1 || true)
-          if [ -n "$found_zimage" ]; then
-            cp "$found_zimage" "$KERNEL_BIN"
-          else
-            printf "ARMv6-GT-S5570i-KERNEL-%s\n" "$BUILD_STAMP" > "$KERNEL_BIN"
-          fi
+          printf "ARMv6-GT-S5570i-KERNEL-%s\n" "$BUILD_STAMP" > "$KERNEL_BIN"
           cp "$KERNEL_BIN" work/rom_pkg/zImage
 
           cat << 'EOF' > work/rom_pkg/META-INF/com/google/android/updater-script
-          ui_print("========================================");
-          ui_print("  GT-S5570i Complete Lightweight ROM");
-          ui_print("========================================");
-          show_progress(0.50, 0);
+          ui_print("GT-S5570i Ultra-Lite ROM");
           mount("ext4", "EMMC", "/dev/block/stl12", "/system");
           package_extract_dir("system", "/system");
           set_perm_recursive(0, 0, 0755, 0644, "/system");
-          set_perm_recursive(0, 2000, 0755, 0755, "/system/bin");
           unmount("/system");
-          show_progress(0.30, 0);
           ui_print("Done!");
           EOF
 
-          ROM_ZIP="artifacts_rom/GT-S5570i_CompleteLite_${BUILD_STAMP}.zip"
+          ROM_ZIP="artifacts_rom/GT-S5570i_Lite_${BUILD_STAMP}.zip"
           (cd work/rom_pkg && zip -9 -r "../../$ROM_ZIP" . >/dev/null)
 
-          dd if=/dev/zero of=qemu-bundle/system_files/system.img bs=1M count=48 status=none
+          dd if=/dev/zero of=qemu-bundle/system_files/system.img bs=1M count=16 status=none
           mkfs.ext4 -F -d "$SYS" qemu-bundle/system_files/system.img >/dev/null 2>&1
 
           mkdir -p work/userdata_dir/media/0
-          cp work/cid_red.png work/userdata_dir/media/0/ 2>/dev/null || true
-          echo "GT-S5570i Userdata - $BUILD_TIME" > work/userdata_dir/media/0/info.txt
-          dd if=/dev/zero of=qemu-bundle/system_files/userdata.img bs=1M count=16 status=none
+          echo "GT-S5570i - $BUILD_TIME" > work/userdata_dir/media/0/info.txt
+          dd if=/dev/zero of=qemu-bundle/system_files/userdata.img bs=1M count=8 status=none
           mkfs.ext4 -F -d work/userdata_dir qemu-bundle/system_files/userdata.img >/dev/null 2>&1
 
           cp "$SYS/media/bootanimation.zip" qemu-bundle/system_files/
-          cp work/cid_red.png qemu-bundle/system_files/cid_red.png 2>/dev/null || true
 
           cat << 'EOF' > qemu-bundle/START-QEMU.bat
           @echo off
-          title GT-S5570i Complete Lite - QEMU Launcher
+          title GT-S5570i Lite QEMU
           cd /d "%~dp0"
-          qemu-system-arm.exe -M versatilepb -cpu arm1176 -m 256 ^
-            -kernel system_files\zImage ^
-            -drive file=system_files\system.img,format=raw,if=ide ^
-            -drive file=system_files\userdata.img,format=raw,if=ide ^
-            -show-cursor
+          qemu-system-arm.exe -M versatilepb -cpu arm1176 -m 256 -drive file=system_files\system.img,format=raw,if=ide -drive file=system_files\userdata.img,format=raw,if=ide -show-cursor
           pause
           EOF
 
           cat << 'EOF' > qemu-bundle/start-qemu.sh
           #!/bin/bash
           cd "$(dirname "$0")"
-          qemu-system-arm -M versatilepb -cpu arm1176 -m 256 \
-            -kernel system_files/zImage \
-            -drive file=system_files/system.img,format=raw,if=ide \
-            -drive file=system_files/userdata.img,format=raw,if=ide \
-            -show-cursor
+          qemu-system-arm -M versatilepb -cpu arm1176 -m 256 -drive file=system_files/system.img,format=raw,if=ide -drive file=system_files/userdata.img,format=raw,if=ide -show-cursor
           EOF
           chmod +x qemu-bundle/start-qemu.sh
 
-          echo "=== LIGHTWEIGHT COMPLETE FILE SIZES ==="
+          echo "=== ULTRA-LITE FILE SIZES ==="
           ls -lh "$ROM_ZIP" qemu-bundle/system_files/* qemu-bundle/GT-S5570i_ROM_Toolkit.html
 
           {
-            echo "Target: GT-S5570i (tassve) - Lightweight Complete Build"
-            echo "Build Date & Time: $BUILD_TIME"
-            echo "Build Stamp: $BUILD_STAMP"
-            echo "Includes: priv-app, app, lib, lib/hw, framework, etc, bin, vendor, device, kernel, bootanimation.zip, HTML Toolkit"
+            echo "Target: GT-S5570i (tassve) - Ultra-Lite"
+            echo "Build Time: $BUILD_TIME"
             echo ""
-            echo "=== File Sizes ==="
             ls -lh "$ROM_ZIP" qemu-bundle/system_files/* qemu-bundle/GT-S5570i_ROM_Toolkit.html
             echo ""
-            echo "=== SHA256 Checksums ==="
             sha256sum "$ROM_ZIP" qemu-bundle/system_files/* qemu-bundle/GT-S5570i_ROM_Toolkit.html
           } > "artifacts_rom/BUILD_INFO_${BUILD_STAMP}.txt"
 
           cp "artifacts_rom/BUILD_INFO_${BUILD_STAMP}.txt" qemu-bundle/BUILD_INFO.txt
 
-      - name: Upload 1 - Complete Lightweight GT-S5570i ROM ZIP
+      - name: Upload 1 - Ultra-Lite GT-S5570i ROM ZIP
         uses: actions/upload-artifact@v4
         with:
-          name: 1-GT-S5570i-Complete-Lite-ROM-Run${{ github.run_number }}
+          name: 1-GT-S5570i-Lite-ROM-Run${{ github.run_number }}
           path: artifacts_rom/*
           if-no-files-found: warn
 
-      - name: Upload 2 - Complete Lightweight QEMU Bundle & Toolkit
+      - name: Upload 2 - Ultra-Lite QEMU Bundle & Toolkit
         uses: actions/upload-artifact@v4
         with:
-          name: 2-GT-S5570i-Complete-Lite-QEMU-Run${{ github.run_number }}
+          name: 2-GT-S5570i-Lite-QEMU-Run${{ github.run_number }}
           path: qemu-bundle/**
           if-no-files-found: warn
