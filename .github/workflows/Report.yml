@@ -1,4 +1,4 @@
-name: Lean Ultra GT-S5570i com.dyanogenmod Build (disk.img)
+name: Build GT-S5570i com.dyanogenmod disk.img (All-in-One)
 
 on:
   workflow_dispatch:
@@ -6,7 +6,7 @@ on:
 permissions: write-all
 
 jobs:
-  build_lean_ultra_disk:
+  build_disk_all_in_one:
     runs-on: ubuntu-latest
     timeout-minutes: 60
 
@@ -22,13 +22,13 @@ jobs:
           set -e
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            zip unzip coreutils curl python3-pil rsync e2fsprogs cpio gzip \
+            coreutils curl python3-pil rsync e2fsprogs cpio gzip \
             default-jdk gcc gcc-arm-linux-gnueabi
 
       - name: Build Bootanimation (240x320)
         run: |
           set -e
-          mkdir -p work/rom_fs/system/media custom_boot/part1
+          mkdir -p work/disk_fs/system/media custom_boot/part1
           curl -fsSL --max-time 12 "https://img.utdstc.com/icon/80c/479/80c47922eceef39c919e0baba89b81ebe503fbb1ee8134002638233395cc52db:200" -o work/cid_src.png || true
 
           python3 - << 'EOF'
@@ -68,23 +68,24 @@ jobs:
           with open("custom_boot/desc.txt", "w") as f:
               f.write("240 320 24\np 0 0 part1\n")
 
-          with zipfile.ZipFile("work/rom_fs/system/media/bootanimation.zip", "w", zipfile.ZIP_STORED) as zf:
+          with zipfile.ZipFile("work/disk_fs/system/media/bootanimation.zip", "w", zipfile.ZIP_STORED) as zf:
               zf.write("custom_boot/desc.txt", "desc.txt")
               for fn in sorted(os.listdir("custom_boot/part1")):
                   zf.write(f"custom_boot/part1/{fn}", f"part1/{fn}")
           EOF
 
-      - name: Build com.dyanogenmod System & Pack disk.img
+      - name: Build Everything Into disk.img (ROM + QEMU Paths + Scripts)
         run: |
           set -e
           ROOT_DIR="$PWD"
           STAMP=$(date +"%Y-%m-%d_%H-%M")
           TIME_NOW=$(date +"%Y-%m-%d %H:%M")
 
-          mkdir -p "$ROOT_DIR/artifacts_rom" "$ROOT_DIR/work/compile_tmp"
-          FS_ROOT="$ROOT_DIR/work/rom_fs"
-          SYS="$FS_ROOT/system"
-          mkdir -p "$SYS/app" "$SYS/priv-app" "$SYS/framework" "$SYS/bin" "$SYS/xbin" "$SYS/etc/init.d" "$SYS/media" "$FS_ROOT/data/local/tmp" "$FS_ROOT/storage/emulated/0"
+          mkdir -p "$ROOT_DIR/artifacts_rom" "$ROOT_DIR/qemu_out" "$ROOT_DIR/work/compile_tmp"
+          FS="$ROOT_DIR/work/disk_fs"
+          SYS="$FS/system"
+          mkdir -p "$SYS/app" "$SYS/priv-app" "$SYS/framework" "$SYS/bin" "$SYS/xbin" "$SYS/etc/init.d" "$SYS/media" \
+                   "$FS/data/local/tmp/qemu" "$FS/storage/emulated/0"
 
           cp -f "$ROOT_DIR/work/cid_red.png" "$SYS/media/dm_cid_red.png" 2>/dev/null || true
 
@@ -166,18 +167,25 @@ jobs:
           printf '#!/system/bin/sh\n/system/bin/dm-tmp-storage\n' > "$SYS/etc/init.d/90dm_tmp_storage"
           chmod 755 "$SYS/etc/init.d/90dm_tmp_storage"
 
+          # مسار وملفات QEMU داخل disk.img مباشرة
           cat << 'EOF_QCONF' > "$SYS/etc/qemu_emulator.conf"
-          QEMU_HOME=/data/local/tmp/qemu
           QEMU_DISK_IMG=/data/local/tmp/qemu/disk.img
           QEMU_KERNEL=/data/local/tmp/qemu/zImage
+          QEMU_MACHINE=versatilepb
+          QEMU_DRIVE_IF=scsi
           EOF_QCONF
 
           cat << 'EOF_QBIN' > "$SYS/bin/dm-qemu-path"
           #!/system/bin/sh
           mkdir -p /data/local/tmp/qemu
-          echo "QEMU_HOME=/data/local/tmp/qemu"
+          echo "QEMU_DISK=/data/local/tmp/qemu/disk.img"
           EOF_QBIN
           chmod 755 "$SYS/bin/dm-qemu-path"
+
+          cat << 'EOF_QREAD' > "$FS/data/local/tmp/qemu/qemu_info.txt"
+          com.dyanogenmod QEMU & ROM stored inside disk.img (ext4)
+          Use -drive file=disk.img,format=raw,if=scsi
+          EOF_QREAD
 
           cat << EOF > "$SYS/build.prop"
           ro.product.device=GT-S5570i
@@ -189,8 +197,8 @@ jobs:
           ro.hardware=tassve
           ro.dm.sysmgr.package=com.dyanogenmod.systemmanager
           ro.dm.sysmgr.ram_threshold=80
-          ro.dm.qemu.path=/data/local/tmp/qemu
           ro.dm.qemu.disk_img=/data/local/tmp/qemu/disk.img
+          ro.dm.qemu.if=scsi
           persist.sys.root_access=3
           EOF
 
@@ -216,47 +224,42 @@ jobs:
           open("artifacts_rom/boot.img", "wb").write(pad(hdr) + pad(k) + pad(r))
           EOF
 
-          # إنشاء disk.img (ext4) بدلاً من zip
+          # بناء disk.img (ext4) ليضم كل شيء بدل zip
           dd if=/dev/zero of="$ROOT_DIR/artifacts_rom/disk.img" bs=1M count=64 status=none
-          mkfs.ext4 -F -d "$FS_ROOT" "$ROOT_DIR/artifacts_rom/disk.img" >/dev/null 2>&1 || \
+          mkfs.ext4 -F -d "$FS" "$ROOT_DIR/artifacts_rom/disk.img" >/dev/null 2>&1 || \
             mkfs.ext4 -F "$ROOT_DIR/artifacts_rom/disk.img" >/dev/null 2>&1
 
           cp -f "$ROOT_DIR/work/zImage_cfg" "$ROOT_DIR/artifacts_rom/zImage"
+          cp -f "$ROOT_DIR/artifacts_rom/disk.img" "$ROOT_DIR/qemu_out/disk.img"
+          cp -f "$ROOT_DIR/artifacts_rom/zImage" "$ROOT_DIR/qemu_out/zImage"
+
+          cat << 'EOF_BAT_HERE' > "$ROOT_DIR/qemu_out/run_qemu_here.bat"
+          @echo off
+          title com.dyanogenmod QEMU (Current Folder via Program Files (x86)\qemu)
+          cd /d "%~dp0"
+          set "QEMU_ARM=C:\Program Files (x86)\qemu\qemu-system-arm.exe"
+          if not exist "%QEMU_ARM%" (
+              echo [ERROR] Missing %QEMU_ARM%
+              pause
+              exit /b 1
+          )
+          "%QEMU_ARM%" -M versatilepb -cpu arm1176 -m 256 -kernel "%~dp0zImage" -drive file="%~dp0disk.img",format=raw,if=scsi
+          pause
+          EOF_BAT_HERE
+
           rm -rf "$ROOT_DIR/work" "$ROOT_DIR/custom_boot"
-          ls -lh "$ROOT_DIR/artifacts_rom"
-
-      - name: Build Lean QEMU Launcher Using disk.img (if=scsi)
-        run: |
-          set -e
-          ROOT_DIR="$PWD"
-          mkdir -p "$ROOT_DIR/qemu_out"
-
-          cat << 'EOF_BAT64' > "$ROOT_DIR/qemu_out/qemu_64.bat"
-          @echo off
-          cd /d "%~dp0"
-          qemu-system-arm.exe -M versatilepb -cpu arm1176 -m 256 -kernel zImage -drive file=disk.img,format=raw,if=scsi
-          pause
-          EOF_BAT64
-
-          cat << 'EOF_BAT32' > "$ROOT_DIR/qemu_out/qemu_32.bat"
-          @echo off
-          cd /d "%~dp0"
-          qemu-system-arm.exe -M versatilepb -cpu arm1176 -m 192 -kernel zImage -drive file=disk.img,format=raw,if=scsi
-          pause
-          EOF_BAT32
-
-          ls -lh "$ROOT_DIR/qemu_out"
+          ls -lh "$ROOT_DIR/artifacts_rom" "$ROOT_DIR/qemu_out"
 
       - name: Upload ROM disk.img Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: GT-S5570i-com.dyanogenmod-DISK-ROM-Run${{ github.run_number }}
+          name: GT-S5570i-com.dyanogenmod-disk.img-Run${{ github.run_number }}
           path: artifacts_rom/*
           if-no-files-found: warn
 
-      - name: Upload QEMU Launcher Artifact
+      - name: Upload QEMU disk.img Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: GT-S5570i-com.dyanogenmod-QEMU-Run${{ github.run_number }}
+          name: GT-S5570i-com.dyanogenmod-QEMU-disk.img-Run${{ github.run_number }}
           path: qemu_out/*
           if-no-files-found: warn
