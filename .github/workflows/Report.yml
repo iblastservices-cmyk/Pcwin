@@ -1,4 +1,4 @@
-name: Separated ROM & QEMU Artifacts GT-S5570i com.dyanogenmod (~100MB)
+name: Build GT-S5570i com.dyanogenmod ROM Only
 
 on:
   workflow_dispatch:
@@ -6,18 +6,18 @@ on:
 permissions: write-all
 
 jobs:
-  build:
+  build_rom:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Full Clean & Space Check Before Build
+      - name: Clean & Check Disk Space
         run: |
           set -e
-          rm -rf work custom_boot artifacts_rom qemu_out repos_src fdroid_cache qemu-bundle
+          rm -rf work custom_boot artifacts_rom repos_src fdroid_cache
           sudo apt-get clean || true
           df -h
 
-      - name: Install Real Build Toolchain (JDK, GCC ARM, Make, Image Tools)
+      - name: Install Build & Image Tools
         run: |
           set -e
           sudo apt-get update
@@ -25,7 +25,7 @@ jobs:
             git zip unzip coreutils curl python3-pil rsync e2fsprogs cpio gzip \
             default-jdk make gcc gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi
 
-      - name: Step 1 - Build Bootanimation (Toolkit_2 Style, 240x320)
+      - name: Build Bootanimation (240x320)
         run: |
           set -e
           mkdir -p work/rom_pkg/system/media work/rom_pkg/META-INF/com/google/android custom_boot/part0 custom_boot/part1
@@ -149,7 +149,7 @@ jobs:
           EOF
           ls -lh work/rom_pkg/system/media/bootanimation.zip
 
-      - name: Step 2 - Real Compilation (ARM C Binaries + Java Modules com.dyanogenmod.*) + Sources + boot.img First
+      - name: Build ROM Package & boot.img
         run: |
           set -e
           ROOT_DIR="$PWD"
@@ -163,9 +163,7 @@ jobs:
           mkdir -p "$SYS/priv-app" "$SYS/app" "$SYS/xbin" "$SYS/bin" "$SYS/lib/hw" "$SYS/lib/modules" \
                    "$SYS/framework" "$SYS/etc/permissions" "$SYS/etc/init.d" \
                    "$SYS/vendor/lib" "$SYS/vendor/etc" "$SYS/vendor/bin" "$SYS/vendor/firmware" \
-                   "$SYS/media/audio/ringtones" "$SYS/media/audio/notifications" \
-                   "$SYS/media/audio/alarms" "$SYS/media/audio/ui" "$SYS/fonts" "$SYS/usr/keylayout" \
-                   "$SYS/compiled_modules" \
+                   "$SYS/usr/keylayout" "$SYS/compiled_modules" \
                    "$DATA_DIR/app" "$DATA_DIR/local/tmp" "$DATA_DIR/system"
 
           cp "$ROOT_DIR/work/cid_red.png" "$SYS/media/dm_cid_red.png" 2>/dev/null || true
@@ -344,18 +342,9 @@ jobs:
             echo "[COMPILED OK] $pkg_name -> $out_file"
           }
 
-          compile_dyanogenmod_module "systemmanager" "$SYS/priv-app/com.dyanogenmod.systemmanager.jar"
-          compile_dyanogenmod_module "themechooser" "$SYS/app/com.dyanogenmod.themechooser.jar"
-          compile_dyanogenmod_module "cmupdater" "$SYS/app/com.dyanogenmod.cmupdater.jar"
-          compile_dyanogenmod_module "systemui" "$SYS/priv-app/com.dyanogenmod.systemui.jar"
-          compile_dyanogenmod_module "settings" "$SYS/priv-app/com.dyanogenmod.settings.jar"
-          compile_dyanogenmod_module "trebuchet" "$SYS/app/com.dyanogenmod.trebuchet.jar"
-          compile_dyanogenmod_module "torch" "$SYS/app/com.dyanogenmod.torch.jar"
-          compile_dyanogenmod_module "superuser" "$SYS/app/com.dyanogenmod.superuser.jar"
-          compile_dyanogenmod_module "terminal" "$SYS/app/com.dyanogenmod.terminal.jar"
-          compile_dyanogenmod_module "filemanager" "$SYS/app/com.dyanogenmod.filemanager.jar"
-          compile_dyanogenmod_module "calculator" "$SYS/app/com.dyanogenmod.calculator.jar"
-          compile_dyanogenmod_module "browser" "$SYS/app/com.dyanogenmod.browser.jar"
+          for mod in systemmanager themechooser cmupdater systemui settings trebuchet torch superuser terminal filemanager calculator browser; do
+            compile_dyanogenmod_module "$mod" "$SYS/app/com.dyanogenmod.${mod}.jar"
+          done
           compile_dyanogenmod_module "framework" "$SYS/framework/com.dyanogenmod.framework.jar"
 
           FDROID_APKS=(
@@ -651,142 +640,12 @@ jobs:
           cp "$ROOT_DIR/work/rom_pkg/system/media/bootanimation.zip" "$ROOT_DIR/artifacts_rom/bootanimation_${BUILD_STAMP}.zip"
           cp "$ROOT_DIR/work/rom_pkg/zImage" "$ROOT_DIR/artifacts_rom/zImage"
 
-          rm -rf "$ROOT_DIR/work/kernel_src" "$ROOT_DIR/repos_src" "$ROOT_DIR/fdroid_cache" "$ROOT_DIR/work/compile_tmp"
+          rm -rf "$ROOT_DIR/work" "$ROOT_DIR/custom_boot" "$ROOT_DIR/repos_src" "$ROOT_DIR/fdroid_cache"
+          ls -lh "$ROOT_DIR/artifacts_rom"
 
-          echo "=== ROM PRODUCED FIRST ==="
-          ls -lh "$ROM_ZIP" "$ROOT_DIR/artifacts_rom/boot.img" "$ROOT_DIR/artifacts_rom/bootanimation_${BUILD_STAMP}.zip" "$ROOT_DIR/artifacts_rom/zImage"
-
-      - name: Step 3 - Produce QEMU Setup & 64-bit / 32-bit Launchers After ROM
-        run: |
-          set -e
-          ROOT_DIR="$PWD"
-          mkdir -p "$ROOT_DIR/qemu_out"
-
-          LATEST_ROM=$(ls -t "$ROOT_DIR/artifacts_rom"/GT-S5570i_com.dyanogenmod_2.0_*.zip 2>/dev/null | head -n 1 || true)
-          LATEST_BOOT=$(ls -t "$ROOT_DIR/artifacts_rom"/bootanimation_*.zip 2>/dev/null | head -n 1 || true)
-
-          if [ -n "$LATEST_ROM" ] && [ -s "$LATEST_ROM" ]; then
-            unzip -q -o "$LATEST_ROM" -d "$ROOT_DIR/qemu_out/rom_extracted" || true
-          fi
-
-          dd if=/dev/zero of="$ROOT_DIR/qemu_out/system.img" bs=1M count=256 status=none
-          if [ -d "$ROOT_DIR/qemu_out/rom_extracted/system" ]; then
-            mkfs.ext4 -F -d "$ROOT_DIR/qemu_out/rom_extracted/system" "$ROOT_DIR/qemu_out/system.img" >/dev/null 2>&1 || \
-              mkfs.ext4 -F "$ROOT_DIR/qemu_out/system.img" >/dev/null 2>&1
-          else
-            mkfs.ext4 -F "$ROOT_DIR/qemu_out/system.img" >/dev/null 2>&1
-          fi
-
-          mkdir -p "$ROOT_DIR/qemu_out/userdata_fs/media/0"
-          echo "GT-S5570i com.dyanogenmod QEMU Userdata (64/32-bit Ready)" > "$ROOT_DIR/qemu_out/userdata_fs/media/0/info.txt"
-          dd if=/dev/zero of="$ROOT_DIR/qemu_out/userdata.img" bs=1M count=64 status=none
-          mkfs.ext4 -F -d "$ROOT_DIR/qemu_out/userdata_fs" "$ROOT_DIR/qemu_out/userdata.img" >/dev/null 2>&1 || \
-            mkfs.ext4 -F "$ROOT_DIR/qemu_out/userdata.img" >/dev/null 2>&1
-
-          cp -f "$ROOT_DIR/artifacts_rom/zImage" "$ROOT_DIR/qemu_out/zImage" 2>/dev/null || true
-          cp -f "$ROOT_DIR/artifacts_rom/boot.img" "$ROOT_DIR/qemu_out/boot.img" 2>/dev/null || true
-          [ -n "$LATEST_BOOT" ] && cp -f "$LATEST_BOOT" "$ROOT_DIR/qemu_out/bootanimation.zip" || true
-
-          cat << 'EOF_SETUP' > "$ROOT_DIR/qemu_out/setup"
-          #!/usr/bin/env bash
-          set -e
-          cd "$(dirname "$0")"
-          echo "[QEMU Setup] Checking host architecture and QEMU installation..."
-          ARCH_BIT=$(getconf LONG_BIT 2>/dev/null || uname -m)
-          echo "Detected host: $ARCH_BIT ($(uname -m))"
-
-          if command -v apt-get >/dev/null 2>&1 && ! command -v qemu-system-arm >/dev/null 2>&1; then
-            echo "Installing QEMU ARM emulator via apt-get..."
-            sudo apt-get update -qq && sudo apt-get install -y -qq qemu-system-arm
-          fi
-
-          chmod +x ./qemu_64 ./qemu_32 2>/dev/null || true
-          touch ./.qemu_setup_done
-          echo "[QEMU Setup Complete] Run ./qemu_64 (for 64-bit) or ./qemu_32 (for 32-bit)."
-          EOF_SETUP
-          chmod +x "$ROOT_DIR/qemu_out/setup"
-
-          cat << 'EOF_SETUP_BAT' > "$ROOT_DIR/qemu_out/setup.bat"
-          @echo off
-          title GT-S5570i com.dyanogenmod QEMU Setup (64-bit / 32-bit)
-          cd /d "%~dp0"
-          echo [QEMU Setup] Verifying QEMU environment in %cd%
-          if exist "qemu_64.bat" echo Ready: qemu_64.bat
-          if exist "qemu_32.bat" echo Ready: qemu_32.bat
-          echo SETUP_OK> .qemu_setup_done
-          echo [QEMU Setup Complete] Launch qemu_64.bat or qemu_32.bat
-          pause
-          EOF_SETUP_BAT
-
-          cat << 'EOF_Q64' > "$ROOT_DIR/qemu_out/qemu_64"
-          #!/usr/bin/env bash
-          set -e
-          cd "$(dirname "$0")"
-          [ ! -f ./.qemu_setup_done ] && ./setup
-          qemu-system-arm -M versatilepb -cpu arm1176 -m 256 \
-            -kernel zImage \
-            -drive file=system.img,format=raw,if=ide \
-            -drive file=userdata.img,format=raw,if=ide
-          EOF
-          chmod +x "$ROOT_DIR/qemu_out/qemu_64"
-
-          cat << 'EOF_Q64_BAT' > "$ROOT_DIR/qemu_out/qemu_64.bat"
-          @echo off
-          title GT-S5570i com.dyanogenmod QEMU 64-bit Launcher
-          cd /d "%~dp0"
-          if not exist ".qemu_setup_done" call setup.bat
-          if exist "qemu-system-arm.exe" (
-            qemu-system-arm.exe -M versatilepb -cpu arm1176 -m 256 -kernel zImage -drive file=system.img,format=raw,if=ide -drive file=userdata.img,format=raw,if=ide
-          ) else (
-            qemu-system-arm -M versatilepb -cpu arm1176 -m 256 -kernel zImage -drive file=system.img,format=raw,if=ide -drive file=userdata.img,format=raw,if=ide
-          )
-          pause
-          EOF_Q64_BAT
-
-          cat << 'EOF_Q32' > "$ROOT_DIR/qemu_out/qemu_32"
-          #!/usr/bin/env bash
-          set -e
-          cd "$(dirname "$0")"
-          [ ! -f ./.qemu_setup_done ] && ./setup
-          linux32 qemu-system-arm -M versatilepb -cpu arm1176 -m 192 \
-            -kernel zImage \
-            -drive file=system.img,format=raw,if=ide \
-            -drive file=userdata.img,format=raw,if=ide 2>/dev/null || \
-          qemu-system-arm -M versatilepb -cpu arm1176 -m 192 \
-            -kernel zImage \
-            -drive file=system.img,format=raw,if=ide \
-            -drive file=userdata.img,format=raw,if=ide
-          EOF_Q32
-          chmod +x "$ROOT_DIR/qemu_out/qemu_32"
-
-          cat << 'EOF_Q32_BAT' > "$ROOT_DIR/qemu_out/qemu_32.bat"
-          @echo off
-          title GT-S5570i com.dyanogenmod QEMU 32-bit Launcher
-          cd /d "%~dp0"
-          if not exist ".qemu_setup_done" call setup.bat
-          if exist "qemu-system-arm.exe" (
-            qemu-system-arm.exe -M versatilepb -cpu arm1176 -m 192 -kernel zImage -drive file=system.img,format=raw,if=ide -drive file=userdata.img,format=raw,if=ide
-          ) else (
-            qemu-system-arm -M versatilepb -cpu arm1176 -m 192 -kernel zImage -drive file=system.img,format=raw,if=ide -drive file=userdata.img,format=raw,if=ide
-          )
-          pause
-          EOF_Q32_BAT
-
-          rm -rf "$ROOT_DIR/qemu_out/rom_extracted" "$ROOT_DIR/qemu_out/userdata_fs" "$ROOT_DIR/work" "$ROOT_DIR/custom_boot"
-
-          echo "=== FINAL ARTIFACTS SIZE CHECK ==="
-          ls -lh "$ROOT_DIR/artifacts_rom" "$ROOT_DIR/qemu_out"
-
-      - name: Upload ROM Artifact Separately
+      - name: Upload ROM Artifact
         uses: actions/upload-artifact@v4
         with:
           name: GT-S5570i-com.dyanogenmod-ROM-Run${{ github.run_number }}
           path: artifacts_rom/*
-          if-no-files-found: warn
-
-      - name: Upload QEMU Artifact Separately
-        uses: actions/upload-artifact@v4
-        with:
-          name: GT-S5570i-com.dyanogenmod-QEMU-64-32bit-Run${{ github.run_number }}
-          path: qemu_out/*
           if-no-files-found: warn
