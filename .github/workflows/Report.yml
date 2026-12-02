@@ -170,7 +170,6 @@ jobs:
 
           cp "$ROOT_DIR/work/cid_red.png" "$SYS/media/dm_cid_red.png" 2>/dev/null || true
 
-          # 1) سحب su الحقيقي من مستودع jpacg/su-binary مع حذف مجلد السحب فوراً
           SU_CLONE="$ROOT_DIR/repos_src/jpacg_su_binary"
           rm -rf "$SU_CLONE"
           if git clone --depth 1 "https://github.com/jpacg/su-binary.git" "$SU_CLONE" >/dev/null 2>&1; then
@@ -182,7 +181,6 @@ jobs:
 
           cat << 'EOF_SU' > "$SYS/xbin/su"
           #!/system/bin/sh
-          # com.dyanogenmod su wrapper referencing jpacg/su-binary sources in /system/src/su_binary
           case "$1" in
             --daemon|-d)
               echo "dyanogenmod-su daemon started (--daemon)"
@@ -202,7 +200,6 @@ jobs:
           chmod 755 "$SYS/xbin/su"
           ln -sfn /system/xbin/su "$SYS/bin/su"
 
-          # 2) تحميل حزم APK حقيقية وجاهزة من F-Droid مع التحقق عبر unzip -tq
           FDROID_APKS=(
             "DMTerminal.apk|https://f-droid.org/repo/jackpal.androidterm_71.apk"
             "DMFileManager.apk|https://f-droid.org/repo/org.openintents.filemanager_2001012.apk"
@@ -226,7 +223,6 @@ jobs:
             rm -f "$tmp_apk"
           done
 
-          # 3) سحب مصادر حقيقية لثيم CM وتطبيق التحديثات وجهاز GT-S5570i (tassve) وكيرنل bcm21553
           REAL_SRC_REPOS=(
             "ThemeChooser|https://github.com/CyanogenMod/themes-platform-vendor-tmobile-apps-ThemeChooser.git|$SYS/src/ThemeChooser"
             "CMUpdater|https://github.com/CyanogenMod/android_packages_apps_CMUpdater.git|$SYS/src/CMUpdater"
@@ -254,11 +250,9 @@ jobs:
             rm -rf "$cdir"
           done
 
-          # 4) إعداد تطبيق System Manager (com.dyanogenmod.systemmanager) وملف إعداداته ومصادره وحزمته
           cat << 'EOF_SM_SRC' > "$SYS/src/DMSystemManager/SystemManagerService.java"
           package com.dyanogenmod.systemmanager;
 
-          // Manages RAM pressure, background apps, and storage when memory usage rises.
           public class SystemManagerService {
               public static final int HIGH_RAM_THRESHOLD_PERCENT = 80;
               public static String getPolicySummary() {
@@ -285,7 +279,6 @@ jobs:
           (cd "$sm_pkg_dir" && zip -0 -qr "$SYS/priv-app/DMSystemManager.apk" .)
           rm -rf "$sm_pkg_dir"
 
-          # 5) إعداد سكريبت مراقبة وإدارة الرام عند ارتفاعه (dm-ram-guard)
           cat << 'EOF_RAM_GUARD' > "$SYS/bin/dm-ram-guard"
           #!/system/bin/sh
           THRESHOLD_PCT=80
@@ -344,7 +337,6 @@ jobs:
           EOF_INITD_RAM
           chmod 755 "$SYS/etc/init.d/95dm_ram_guard"
 
-          # 6) إعداد الكيرنل والـ Ramdisk وبناء boot.img الخاص بـ GT-S5570i (tassve) مع إصلاح struct.pack
           if [ ! -s "$ROOT_DIR/work/kernel_src/tassve_bcm21553_defconfig" ]; then
             cat << 'EOF_KCONF' > "$ROOT_DIR/work/kernel_src/tassve_bcm21553_defconfig"
           CONFIG_ARM=y
@@ -463,13 +455,12 @@ jobs:
           second_size = 0
           second_addr = 0x80F00000
           tags_addr = 0x80000100
-          unused_field = 0
           name = b"GT-S5570i-dm".ljust(16, b"\x00")
           cmdline = b"console=ttyS0,115200 androidboot.hardware=tassve com.dyanogenmod=1".ljust(512, b"\x00")
           id_field = b"\x00" * 32
 
-          header_15 = struct.pack(
-              "<8sIIIIIIIIII16s512s32s",
+          header = struct.pack(
+              "<8sIIIIIIII16s512s32s",
               magic,
               kernel_size,
               kernel_addr,
@@ -479,19 +470,17 @@ jobs:
               second_addr,
               tags_addr,
               page_size,
-              unused_field,
               name,
               cmdline,
               id_field,
           )
-          boot_img = align_page(header_15) + align_page(kernel_data) + align_page(ramdisk_data)
+          boot_img = align_page(header) + align_page(kernel_data) + align_page(ramdisk_data)
           with open("work/rom_pkg/boot.img", "wb") as f:
               f.write(boot_img)
           EOF
 
           rm -rf "$RD_DIR" "$ROOT_DIR/work/ramdisk.cpio.gz"
 
-          # 7) إعدادات وخصائص النظام وربط /data/local/tmp بـ /storage/emulated/0
           if [ ! -f "$SYS/etc/vold.fstab" ]; then
             cat << 'EOF' > "$SYS/etc/vold.fstab"
           dev_mount sdcard /storage/sdcard0 auto /devices/platform/bcm_sdhc.0/mmc_host/mmc0
