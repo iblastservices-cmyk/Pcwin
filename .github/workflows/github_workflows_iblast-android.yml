@@ -2,192 +2,269 @@ name: iBlast Android Gingerbread GT-S5570i
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/**"
+      - "assets/**"
+      - "1.zip"
+      - "2.zip"
 
 permissions:
   contents: read
 
-env:
-  ISO_URL: https://archive.org/download/sjarb_android_20110828/android-x86-2.3-RC1-eeepc.iso
-
 jobs:
   package:
-    runs-on: ubuntu-22.04
+    name: Package GT-S5570i emulator
+    runs-on: windows-2022
     timeout-minutes: 60
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Verify customization files
+      - name: Select customization files
+        shell: bash
         run: |
           set -euo pipefail
-
-          if [ -f assets/1.zip ]; then
-            BOOT_ZIP=assets/1.zip
-          elif [ -f 1.zip ]; then
-            BOOT_ZIP=1.zip
-          else
-            echo "::error::assets/1.zip or 1.zip is missing"
-            exit 1
-          fi
-
-          if [ -f assets/2.zip ]; then
-            THEME_ZIP=assets/2.zip
-          elif [ -f 2.zip ]; then
-            THEME_ZIP=2.zip
-          else
-            echo "::error::assets/2.zip or 2.zip is missing"
-            exit 1
-          fi
-
-          unzip -t "$BOOT_ZIP" >/dev/null
-          unzip -t "$THEME_ZIP" >/dev/null
 
           mkdir -p assets package/custom
-          cp "$BOOT_ZIP" assets/1.zip
-          cp "$THEME_ZIP" assets/2.zip
-          cp assets/1.zip package/custom/S5_BOOT_ANIMATION_STOCK.zip
-          cp assets/2.zip package/custom/meizu.zip
+
+          if [ -f "1.zip" ]; then
+            cp "1.zip" "assets/1.zip"
+          elif [ -f "assets/1.zip" ]; then
+            cp "assets/1.zip" "assets/1.zip"
+          else
+            echo "::error::Missing boot-animation archive: 1.zip or assets/1.zip"
+            exit 1
+          fi
+
+          if [ -f "2.zip" ]; then
+            cp "2.zip" "assets/2.zip"
+          elif [ -f "assets/2.zip" ]; then
+            cp "assets/2.zip" "assets/2.zip"
+          else
+            echo "::error::Missing theme/archive: 2.zip or assets/2.zip"
+            exit 1
+          fi
+
+          cp "assets/1.zip" "package/custom/S5_BOOT_ANIMATION_STOCK.zip"
+          cp "assets/2.zip" "package/custom/meizu.zip"
+
+          echo "Verified customization archives:"
+          sha256sum \
+            package/custom/S5_BOOT_ANIMATION_STOCK.zip \
+            package/custom/meizu.zip
+
+      - name: Validate ZIP archives
+        shell: bash
+        run: |
+          set -euo pipefail
+          unzip -t package/custom/S5_BOOT_ANIMATION_STOCK.zip >/dev/null
+          unzip -t package/custom/meizu.zip >/dev/null
+          echo "Both customization archives are valid ZIP files."
+
+      - name: Restore Android ISO cache
+        uses: actions/cache@v4
+        with:
+          path: package/android-x86.iso
+          key: android-x86-2.3-RC1-eeepc-v1
 
       - name: Download Android-x86 Gingerbread ISO
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          $iso = Join-Path $PWD "package/android-x86.iso"
+          New-Item -ItemType Directory -Force -Path (Split-Path $iso) | Out-Null
+
+          if (!(Test-Path $iso) -or (Get-Item $iso).Length -lt 50MB) {
+            Invoke-WebRequest `
+              -Uri "https://archive.org/download/sjarb_android_20110828/android-x86-2.3-RC1-eeepc.iso" `
+              -OutFile $iso
+          }
+
+          if (!(Test-Path $iso)) {
+            throw "Android-x86 ISO was not downloaded."
+          }
+
+          $size = (Get-Item $iso).Length
+          if ($size -lt 50MB) {
+            throw "Downloaded ISO is incomplete: $size bytes."
+          }
+
+          Write-Host "ISO size: $size bytes"
+
+      - name: Install QEMU and compiler
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            mingw-w64-x86_64-qemu
+            mingw-w64-x86_64-gcc
+            zip
+            unzip
+            mingw-w64-x86_64-binutils
+
+      - name: Stage QEMU and compile launcher
+        shell: msys2 {0}
         run: |
           set -euo pipefail
-          curl -fL --retry 5 --retry-delay 5 \
-            "$ISO_URL" \
-            -o package/android-x86.iso
-          test "$(stat -c%s package/android-x86.iso)" -gt 50000000
-
-      - name: Install Linux dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            zip unzip gcc-mingw-w64-x86-64
-
-      - name: Download prebuilt Windows QEMU
-        run: |
-          set -euo pipefail
-          mkdir -p package/qemu
-
-          sudo apt-get install -y p7zip-full curl
-
-          curl -fL --retry 5 --retry-delay 5 \
-            "https://qemu.weilnetz.de/w64/2026/qemu-w64-setup-20261202.exe" \
-            -o qemu-installer.exe
-
-          7z x qemu-installer.exe -oqemu-w64
-          find qemu-w64 -iname "qemu-system-i386.exe" -print
-          find qemu-w64 -iname "qemu-img.exe" -print
-          find qemu-w64 -type f -iname "*.dll" -print
-
-      - name: Stage Windows QEMU
-        run: |
-          set -euo pipefail
-          QEMU_EXE="$(find qemu-w64 -iname qemu-system-i386.exe -print -quit)"
-          QEMU_IMG="$(find qemu-w64 -iname qemu-img.exe -print -quit)"
-
-          test -n "$QEMU_EXE"
-          test -n "$QEMU_IMG"
 
           mkdir -p package/qemu/bin package/qemu/share/qemu
-          cp "$QEMU_EXE" package/qemu/bin/
-          cp "$QEMU_IMG" package/qemu/bin/
+          cp /mingw64/bin/qemu-system-i386.exe package/qemu/bin/
+          cp /mingw64/bin/qemu-img.exe package/qemu/bin/
 
-          while IFS= read -r dll; do
-            cp -n "$dll" package/qemu/bin/
-          done < <(find qemu-w64 -type f -iname "*.dll")
-
-          find qemu-w64 -type d -iname qemu -print -quit |
-            while IFS= read -r dir; do
-              cp -a "$dir"/. package/qemu/share/qemu/
+          ldd /mingw64/bin/qemu-system-i386.exe |
+            awk '$3 ~ /^\\// { print $3 }' |
+            sort -u |
+            while IFS= read -r dll; do
+              if [ -f "$dll" ]; then
+                cp -n "$dll" package/qemu/bin/
+              fi
             done
+
+          if [ -d /mingw64/share/qemu ]; then
+            cp -a /mingw64/share/qemu/. package/qemu/share/qemu/
+          fi
 
           test -f package/qemu/bin/qemu-system-i386.exe
           test -f package/qemu/bin/qemu-img.exe
 
-      - name: Compile Windows launcher
-        run: |
           cat > iqemudroid.c <<'EOF'
           #define WIN32_LEAN_AND_MEAN
           #include <windows.h>
           #include <stdio.h>
           #include <string.h>
 
-          int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev,
-                             LPSTR cmd, int show) {
-              char dir[MAX_PATH], exe[MAX_PATH], iso[MAX_PATH];
-              char firmware[MAX_PATH], command[2048];
-              char *slash;
+          int WINAPI WinMain(HINSTANCE instance,
+                             HINSTANCE previous,
+                             LPSTR commandLine,
+                             int showCommand) {
+              char appDirectory[MAX_PATH];
+              char qemuExecutable[MAX_PATH];
+              char androidIso[MAX_PATH];
+              char firmwareDirectory[MAX_PATH];
+              char launchCommand[2048];
+              char *separator;
 
-              (void)inst;
-              (void)prev;
-              (void)cmd;
-              (void)show;
+              (void)instance;
+              (void)previous;
+              (void)commandLine;
+              (void)showCommand;
 
-              GetModuleFileNameA(NULL, dir, MAX_PATH);
-              slash = strrchr(dir, '\\');
-              if (!slash) return 1;
-              *slash = '\0';
-
-              snprintf(exe, sizeof(exe),
-                       "%s\\qemu\\bin\\qemu-system-i386.exe", dir);
-              snprintf(iso, sizeof(iso),
-                       "%s\\android-x86.iso", dir);
-              snprintf(firmware, sizeof(firmware),
-                       "%s\\qemu\\share\\qemu", dir);
-
-              snprintf(command, sizeof(command),
-                  "\"%s\" -L \"%s\" -accel tcg -m 384 -smp 1 "
-                  "-vga std -display sdl -boot d -cdrom \"%s\" "
-                  "-name \"iBlast GT-S5570i Android 2.3\"",
-                  exe, firmware, iso);
-
-              STARTUPINFOA si = {0};
-              PROCESS_INFORMATION pi = {0};
-              si.cb = sizeof(si);
-
-              if (!CreateProcessA(NULL, command, NULL, NULL, FALSE, 0,
-                                  NULL, dir, &si, &pi)) {
-                  MessageBoxA(NULL, "Could not start IQemuDroid.",
-                              "iBlast IQemuDroid", MB_ICONERROR);
+              if (!GetModuleFileNameA(NULL,
+                                      appDirectory,
+                                      MAX_PATH)) {
                   return 1;
               }
 
-              CloseHandle(pi.hThread);
-              CloseHandle(pi.hProcess);
+              separator = strrchr(appDirectory, '\\');
+              if (!separator) {
+                  return 1;
+              }
+
+              *separator = '\0';
+
+              snprintf(qemuExecutable,
+                       sizeof(qemuExecutable),
+                       "%s\\qemu\\bin\\qemu-system-i386.exe",
+                       appDirectory);
+
+              snprintf(androidIso,
+                       sizeof(androidIso),
+                       "%s\\android-x86.iso",
+                       appDirectory);
+
+              snprintf(firmwareDirectory,
+                       sizeof(firmwareDirectory),
+                       "%s\\qemu\\share\\qemu",
+                       appDirectory);
+
+              if (GetFileAttributesA(qemuExecutable) ==
+                  INVALID_FILE_ATTRIBUTES) {
+                  MessageBoxA(NULL,
+                              "QEMU executable is missing.",
+                              "iBlast IQemuDroid",
+                              MB_ICONERROR);
+                  return 1;
+              }
+
+              if (GetFileAttributesA(androidIso) ==
+                  INVALID_FILE_ATTRIBUTES) {
+                  MessageBoxA(NULL,
+                              "Android-x86 ISO is missing.",
+                              "iBlast IQemuDroid",
+                              MB_ICONERROR);
+                  return 1;
+              }
+
+              snprintf(launchCommand,
+                       sizeof(launchCommand),
+                       "\"%s\" -L \"%s\" -accel tcg "
+                       "-m 384 -smp 1 -vga std -display sdl "
+                       "-boot d -cdrom \"%s\" "
+                       "-name \"GT-S5570i Android 2.3.6\"",
+                       qemuExecutable,
+                       firmwareDirectory,
+                       androidIso);
+
+              STARTUPINFOA startupInfo = {0};
+              PROCESS_INFORMATION processInfo = {0};
+              startupInfo.cb = sizeof(startupInfo);
+
+              if (!CreateProcessA(NULL,
+                                  launchCommand,
+                                  NULL,
+                                  NULL,
+                                  FALSE,
+                                  0,
+                                  NULL,
+                                  appDirectory,
+                                  &startupInfo,
+                                  &processInfo)) {
+                  MessageBoxA(NULL,
+                              "Could not start QEMU.",
+                              "iBlast IQemuDroid",
+                              MB_ICONERROR);
+                  return 1;
+              }
+
+              CloseHandle(processInfo.hThread);
+              CloseHandle(processInfo.hProcess);
               return 0;
           }
           EOF
 
-          x86_64-w64-mingw32-gcc -O2 -mwindows iqemudroid.c \
-            -o package/iqemudroid.exe
+          gcc -O2 -mwindows iqemudroid.c -o package/iqemudroid.exe
+          test -f package/iqemudroid.exe
 
-      - name: Add branding and package
+      - name: Add device information and branding files
+        shell: bash
         run: |
+          set -euo pipefail
+
+          mkdir -p package/branding package/custom
+
           cat > package/README.txt <<'EOF'
           iBlast IQemuDroid
-          GT-S5570i-inspired profile
-          Android 2.3.6 Gingerbread
+          GT-S5570i-inspired Android 2.3.6 package
 
-          This package is Android-x86 emulation, not Samsung firmware.
+          This package uses Android-x86 emulation. It is not Samsung
+          GT-S5570i firmware and does not emulate the phone's ARM chipset.
+
+          Double-click iqemudroid.exe to boot the included Android-x86 ISO.
 
           Included customization archives:
-          custom/S5_BOOT_ANIMATION_STOCK.zip
-          custom/meizu.zip
+          - custom/S5_BOOT_ANIMATION_STOCK.zip
+          - custom/meizu.zip
 
-          These files are not automatically installed into the ISO.
-          They require manual/theme-specific installation after
-          booting Android and can require root access.
-
-          Example branding values:
-          ro.product.brand=samsung
-          ro.product.manufacturer=samsung
-          ro.product.model=GT-S5570i
-          ro.product.device=GT-S5570i
-          ro.build.version.release=2.3.6
-          ro.build.display.id=GT-S5570i Android 2.3.6
+          These archives are included for manual inspection or installation.
+          This workflow does not automatically modify or flash the ISO.
           EOF
 
-          mkdir -p package/branding
           cat > package/branding/build.prop.example <<'EOF'
           ro.product.brand=samsung
           ro.product.manufacturer=samsung
@@ -197,10 +274,33 @@ jobs:
           ro.build.display.id=GT-S5570i Android 2.3.6
           EOF
 
-          cp package/README.txt package/branding/README.txt
-          zip -9r iBlast-IQemuDroid-GT-S5570i.zip package
+          cat > package/branding/about.txt <<'EOF'
+          Model: GT-S5570i
+          Android version: 2.3.6 Gingerbread
+          Manufacturer: Samsung-style emulator profile
+          Platform: Android-x86/QEMU
+          EOF
 
-      - name: Upload package
+      - name: Create final archive
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $destination = Join-Path $PWD "iBlast-IQemuDroid-GT-S5570i.zip"
+
+          if (Test-Path $destination) {
+            Remove-Item $destination -Force
+          }
+
+          Compress-Archive `
+            -Path "$PWD/package/*" `
+            -DestinationPath $destination `
+            -CompressionLevel Optimal
+
+          if (!(Test-Path $destination)) {
+            throw "Final ZIP was not created."
+          }
+
+      - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: iBlast-IQemuDroid-GT-S5570i
