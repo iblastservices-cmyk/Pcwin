@@ -1,125 +1,691 @@
-name: Build QEMU i386 from source
+name: Build iqemudroid for Windows
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - main
-    paths:
-      - ".github/workflows/build-qemu.yml"
 
 permissions:
   contents: read
-  actions: write
 
 jobs:
-  build-qemu-linux:
-    runs-on: ubuntu-24.04
+  build:
+    runs-on: windows-latest
     timeout-minutes: 120
 
-    env:
-      QEMU_VERSION: "11.2.0-rc2"
-      TARGET_LIST: "i386-softmmu"
-
     steps:
-      - name: Checkout repository
+      - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install build dependencies
+      - name: Prepare folders
+        shell: pwsh
         run: |
-          sudo apt-get update
+          $ErrorActionPreference = "Stop"
+          Remove-Item package, src -Recurse -Force -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force package/qemu | Out-Null
+          New-Item -ItemType Directory -Force package/theme | Out-Null
+          New-Item -ItemType Directory -Force src | Out-Null
 
-          sudo apt-get install -y \
-            build-essential \
-            ca-certificates \
-            curl \
-            wget \
-            ninja-build \
-            pkg-config \
-            python3 \
-            python3-pip \
-            python3-venv \
-            libglib2.0-dev \
-            libpixman-1-dev \
-            zlib1g-dev \
-            libslirp-dev \
-            libsdl2-dev
-
-      - name: Download QEMU source
+      - name: Download Android-x86 ISO
+        shell: pwsh
         run: |
-          wget \
-            "https://download.qemu.org/qemu-${QEMU_VERSION}.tar.xz" \
-            --progress=bar:force \
-            --output-document="qemu-${QEMU_VERSION}.tar.xz"
+          $ErrorActionPreference = "Stop"
 
-          test -s "qemu-${QEMU_VERSION}.tar.xz"
+          $url = "https://archive.org/download/android-x86-4.0-eeepc-20120101-v20250728/Android-x86-2.3-vm-20120130.iso"
+          $out = "package/Android-x86-2.3.iso"
 
-          tar -xJf "qemu-${QEMU_VERSION}.tar.xz"
+          curl.exe --location --fail --retry 5 --retry-delay 4 `
+            --connect-timeout 30 --max-time 1800 `
+            --output "$out" "$url"
 
-      - name: Configure QEMU i386
-        working-directory: qemu-${{ env.QEMU_VERSION }}
+          if (!(Test-Path $out) -or (Get-Item $out).Length -lt 25MB) {
+            throw "Android ISO download failed or file is too small."
+          }
+
+          $stream = [System.IO.File]::OpenRead((Resolve-Path $out))
+          try {
+            $stream.Position = 32769
+            $signature = [byte[]]::new(5)
+            $count = $stream.Read($signature, 0, 5)
+          }
+          finally {
+            $stream.Dispose()
+          }
+
+          if (
+            $count -ne 5 -or
+            [System.Text.Encoding]::ASCII.GetString($signature) -ne "CD001"
+          ) {
+            throw "Downloaded file is not a valid ISO-9660 image."
+          }
+
+      - name: Set up Firefox for optional theme download
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Playwright Firefox
+        continue-on-error: true
+        shell: pwsh
         run: |
-          ./configure \
-            --target-list="${TARGET_LIST}" \
-            --enable-sdl \
-            --enable-slirp \
-            --disable-werror
+          python -m pip install playwright
+          python -m playwright install firefox
 
-      - name: Build QEMU
-        working-directory: qemu-${{ env.QEMU_VERSION }}
+      - name: Download theme or use assets fallback
+        shell: pwsh
         run: |
-          make -j"$(nproc)"
+          $ErrorActionPreference = "Continue"
 
-      - name: Validate i386 executable
-        working-directory: qemu-${{ env.QEMU_VERSION }}
+          $output = "package/theme/meizu.zip"
+          $localCandidates = @(
+            "assets/meizu.zip",
+            "meizu.zip"
+          )
+
+          @'
+          import asyncio
+          import zipfile
+          from pathlib import Path
+          from playwright.async_api import async_playwright
+
+          url = "https://xdaforums.com/attachments/meizu-zip.688367/"
+          output = Path("package/theme/meizu.zip")
+
+          async def main():
+              async with async_playwright() as p:
+                  browser = await p.firefox.launch(headless=True)
+                  page = await browser.new_page(accept_downloads=True)
+
+                  try:
+                      response = await page.goto(
+                          url,
+                          wait_until="domcontentloaded",
+                          timeout=60000
+                      )
+
+                      if response is None or response.status >= 400:
+                          status = response.status if response else "no response"
+                          raise RuntimeError(f"XDA response: {status}")
+
+                      content_type = response.headers.get(
+                          "content-type", ""
+                      ).lower()
+                      body = await response.body()
+
+                      if (
+                          body.startswith(b"PK\x03\x04")
+                          or body.startswith(b"PK\x05\x06")
+                          or "application/zip" in content_type
+                          or "application/x-zip" in content_type
+                      ):
+                          output.parent.mkdir(parents=True, exist_ok=True)
+                          output.write_bytes(body)
+                      else:
+                          links = await page.locator("a").evaluate_all("""
+                              nodes => nodes.map(a => ({
+                                  href: a.href,
+                                  text: (
+                                      a.innerText ||
+                                      a.getAttribute("aria-label") ||
+                                      ""
+                                  ).trim()
+                              })).filter(x =>
+                                  x.href &&
+                                  /download|attachment|\\.zip/i.test(
+                                      x.href + " " + x.text
+                                  )
+                              )
+                          """)
+
+                          for item in links:
+                              try:
+                                  async with page.expect_download(
+                                      timeout=12000
+                                  ) as download_info:
+                                      await page.locator(
+                                          'a[href="' + item["href"] + '"]'
+                                      ).first.click(timeout=8000)
+
+                                  download = await download_info.value
+                                  output.parent.mkdir(
+                                      parents=True,
+                                      exist_ok=True
+                                  )
+                                  await download.save_as(str(output))
+                                  break
+                              except Exception:
+                                  continue
+
+                      if not output.exists() or not zipfile.is_zipfile(output):
+                          raise RuntimeError("No valid ZIP was served by XDA.")
+
+                      with zipfile.ZipFile(output) as archive:
+                          bad_member = archive.testzip()
+                          if bad_member:
+                              raise RuntimeError(
+                                  f"Invalid ZIP member: {bad_member}"
+                              )
+
+                      print("Theme downloaded and ZIP verified.")
+                  finally:
+                      await browser.close()
+
+          try:
+              asyncio.run(main())
+          except Exception as error:
+              print("Theme download unavailable:", error)
+          '@ | Set-Content download-theme.py -Encoding utf8
+
+          python download-theme.py
+
+          if (!(Test-Path $output)) {
+            foreach ($candidate in $localCandidates) {
+              if (Test-Path $candidate) {
+                Copy-Item $candidate $output -Force
+                Write-Host "Using local theme: $candidate"
+                break
+              }
+            }
+          }
+
+          if (Test-Path $output) {
+            python -c "import zipfile,sys; sys.exit(0 if zipfile.is_zipfile(sys.argv[1]) else 1)" "$output"
+            if ($LASTEXITCODE -eq 0) {
+              "THEME_AVAILABLE=true" |
+                Out-File $env:GITHUB_ENV -Append -Encoding utf8
+              Write-Host "Theme included. It will not be flashed automatically."
+            }
+            else {
+              Remove-Item $output -Force
+              "THEME_AVAILABLE=false" |
+                Out-File $env:GITHUB_ENV -Append -Encoding utf8
+              Write-Warning "Theme ZIP invalid; continuing without it."
+            }
+          }
+          else {
+            "THEME_AVAILABLE=false" |
+              Out-File $env:GITHUB_ENV -Append -Encoding utf8
+            Write-Warning "No theme found. Build continues without it."
+          }
+
+      - name: Install Windows QEMU package
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            mingw-w64-x86_64-qemu
+            mingw-w64-x86_64- SDL2
+          pacboy: >-
+            toolchain:p
+
+      - name: Package Windows QEMU files
+        shell: pwsh
         run: |
-          test -x "build/qemu-system-i386"
-          test -x "build/qemu-img" 2>/dev/null || true
+          $ErrorActionPreference = "Stop"
 
-          file "build/qemu-system-i386"
+          $bin = "C:\msys64\mingw64\bin"
+          $share = "C:\msys64\mingw64\share\qemu"
 
-      - name: Create package
-        working-directory: qemu-${{ env.QEMU_VERSION }}
+          if (!(Test-Path "$bin\qemu-system-i386.exe")) {
+            throw "MSYS2 did not provide qemu-system-i386.exe."
+          }
+
+          if (!(Test-Path "$bin\qemu-img.exe")) {
+            throw "MSYS2 did not provide qemu-img.exe."
+          }
+
+          New-Item -ItemType Directory -Force package/qemu/bin | Out-Null
+          New-Item -ItemType Directory -Force package/qemu/share | Out-Null
+
+          Copy-Item "$bin\qemu-system-i386.exe" package/qemu/bin/ -Force
+          Copy-Item "$bin\qemu-img.exe" package/qemu/bin/ -Force
+
+          # Copy runtime DLLs from the same MSYS2 environment.
+          Get-ChildItem "$bin\*.dll" -File |
+            Copy-Item -Destination package/qemu/bin -Force
+
+          if (Test-Path $share) {
+            Copy-Item $share package/qemu/share/qemu -Recurse -Force
+          }
+
+          $readme = @'
+          QEMU files are Windows binaries installed by MSYS2 MINGW64.
+          qemu-system-i386.exe emulates an i386 guest; that name does not
+          mean the QEMU host executable is 32-bit.
+          '@
+          Set-Content package/qemu/README.txt $readme -Encoding utf8
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Install icon converter
+        shell: pwsh
         run: |
-          mkdir -p "../package/bin"
-          mkdir -p "../package/share"
+          python -m pip install --upgrade pip
+          python -m pip install pillow
 
-          cp "build/qemu-system-i386" "../package/bin/"
-          cp "build/qemu-img" "../package/bin/" 2>/dev/null || true
-
-          cp "LICENSE" "../package/" 2>/dev/null || true
-          cp "COPYING" "../package/" 2>/dev/null || true
-
-          cp -a "build/pc-bios" "../package/share/" 2>/dev/null || true
-          cp -a "build/qemu-bundle" "../package/share/" 2>/dev/null || true
-
-          cat > "../package/README.txt" <<'EOF'
-          QEMU i386 Linux package
-
-          This package is built for Linux x86-64 hosts.
-
-          Run:
-            ./bin/qemu-system-i386
-
-          This executable emulates an i386 guest.
-          It does not create a Windows qemu.exe file.
-          EOF
-
-      - name: Create tar package
+      - name: Create icon from assets/ico.jpg
+        shell: pwsh
         run: |
-          tar \
-            -cJf "qemu-linux-i386-${QEMU_VERSION}.tar.xz" \
-            -C package .
+          @'
+          from pathlib import Path
+          from PIL import Image, ImageDraw
 
-          sha256sum "qemu-linux-i386-${QEMU_VERSION}.tar.xz" \
-            > "qemu-linux-i386-${QEMU_VERSION}.tar.xz.sha256"
+          source = Path("assets/ico.jpg")
+          if not source.exists():
+              source = Path("assets/ico.jpeg")
+          if not source.exists():
+              source = Path("assets/ico.png")
 
-      - name: Upload Linux QEMU package
+          if source.exists():
+              image = Image.open(source).convert("RGBA")
+              image.thumbnail((256, 256), Image.Resampling.LANCZOS)
+              canvas = Image.new("RGBA", (256, 256), (0, 0, 0, 0))
+              canvas.alpha_composite(
+                  image,
+                  ((256-image.width)//2, (256-image.height)//2)
+              )
+              print("Using icon:", source)
+          else:
+              canvas = Image.new("RGBA", (256, 256), (30, 45, 65, 255))
+              draw = ImageDraw.Draw(canvas)
+              draw.rounded_rectangle(
+                  (18, 18, 238, 238),
+                  radius=40,
+                  fill=(35, 120, 190, 255)
+              )
+              draw.text((72, 96), "iQ", fill="white", stroke_width=2)
+              print("No assets/ico.jpg found; using fallback icon.")
+
+          canvas.save(
+              "src/app.ico",
+              format="ICO",
+              sizes=[
+                  (256, 256), (128, 128), (64, 64),
+                  (48, 48), (32, 32), (16, 16)
+              ]
+          )
+          '@ | Set-Content make-icon.py -Encoding utf8
+          python make-icon.py
+
+      - name: Create Windows x86 application project
+        shell: pwsh
+        run: |
+          @'
+          <Project Sdk="Microsoft.NET.Sdk">
+            <PropertyGroup>
+              <OutputType>WinExe</OutputType>
+              <TargetFramework>net8.0-windows</TargetFramework>
+              <UseWindowsForms>true</UseWindowsForms>
+              <EnableWindowsTargeting>true</EnableWindowsTargeting>
+              <Nullable>enable</Nullable>
+              <ImplicitUsings>enable</ImplicitUsings>
+              <RuntimeIdentifier>win-x86</RuntimeIdentifier>
+              <PlatformTarget>x86</PlatformTarget>
+              <Prefer32Bit>true</Prefer32Bit>
+              <SelfContained>true</SelfContained>
+              <PublishSingleFile>true</PublishSingleFile>
+              <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+              <AssemblyName>iqemudroid</AssemblyName>
+              <RootNamespace>Iqemudroid</RootNamespace>
+              <ApplicationIcon>app.ico</ApplicationIcon>
+              <Company>iblast</Company>
+              <Product>iqemudroid</Product>
+              <Description>iqemudroid</Description>
+              <Copyright>iblast</Copyright>
+              <AssemblyVersion>1.0.0.0</AssemblyVersion>
+              <FileVersion>1.0.0.0</FileVersion>
+              <Version>1.0</Version>
+            </PropertyGroup>
+          </Project>
+          '@ | Set-Content src/iqemudroid.csproj -Encoding utf8
+
+          @'
+          using System.Diagnostics;
+          using System.Globalization;
+
+          namespace Iqemudroid;
+
+          internal static class Program
+          {
+              [STAThread]
+              private static void Main()
+              {
+                  ApplicationConfiguration.Initialize();
+                  Application.Run(new MainForm());
+              }
+          }
+
+          internal sealed class MainForm : Form
+          {
+              private readonly NumericUpDown ram = new();
+              private readonly Button start = new();
+              private readonly Button stop = new();
+              private readonly Label status = new();
+              private Process? qemu;
+
+              private string Root => AppContext.BaseDirectory;
+              private string Iso => Path.Combine(Root, "Android-x86-2.3.iso");
+              private string Disk => Path.Combine(Root, "android-data.qcow2");
+              private string Qemu => Path.Combine(
+                  Root, "qemu", "bin", "qemu-system-i386.exe");
+              private string QemuImg => Path.Combine(
+                  Root, "qemu", "bin", "qemu-img.exe");
+
+              public MainForm()
+              {
+                  Text = "iqemudroid";
+                  Width = 430;
+                  Height = 260;
+                  StartPosition = FormStartPosition.CenterScreen;
+                  FormBorderStyle = FormBorderStyle.FixedDialog;
+                  MaximizeBox = false;
+
+                  var layout = new TableLayoutPanel
+                  {
+                      Dock = DockStyle.Fill,
+                      Padding = new Padding(18),
+                      ColumnCount = 2,
+                      RowCount = 4
+                  };
+                  layout.ColumnStyles.Add(
+                      new ColumnStyle(SizeType.Percent, 45));
+                  layout.ColumnStyles.Add(
+                      new ColumnStyle(SizeType.Percent, 55));
+
+                  layout.Controls.Add(new Label
+                  {
+                      Text = "RAM (MB):",
+                      Dock = DockStyle.Fill,
+                      TextAlign = ContentAlignment.MiddleLeft
+                  }, 0, 0);
+
+                  ram.Minimum = 256;
+                  ram.Maximum = 4096;
+                  ram.Increment = 256;
+                  ram.Value = 768;
+                  ram.Dock = DockStyle.Fill;
+                  layout.Controls.Add(ram, 1, 0);
+
+                  start.Text = "Start Android";
+                  start.Dock = DockStyle.Fill;
+                  start.Click += (_, _) => StartAndroid();
+                  layout.Controls.Add(start, 0, 1);
+
+                  stop.Text = "Stop QEMU";
+                  stop.Dock = DockStyle.Fill;
+                  stop.Enabled = false;
+                  stop.Click += (_, _) => StopAndroid();
+                  layout.Controls.Add(stop, 1, 1);
+
+                  status.Text = "Ready.";
+                  status.Dock = DockStyle.Fill;
+                  layout.Controls.Add(status, 0, 2);
+                  layout.SetColumnSpan(status, 2);
+
+                  var details = new Label
+                  {
+                      Text = "Windows x86 app; QEMU Windows binaries included.",
+                      Dock = DockStyle.Fill,
+                      TextAlign = ContentAlignment.MiddleLeft
+                  };
+                  layout.Controls.Add(details, 0, 3);
+                  layout.SetColumnSpan(details, 2);
+
+                  Controls.Add(layout);
+
+                  FormClosing += (_, _) =>
+                  {
+                      try
+                      {
+                          if (qemu is { HasExited: false })
+                              qemu.Kill(true);
+                      }
+                      catch
+                      {
+                      }
+                  };
+              }
+
+              private void StartAndroid()
+              {
+                  try
+                  {
+                      if (!File.Exists(Iso))
+                          throw new FileNotFoundException("Android ISO is missing.");
+                      if (!File.Exists(Qemu))
+                          throw new FileNotFoundException("QEMU executable is missing.");
+                      if (!File.Exists(QemuImg))
+                          throw new FileNotFoundException("qemu-img is missing.");
+
+                      if (!File.Exists(Disk))
+                      {
+                          RunHidden(QemuImg, ["create", "-f", "qcow2", Disk, "8G"]);
+                      }
+
+                      if (qemu is { HasExited: false })
+                          return;
+
+                      var info = new ProcessStartInfo
+                      {
+                          FileName = Qemu,
+                          WorkingDirectory = Path.Combine(Root, "qemu", "bin"),
+                          UseShellExecute = false,
+                          CreateNoWindow = true,
+                          WindowStyle = ProcessWindowStyle.Hidden
+                      };
+
+                      string dataDir = Path.Combine(Root, "qemu", "share", "qemu");
+
+                      string[] args =
+                      [
+                          "-name", "iqemudroid",
+                          "-machine", "pc",
+                          "-accel", "tcg",
+                          "-cpu", "pentium2",
+                          "-m", ((int)ram.Value).ToString(
+                              CultureInfo.InvariantCulture),
+                          "-smp", "1",
+                          "-L", dataDir,
+                          "-vga", "std",
+                          "-display", "sdl",
+                          "-boot", "order=d,menu=off",
+                          "-cdrom", Iso,
+                          "-drive", $"file={Disk},if=ide,format=qcow2",
+                          "-netdev", "user,id=net0",
+                          "-device", "rtl8139,netdev=net0"
+                      ];
+
+                      foreach (string arg in args)
+                          info.ArgumentList.Add(arg);
+
+                      qemu = new Process { StartInfo = info };
+                      if (!qemu.Start())
+                          throw new InvalidOperationException("QEMU did not start.");
+
+                      start.Enabled = false;
+                      stop.Enabled = true;
+                      status.Text = "QEMU started. Press Enter in its window if needed.";
+                      qemu.EnableRaisingEvents = true;
+                      qemu.Exited += (_, _) =>
+                      {
+                          if (IsDisposed)
+                              return;
+                          BeginInvoke(new Action(() =>
+                          {
+                              start.Enabled = true;
+                              stop.Enabled = false;
+                              status.Text = "QEMU closed.";
+                          }));
+                      };
+                  }
+                  catch (Exception ex)
+                  {
+                      MessageBox.Show(
+                          this,
+                          ex.Message,
+                          "iqemudroid",
+                          MessageBoxButtons.OK,
+                          MessageBoxIcon.Error);
+                  }
+              }
+
+              private void StopAndroid()
+              {
+                  try
+                  {
+                      if (qemu is { HasExited: false })
+                          qemu.Kill(true);
+                      status.Text = "Stopping QEMU...";
+                  }
+                  catch (Exception ex)
+                  {
+                      MessageBox.Show(this, ex.Message, "iqemudroid");
+                  }
+              }
+
+              private static void RunHidden(
+                  string executable,
+                  IEnumerable<string> args)
+              {
+                  var info = new ProcessStartInfo
+                  {
+                      FileName = executable,
+                      UseShellExecute = false,
+                      CreateNoWindow = true,
+                      RedirectStandardOutput = true,
+                      RedirectStandardError = true
+                  };
+
+                  foreach (string arg in args)
+                      info.ArgumentList.Add(arg);
+
+                  using var process = Process.Start(info)
+                      ?? throw new InvalidOperationException(
+                          "Could not start " + Path.GetFileName(executable));
+
+                  string stdout = process.StandardOutput.ReadToEnd();
+                  string stderr = process.StandardError.ReadToEnd();
+                  process.WaitForExit();
+
+                  if (process.ExitCode != 0)
+                      throw new InvalidOperationException(
+                          string.IsNullOrWhiteSpace(stderr) ? stdout : stderr);
+              }
+          }
+          '@ | Set-Content src/Program.cs -Encoding utf8
+
+      - name: Build iqemudroid.exe as Windows x86
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          dotnet publish src/iqemudroid.csproj `
+            --configuration Release `
+            --runtime win-x86 `
+            --self-contained true `
+            -p:PlatformTarget=x86 `
+            -p:Prefer32Bit=true `
+            -p:PublishSingleFile=true `
+            -p:IncludeNativeLibrariesForSelfExtract=true `
+            --output package
+
+          if (!(Test-Path "package/iqemudroid.exe")) {
+            throw "iqemudroid.exe was not created."
+          }
+
+          $stream = [System.IO.File]::OpenRead(
+            (Resolve-Path "package/iqemudroid.exe")
+          )
+          try {
+            $reader = [System.IO.BinaryReader]::new($stream)
+            $stream.Position = 0x3C
+            $peOffset = $reader.ReadInt32()
+            $stream.Position = $peOffset
+            $signature = $reader.ReadUInt32()
+            $machine = $reader.ReadUInt16()
+
+            if ($signature -ne 0x00004550 -or $machine -ne 0x014C) {
+              throw "iqemudroid.exe is not a 32-bit x86 Windows executable."
+            }
+          }
+          finally {
+            $stream.Dispose()
+          }
+
+          Write-Host "Verified Windows x86 iqemudroid.exe."
+
+      - name: Write README
+        shell: pwsh
+        run: |
+          @'
+          iqemudroid
+
+          Run iqemudroid.exe to open the Android-x86 2.3 virtual machine.
+
+          Included:
+          - iqemudroid.exe: Windows x86 application.
+          - qemu/: Windows QEMU binaries and runtime DLLs.
+          - Android-x86-2.3.iso.
+          - theme/meizu.zip when download or local fallback succeeds.
+
+          Theme fallback paths:
+          1. assets/meizu.zip
+          2. meizu.zip in repository root
+
+          The theme is packaged only. It is not flashed into Android.
+          XDA may deny downloads from GitHub-hosted runners.
+
+          QEMU guest target i386 does not imply the QEMU Windows host binary
+          is 32-bit. This package is intended for Windows 64-bit because the
+          available MSYS2 QEMU package is MINGW64.
+          '@ | Set-Content package/README.txt -Encoding utf8
+
+      - name: Validate package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          $required = @(
+            "package/iqemudroid.exe",
+            "package/Android-x86-2.3.iso",
+            "package/qemu/bin/qemu-system-i386.exe",
+            "package/qemu/bin/qemu-img.exe",
+            "package/README.txt"
+          )
+
+          foreach ($path in $required) {
+            if (!(Test-Path $path)) {
+              throw "Required package file missing: $path"
+            }
+          }
+
+          if (Test-Path "package/theme/meizu.zip") {
+            Write-Host "Meizu theme included."
+          }
+          else {
+            Write-Warning "Theme unavailable; continuing without it."
+          }
+
+      - name: Create portable ZIP
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          Compress-Archive `
+            -Path "package/*" `
+            -DestinationPath "iqemudroid-windows.zip" `
+            -CompressionLevel Fastest `
+            -Force
+
+          Get-FileHash "iqemudroid-windows.zip" -Algorithm SHA256
+
+      - name: Upload Windows application
         uses: actions/upload-artifact@v4
         with:
-          name: qemu-linux-i386
-          path: |
-            qemu-linux-i386-${{ env.QEMU_VERSION }}.tar.xz
-            qemu-linux-i386-${{ env.QEMU_VERSION }}.tar.xz.sha256
+          name: iqemudroid-windows
+          path: iqemudroid-windows.zip
           if-no-files-found: error
+          compression-level: 0
           retention-days: 7
