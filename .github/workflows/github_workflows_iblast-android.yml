@@ -1,0 +1,502 @@
+name: iBlast Android-x86 Gingerbread and IQemuDroid
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  ANDROID_BRANCH: gingerbread-x86
+  QEMU_REF: v9.2.0
+
+jobs:
+  build-android:
+    name: Build Android-x86 Gingerbread ISO
+    runs-on: ubuntu-22.04
+    timeout-minutes: 360
+
+    steps:
+      - name: Install legacy Android build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison build-essential flex g++-multilib gcc-multilib \
+            git gnupg gperf lib32ncurses5-dev lib32z1 lib32stdc++6 \
+            libncurses5-dev libsdl1.2-dev libssl-dev libxml2-utils \
+            lzop make openjdk-8-jdk python-is-python3 rsync \
+            schedtool squashfs-tools zip zlib1g-dev
+
+      - name: Install repo tool
+        run: |
+          mkdir -p "$HOME/bin"
+          curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo \
+            -o "$HOME/bin/repo"
+          chmod +x "$HOME/bin/repo"
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+
+      - name: Sync complete Android-x86 Gingerbread source
+        run: |
+          mkdir android-x86
+          cd android-x86
+          repo init \
+            -u https://github.com/android-x86-mirror/manifest.git \
+            -b "$ANDROID_BRANCH"
+          repo sync -c --no-tags -j2
+
+      - name: Build Android ISO
+        run: |
+          set -e
+          cd android-x86
+          source build/envsetup.sh
+          lunch generic_x86-eng
+          make -j2 iso_img
+
+      - name: Find and stage Android ISO
+        run: |
+          set -e
+          mkdir -p android-artifact
+          ISO="$(find android-x86/out -type f -iname '*.iso' -print -quit)"
+          if [ -z "$ISO" ]; then
+            echo "No ISO was produced. Check the Android build logs and target names."
+            exit 1
+          fi
+          cp "$ISO" android-artifact/android-x86.iso
+          ls -lh android-artifact/android-x86.iso
+
+      - name: Upload Android ISO for packaging
+        uses: actions/upload-artifact@v4
+        with:
+          name: iblast-android-iso
+          path: android-artifact/android-x86.iso
+          if-no-files-found: error
+          retention-days: 7
+
+  build-windows-package:
+    name: Build portable Windows QEMU, launcher EXE, and ZIP
+    runs-on: windows-2022
+    timeout-minutes: 180
+    needs: build-android
+
+    steps:
+      - name: Checkout workflow repository
+        uses: actions/checkout@v4
+
+      - name: Install MSYS2 and QEMU build dependencies
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            git
+            make
+            diffutils
+            perl
+            mingw-w64-x86_64-toolchain
+            mingw-w64-x86_64-SDL2
+            mingw-w64-x86_64-glib2
+            mingw-w64-x86_64-pixman
+            mingw-w64-x86_64-zlib
+            mingw-w64-x86_64-ninja
+            mingw-w64-x86_64-meson
+            mingw-w64-x86_64-python
+            mingw-w64-x86_64-pkgconf
+
+      - name: Download Android ISO
+        uses: actions/download-artifact@v4
+        with:
+          name: iblast-android-iso
+          path: package
+
+      - name: Build QEMU from its Git source
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+
+          git clone https://gitlab.com/qemu-project/qemu.git qemu-src
+          git -C qemu-src checkout "$QEMU_REF"
+
+          mkdir -p qemu-build
+          PREFIX="$(cygpath -u "$GITHUB_WORKSPACE")/package/qemu"
+
+          cd qemu-build
+          ../qemu-src/configure \
+            --prefix="$PREFIX" \
+            --target-list=i386-softmmu \
+            --enable-tools \
+            --enable-sdl \
+            --disable-gtk \
+            --disable-vnc \
+            --disable-curl \
+            --disable-slirp \
+            --disable-werror
+
+          make -j2
+          make install
+
+          test -f "$PREFIX/bin/qemu-system-i386.exe"
+          test -f "$PREFIX/bin/qemu-img.exe"
+
+          # Bundle runtime DLLs used by the QEMU executable and qemu-img.
+          for exe in \
+            "$PREFIX/bin/qemu-system-i386.exe" \
+            "$PREFIX/bin/qemu-img.exe"
+          do
+            ldd "$exe" | awk '/=> \// {print $3}'
+          done | sort -u | while read -r dll; do
+            [ -f "$dll" ] && cp -n "$dll" "$PREFIX/bin/"
+          done
+
+          # QEMU BIOS and device firmware files are installed under share/qemu.
+          test -d "$PREFIX/share/qemu"
+
+      - name: Create IQemuDroid GUI source
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+
+          cat > iqemudroid.c <<'EOF_C'
+          #define WIN32_LEAN_AND_MEAN
+          #include <windows.h>
+          #include <commctrl.h>
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <string.h>
+
+          #define ID_RAM       101
+          #define ID_STORAGE   102
+          #define ID_INSTALL   103
+          #define ID_BOOT      104
+          #define ID_LAUNCH    105
+          #define ID_STATUS    106
+          #define ID_PROGRESS  107
+          #define ID_TIMER     108
+
+          static HWND ramEdit, storageEdit, installRadio, bootRadio;
+          static HWND statusLabel, progressBar;
+          static char appDir[MAX_PATH];
+
+          static void get_app_dir(void) {
+              char path[MAX_PATH];
+              GetModuleFileNameA(NULL, path, MAX_PATH);
+              char *last = strrchr(path, '\\');
+              if (last) *last = '\0';
+              lstrcpynA(appDir, path, MAX_PATH);
+          }
+
+          static int make_path(char *out, size_t size, const char *relative) {
+              int n = snprintf(out, size, "%s\\%s", appDir, relative);
+              return n > 0 && (size_t)n < size;
+          }
+
+          static int read_number(HWND control, int minimum, int maximum, int *out) {
+              char text[32];
+              GetWindowTextA(control, text, sizeof(text));
+              char *end = NULL;
+              long value = strtol(text, &end, 10);
+              if (end == text || *end != '\0' || value < minimum || value > maximum)
+                  return 0;
+              *out = (int)value;
+              return 1;
+          }
+
+          static int run_and_wait(char *command, const char *workingDir) {
+              STARTUPINFOA si = {0};
+              PROCESS_INFORMATION pi = {0};
+              si.cb = sizeof(si);
+              if (!CreateProcessA(NULL, command, NULL, NULL, FALSE, 0,
+                                  NULL, workingDir, &si, &pi))
+                  return 0;
+              WaitForSingleObject(pi.hProcess, INFINITE);
+              DWORD code = 1;
+              GetExitCodeProcess(pi.hProcess, &code);
+              CloseHandle(pi.hThread);
+              CloseHandle(pi.hProcess);
+              return code == 0;
+          }
+
+          static void set_status(const char *text) {
+              SetWindowTextA(statusLabel, text);
+          }
+
+          static void launch_android(HWND window) {
+              int ramMB, storageMB;
+              char disk[MAX_PATH], iso[MAX_PATH], qemu[MAX_PATH];
+              char qemuImg[MAX_PATH], firmware[MAX_PATH];
+              char command[4096];
+
+              if (!read_number(ramEdit, 128, 4096, &ramMB)) {
+                  MessageBoxA(window, "RAM must be between 128 and 4096 MB.",
+                              "iBlast IQemuDroid", MB_ICONWARNING);
+                  return;
+              }
+
+              if (!read_number(storageEdit, 512, 65536, &storageMB)) {
+                  MessageBoxA(window, "Storage must be between 512 and 65536 MB.",
+                              "iBlast IQemuDroid", MB_ICONWARNING);
+                  return;
+              }
+
+              if (!make_path(disk, sizeof(disk), "data\\userdata.qcow2") ||
+                  !make_path(iso, sizeof(iso), "android-x86.iso") ||
+                  !make_path(qemu, sizeof(qemu), "qemu\\bin\\qemu-system-i386.exe") ||
+                  !make_path(qemuImg, sizeof(qemuImg), "qemu\\bin\\qemu-img.exe") ||
+                  !make_path(firmware, sizeof(firmware), "qemu\\share\\qemu")) {
+                  MessageBoxA(window, "A package path is too long.",
+                              "iBlast IQemuDroid", MB_ICONERROR);
+                  return;
+              }
+
+              if (GetFileAttributesA(iso) == INVALID_FILE_ATTRIBUTES ||
+                  GetFileAttributesA(qemu) == INVALID_FILE_ATTRIBUTES ||
+                  GetFileAttributesA(qemuImg) == INVALID_FILE_ATTRIBUTES) {
+                  MessageBoxA(window,
+                      "Required Android ISO or bundled QEMU files are missing.",
+                      "iBlast IQemuDroid", MB_ICONERROR);
+                  return;
+              }
+
+              CreateDirectoryA("data", NULL);
+              char dataDir[MAX_PATH];
+              make_path(dataDir, sizeof(dataDir), "data");
+              CreateDirectoryA(dataDir, NULL);
+
+              if (GetFileAttributesA(disk) == INVALID_FILE_ATTRIBUTES) {
+                  set_status("Creating persistent virtual storage...");
+                  SendMessageA(progressBar, PBM_SETPOS, 25, 0);
+
+                  snprintf(command, sizeof(command),
+                           "\"%s\" create -f qcow2 \"%s\" %dM",
+                           qemuImg, disk, storageMB);
+
+                  if (!run_and_wait(command, appDir)) {
+                      MessageBoxA(window, "Could not create the virtual disk.",
+                                  "iBlast IQemuDroid", MB_ICONERROR);
+                      set_status("Ready");
+                      return;
+                  }
+              }
+
+              int installer = (SendMessageA(installRadio, BM_GETCHECK, 0, 0)
+                               == BST_CHECKED);
+
+              snprintf(command, sizeof(command),
+                  "\"%s\" -L \"%s\" -accel tcg -m %d "
+                  "-vga std -display sdl "
+                  "%s "
+                  "-drive file=\"%s\",format=qcow2,if=ide,index=0 "
+                  "-name \"iBlast GT-S5570i Android 2.3\"",
+                  qemu, firmware, ramMB,
+                  installer ? "-boot order=d -cdrom" : "-boot order=c",
+                  disk);
+
+              if (installer) {
+                  // Insert the ISO path after -cdrom. Build the command explicitly.
+                  snprintf(command, sizeof(command),
+                      "\"%s\" -L \"%s\" -accel tcg -m %d "
+                      "-vga std -display sdl -boot order=d "
+                      "-cdrom \"%s\" "
+                      "-drive file=\"%s\",format=qcow2,if=ide,index=0 "
+                      "-name \"iBlast GT-S5570i Android 2.3\"",
+                      qemu, firmware, ramMB, iso, disk);
+              } else {
+                  snprintf(command, sizeof(command),
+                      "\"%s\" -L \"%s\" -accel tcg -m %d "
+                      "-vga std -display sdl -boot order=c "
+                      "-drive file=\"%s\",format=qcow2,if=ide,index=0 "
+                      "-name \"iBlast GT-S5570i Android 2.3\"",
+                      qemu, firmware, ramMB, disk);
+              }
+
+              STARTUPINFOA si = {0};
+              PROCESS_INFORMATION pi = {0};
+              si.cb = sizeof(si);
+
+              set_status("Starting Android... data is saved on the virtual disk.");
+              SendMessageA(progressBar, PBM_SETPOS, 70, 0);
+
+              if (!CreateProcessA(NULL, command, NULL, NULL, FALSE, 0,
+                                  NULL, appDir, &si, &pi)) {
+                  MessageBoxA(window, "Could not start QEMU.",
+                              "iBlast IQemuDroid", MB_ICONERROR);
+                  set_status("Ready");
+                  return;
+              }
+
+              CloseHandle(pi.hThread);
+              CloseHandle(pi.hProcess);
+              SendMessageA(progressBar, PBM_SETPOS, 100, 0);
+
+              MessageBoxA(window,
+                  installer
+                    ? "Android installer started. Install Android onto the virtual disk. "
+                      "After installation, choose 'Boot installed Android' next time."
+                    : "Android started. The virtual disk preserves saved data. "
+                      "Close Android normally before exiting.",
+                  "iBlast IQemuDroid", MB_ICONINFORMATION);
+
+              set_status("QEMU started. Persistent disk: data\\userdata.qcow2");
+          }
+
+          static LRESULT CALLBACK window_proc(HWND window, UINT message,
+                                               WPARAM wParam, LPARAM lParam) {
+              switch (message) {
+              case WM_CREATE:
+                  CreateWindowA("STATIC", "iBlast  |  IQemuDroid",
+                      WS_VISIBLE | WS_CHILD, 20, 14, 340, 26,
+                      window, NULL, NULL, NULL);
+                  CreateWindowA("STATIC", "Android-x86 Gingerbread 2.3  |  GT-S5570i-inspired profile",
+                      WS_VISIBLE | WS_CHILD, 20, 40, 440, 22,
+                      window, NULL, NULL, NULL);
+
+                  CreateWindowA("STATIC", "RAM (MB):",
+                      WS_VISIBLE | WS_CHILD, 20, 78, 100, 22,
+                      window, NULL, NULL, NULL);
+                  ramEdit = CreateWindowA("EDIT", "512",
+                      WS_VISIBLE | WS_CHILD | WS_BORDER | ES_NUMBER,
+                      130, 75, 110, 26, window, (HMENU)ID_RAM, NULL, NULL);
+
+                  CreateWindowA("STATIC", "Storage (MB):",
+                      WS_VISIBLE | WS_CHILD, 20, 112, 100, 22,
+                      window, NULL, NULL, NULL);
+                  storageEdit = CreateWindowA("EDIT", "4096",
+                      WS_VISIBLE | WS_CHILD | WS_BORDER | ES_NUMBER,
+                      130, 109, 110, 26, window, (HMENU)ID_STORAGE, NULL, NULL);
+
+                  installRadio = CreateWindowA("BUTTON", "Install Android (first run)",
+                      WS_VISIBLE | WS_CHILD | BS_AUTORADIOBUTTON | WS_GROUP,
+                      20, 151, 240, 24, window, (HMENU)ID_INSTALL, NULL, NULL);
+                  bootRadio = CreateWindowA("BUTTON", "Boot installed Android",
+                      WS_VISIBLE | WS_CHILD | BS_AUTORADIOBUTTON,
+                      20, 178, 240, 24, window, (HMENU)ID_BOOT, NULL, NULL);
+                  SendMessageA(installRadio, BM_SETCHECK, BST_CHECKED, 0);
+
+                  CreateWindowA("BUTTON", "Start Android",
+                      WS_VISIBLE | WS_CHILD | BS_PUSHBUTTON,
+                      290, 151, 150, 42, window, (HMENU)ID_LAUNCH, NULL, NULL);
+
+                  statusLabel = CreateWindowA("STATIC", "Ready",
+                      WS_VISIBLE | WS_CHILD, 20, 218, 440, 22,
+                      window, (HMENU)ID_STATUS, NULL, NULL);
+
+                  InitCommonControls();
+                  progressBar = CreateWindowA(PROGRESS_CLASSA, "",
+                      WS_VISIBLE | WS_CHILD,
+                      20, 246, 420, 18, window, (HMENU)ID_PROGRESS, NULL, NULL);
+                  SendMessageA(progressBar, PBM_SETRANGE, 0, MAKELPARAM(0, 100));
+                  SendMessageA(progressBar, PBM_SETSTEP, 5, 0);
+                  SetTimer(window, ID_TIMER, 120, NULL);
+                  return 0;
+
+              case WM_TIMER:
+                  if (SendMessageA(progressBar, PBM_GETPOS, 0, 0) >= 100)
+                      SendMessageA(progressBar, PBM_SETPOS, 0, 0);
+                  else
+                      SendMessageA(progressBar, PBM_STEPIT, 0, 0);
+                  return 0;
+
+              case WM_COMMAND:
+                  if (LOWORD(wParam) == ID_LAUNCH)
+                      launch_android(window);
+                  return 0;
+
+              case WM_DESTROY:
+                  KillTimer(window, ID_TIMER);
+                  PostQuitMessage(0);
+                  return 0;
+              }
+              return DefWindowProcA(window, message, wParam, lParam);
+          }
+
+          int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous,
+                             LPSTR commandLine, int showCommand) {
+              (void)previous;
+              (void)commandLine;
+              get_app_dir();
+
+              WNDCLASSA wc = {0};
+              wc.lpfnWndProc = window_proc;
+              wc.hInstance = instance;
+              wc.lpszClassName = "iBlastIQemuDroidWindow";
+              wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
+              wc.hCursor = LoadCursor(NULL, IDC_ARROW);
+
+              if (!RegisterClassA(&wc))
+                  return 1;
+
+              HWND window = CreateWindowA(
+                  wc.lpszClassName,
+                  "iBlast IQemuDroid",
+                  WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
+                  CW_USEDEFAULT, CW_USEDEFAULT, 490, 325,
+                  NULL, NULL, instance, NULL);
+
+              if (!window)
+                  return 1;
+
+              ShowWindow(window, showCommand);
+              UpdateWindow(window);
+
+              MSG msg;
+              while (GetMessageA(&msg, NULL, 0, 0) > 0) {
+                  TranslateMessage(&msg);
+                  DispatchMessageA(&msg);
+              }
+              return (int)msg.wParam;
+          }
+          EOF
+
+      - name: Compile Windows launcher and create package
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+
+          x86_64-w64-mingw32-gcc \
+            -O2 -Wall -Wextra -mwindows \
+            iqemudroid.c -lcomctl32 \
+            -o package/iqemudroid.exe
+
+          mkdir -p package/data
+
+          cat > package/README.txt <<'EOF'
+          iBlast IQemuDroid
+          -----------------
+          Android target: Android-x86 Gingerbread (Android 2.3)
+          Device profile/name: GT-S5570i-inspired
+          Creator: iBlast
+
+          Start iqemudroid.exe and select RAM and storage size in MB.
+
+          First use:
+          1. Select "Install Android (first run)".
+          2. In the Android-x86 installer, install Android onto the virtual disk.
+          3. Shut Android down normally.
+          4. Next time select "Boot installed Android".
+
+          Persistent storage:
+          data/userdata.qcow2 is the virtual disk. Keep it with this package.
+          QEMU writes Android and user data to this disk; do not delete it
+          if you want to keep installed apps and files.
+
+          The package includes the Android ISO, QEMU for Windows, and the launcher.
+          This is an emulator, not a GT-S5570i firmware image. Hardware-specific
+          phone features are not emulated. APK compatibility is limited by the
+          old Android 2.3 system and the x86 guest architecture.
+          EOF
+
+          # Include QEMU source as requested, as well as the compiled runtime.
+          mkdir -p package/source
+          cp -a qemu-src package/source/qemu-source
+
+          powershell.exe -NoProfile -Command \
+            "Compress-Archive -Path 'package\*' -DestinationPath 'iBlast-IQemuDroid-Gingerbread.zip' -Force"
+
+      - name: Upload ZIP and launcher
+        uses: actions/upload-artifact@v4
+        with:
+          name: iBlast-IQemuDroid-Gingerbread
+          path: |
+            iBlast-IQemuDroid-Gingerbread.zip
+            package/iqemudroid.exe
+          if-no-files-found: error
+          retention-days: 7
