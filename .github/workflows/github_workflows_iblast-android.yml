@@ -1,4 +1,4 @@
-name: Android 2.3 Portable QEMU
+name: Build Android 2.3 GUI Emulator
 
 on:
   workflow_dispatch:
@@ -8,554 +8,797 @@ permissions:
   actions: write
 
 jobs:
-  create-package:
+  build:
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
 
     steps:
-      - name: Create package directories
+      - name: Prepare folders
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-
-          New-Item -ItemType Directory -Force -Path package
-          New-Item -ItemType Directory -Force -Path package/qemu
-          New-Item -ItemType Directory -Force -Path package/licenses
-          New-Item -ItemType Directory -Force -Path temp
-          Get-ChildItem -Force
+          Remove-Item package, Android-2.3-GUI-Portable.zip `
+            -Recurse -Force -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force package | Out-Null
+          New-Item -ItemType Directory -Force package/qemu | Out-Null
+          New-Item -ItemType Directory -Force package/licenses | Out-Null
 
       - name: Download Android 2.3 ISO
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
+          $url = "https://archive.org/download/android-2.3-x86/Android%202.3.iso"
+          $iso = Join-Path $PWD "package/Android-2.3.iso"
 
-          $isoUrl = "https://archive.org/download/android-2.3-x86/Android%202.3.iso"
-          $isoPath = (Resolve-Path "package").Path + "\Android-2.3.iso"
-
-          Write-Host "Downloading Android 2.3 ISO..."
-
-          curl.exe `
-            --location `
-            --fail `
-            --retry 8 `
-            --retry-delay 5 `
-            --connect-timeout 30 `
-            --max-time 1200 `
-            --output "$isoPath" `
-            "$isoUrl"
-
-          if (!(Test-Path $isoPath)) {
-              throw "The Android 2.3 ISO was not downloaded."
-          }
-
-          $iso = Get-Item $isoPath
-          if ($iso.Length -lt 25MB) {
-              throw "Downloaded ISO is smaller than 25 MB. The file may be an HTML error page."
-          }
-
-          $stream = [System.IO.File]::OpenRead($isoPath)
-          $bytes = New-ByteArray 32799
-
-          function New-ByteArray([int]$length) {
-              [byte[]]::new($length)
-          }
-
-          $read = $stream.Read($bytes, 0, $bytes.Length)
-          $stream.Close()
-
-          $signature = [System.Text.Encoding]::ASCII.GetString(
-              $bytes,
-              32769,
-              [Math]::Min(5, $read - 32769)
-          )
-
-          if ($signature -ne "CD001") {
-              throw "Invalid ISO signature: expected ISO-9660 CD001 at offset 32769."
-          }
-
-          $hash = (Get-FileHash -Algorithm SHA256 $isoPath).Hash
-          Write-Host "ISO SHA256: $hash"
-          Write-Host "ISO size: $($iso.Length) bytes"
-
-      - name: Install QEMU for packaging
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-
-          Write-Host "Installing QEMU on the build runner..."
-          choco install qemu `
-            --yes `
-            --no-progress `
-            --force `
-            --source chocolatey
-
-          $locations = @(
-              "C:\Program Files\qemu",
-              "C:\Program Files (x86)\qemu",
-              "C:\ProgramData\chocolatey\lib\qemu",
-              "C:\tools"
-          )
-
-          $qemuExecutable = $null
-
-          foreach ($location in $locations) {
-              if (Test-Path $location) {
-                  $result = Get-ChildItem `
-                      -Path $location `
-                      -Filter "qemu-system-x86_64.exe" `
-                      -Recurse `
-                      -ErrorAction SilentlyContinue |
-                      Select-Object -First 1
-
-                  if ($result) {
-                      $qemuExecutable = $result
-                      break
-                  }
-              }
-          }
-
-          if (!$qemuExecutable) {
-              throw "qemu-system-x86_64.exe was not found after QEMU installation."
-          }
-
-          $qemuRoot = $qemuExecutable.Directory.FullName
-          $destination = (Resolve-Path "package/qemu").Path
-
-          Write-Host "Found QEMU: $($qemuExecutable.FullName)"
-
-          Copy-Item `
-            -Path (Join-Path $qemuRoot "*") `
-            -Destination $destination `
-            -Recurse `
-            -Force
-
-          $copiedExecutables = Get-ChildItem `
-            -Path $destination `
-            -Filter "qemu-system-x86_64.exe" `
-            -Recurse `
-            -ErrorAction SilentlyContinue
-
-          if ($copiedExecutables.Count -eq 0) {
-              throw "QEMU executable was not copied."
-          }
-
-          $copiedExe = $copiedExecutables |
-              Select-Object -First 1
-
-          $relativeExe = $copiedExe.FullName.Substring(
-              $PWD.Path.Length + 1
-          )
-
-          "PORTABLE_QEMU_RELATIVE=$relativeExe" |
-              Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-
-      - name: Create portable launcher source
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-
-          $source = @'
-          Add-Type -AssemblyName System.Windows.Forms
-          Add-Type -AssemblyName System.Drawing
-
-          $base = Split-Path -Parent $MyInvocation.MyCommand.Path
-          $iso = Join-Path $base "Android-2.3.iso"
-
-          $qemu = Get-ChildItem `
-              -Path (Join-Path $base "qemu") `
-              -Filter "qemu-system-x86_64.exe" `
-              -Recurse |
-              Select-Object -First 1
+          curl.exe --location --fail --retry 8 --retry-delay 5 `
+            --connect-timeout 30 --max-time 1800 `
+            --output "$iso" "$url"
 
           if (!(Test-Path $iso)) {
-              [System.Windows.Forms.MessageBox]::Show(
-                  "Android-2.3.iso was not found next to this launcher.",
-                  "Android 2.3 Portable",
-                  [System.Windows.Forms.MessageBoxButtons]::OK,
-                  [System.Windows.Forms.MessageBoxIcon]::Error
-              )
-              exit 1
+            throw "Android 2.3 ISO download failed."
           }
 
-          if (!$qemu) {
-              [System.Windows.Forms.MessageBox]::Show(
-                  "qemu-system-x86_64.exe was not found in the qemu folder.",
-                  "Android 2.3 Portable",
-                  [System.Windows.Forms.MessageBoxButtons]::OK,
-                  [System.Windows.Forms.MessageBoxIcon]::Error
-              )
-              exit 1
+          $item = Get-Item $iso
+          if ($item.Length -lt 25MB) {
+            throw "Downloaded file is too small to be a valid ISO."
           }
 
-          $arguments = @(
-              "-name", "Android 2.3 Live",
-              "-machine", "pc",
-              "-m", "512",
-              "-smp", "1",
-              "-cpu", "pentium2",
-              "-cdrom", $iso,
-              "-boot", "d",
-              "-accel", "tcg",
-              "-rtc", "base=utc",
-              "-vga", "cirrus",
-              "-netdev", "user,id=net0",
-              "-device", "rtl8139,netdev=net0",
-              "-usb",
-              "-device", "usb-tablet",
-              "-no-reboot"
-          )
+          $stream = [System.IO.File]::OpenRead($iso)
+          try {
+            $stream.Position = 32769
+            $signatureBytes = [byte[]]::new(5)
+            $read = $stream.Read($signatureBytes, 0, 5)
+          }
+          finally {
+            $stream.Dispose()
+          }
 
-          Start-Process `
-              -FilePath $qemu.FullName `
-              -WorkingDirectory $base `
-              -ArgumentList $arguments `
-              -Wait
-          '@
+          $signature = [System.Text.Encoding]::ASCII.GetString($signatureBytes)
+          if ($read -ne 5 -or $signature -ne "CD001") {
+            throw "Downloaded file does not have a valid ISO-9660 signature."
+          }
 
-          Set-Content `
-              -Path "package\Start-Android-2.3.ps1" `
-              -Value $source `
-              -Encoding utf8
+          Write-Host "ISO SHA256:"
+          (Get-FileHash -Algorithm SHA256 $iso).Hash
 
-      - name: Convert launcher to EXE
+      - name: Install and package QEMU
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
+          choco install qemu --yes --no-progress
 
-          Install-PackageProvider `
-              -Name NuGet `
-              -Scope CurrentUser `
-              -Force |
-              Out-Null
-
-          Install-Module `
-              -Name ps2exe `
-              -Scope CurrentUser `
-              -Force `
-              -AllowClobber |
-              Out-Null
-
-          Import-Module ps2exe
-
-          Invoke-PS2EXE `
-              -inputFile "package\Start-Android-2.3.ps1" `
-              -outputFile "package\Start-Android-2.3.exe" `
-              -noConsole `
-              -title "Android 2.3 Portable" `
-              -description "Launch Android 2.3 with portable QEMU" `
-              -company "Portable Android Package" `
-              -copyright "Separate open-source licenses apply"
-
-          if (!(Test-Path "package\Start-Android-2.3.exe")) {
-              throw "EXE launcher creation failed."
-          }
-
-      - name: Create instructions
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-
-          $readme = @'
-          ANDROID 2.3 PORTABLE PACKAGE
-          ============================
-
-          Requirements:
-          - 64-bit Windows
-          - At least 768 MB free RAM
-          - TCG software emulation works without hardware virtualization
-          - KVM/Hyper-V is not required
-
-          Start:
-          - Double-click Start-Android-2.3.exe
-          - Wait for the Android-x86 boot menu
-          - Choose Live CD or Live mode
-          - Do not choose Installation unless you intentionally
-            want to write an Android disk image
-
-          This package does not install Android or QEMU.
-          Android 2.3 runs only from the included ISO.
-          No personal account or registration is required.
-
-          QEMU emulates an older 32-bit x86 PC.
-          Android 2.3 is old software and may have:
-          - limited networking support
-          - incompatible graphics drivers
-          - TLS/security limitations
-          - slow software rendering
-
-          The launcher uses the cirrus VGA and RTL8139 network
-          devices because they are common choices for older
-          Android-x86 releases.
-
-          Safe live mode:
-          - Do not select Install
-          - Run from the ISO image
-          - Closing QEMU ends the session
-          '@
-
-          Set-Content `
-              -Path "package\README.txt" `
-              -Value $readme `
-              -Encoding utf8
-
-          $licenseFiles = Get-ChildItem `
-              -Path "package\qemu" `
-              -Include "COPYING*", "LICENSE*", "NOTICE*" `
-              -Recurse `
-              -ErrorAction SilentlyContinue
-
-          foreach ($licenseFile in $licenseFiles) {
-              Copy-Item `
-                  -Path $licenseFile.FullName `
-                  -Destination "package\licenses" `
-                  -Force
-          }
-
-      - name: Remove PowerShell launcher source
-        shell: pwsh
-        run: |
-          Remove-Item `
-              -Path "package\Start-Android-2.3.ps1" `
-              -Force `
-              -ErrorAction SilentlyContinue
-
-      - name: Validate package
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-
-          $required = @(
-              "package\Android-2.3.iso",
-              "package\Start-Android-2.3.exe"
-          )
-
-          foreach ($path in $required) {
-              if (!(Test-Path $path)) {
-                  throw "Required package file missing: $path"
-              }
+          if ($LASTEXITCODE -ne 0) {
+            throw "QEMU installation failed."
           }
 
           $qemuExe = Get-ChildItem `
-              -Path "package\qemu" `
-              -Filter "qemu-system-x86_64.exe" `
-              -Recurse `
-              -ErrorAction Stop |
-              Select-Object -First 1
+            -Path "C:\Program Files", "C:\Program Files (x86)", "C:\tools" `
+            -Filter "qemu-system-x86_64.exe" `
+            -File -Recurse -ErrorAction SilentlyContinue |
+            Select-Object -First 1
 
           if (!$qemuExe) {
-              throw "QEMU executable is missing."
+            throw "Could not locate qemu-system-x86_64.exe."
           }
 
-          $iso = Get-Item "package\Android-2.3.iso"
+          $source = $qemuExe.Directory.FullName
+          $destination = Join-Path $PWD "package/qemu"
 
-          if ($iso.Length -lt 25MB) {
-              throw "ISO failed final size validation."
+          Copy-Item "$source\*" $destination -Recurse -Force
+
+          $copiedQemu = Get-ChildItem `
+            -Path $destination `
+            -Filter "qemu-system-x86_64.exe" `
+            -File -Recurse -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+
+          $copiedImg = Get-ChildItem `
+            -Path $destination `
+            -Filter "qemu-img.exe" `
+            -File -Recurse -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+
+          if (!$copiedQemu -or !$copiedImg) {
+            throw "QEMU or qemu-img is missing from the package."
           }
 
-          Write-Host "ISO: $($iso.FullName)"
-          Write-Host "ISO bytes: $($iso.Length)"
-          Write-Host "EXE: $((Resolve-Path 'package\Start-Android-2.3.exe').Path)"
-          Write-Host "QEMU: $($qemuExe.FullName)"
+          Get-ChildItem -Path $destination -Recurse -File |
+            Where-Object {
+              $_.Name -match '^(COPYING|LICENSE|NOTICE)'
+            } |
+            ForEach-Object {
+              Copy-Item $_.FullName `
+                (Join-Path $PWD "package/licenses/$($_.Name)") `
+                -Force
+            }
 
-      - name: Create ZIP package
+      - name: Create GUI application source
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
 
-          $zipPath = (Resolve-Path ".").Path +
-              "\Android-2.3-QEMU-Portable-Windows.zip"
+          New-Item -ItemType Directory -Force src | Out-Null
 
-          if (Test-Path $zipPath) {
-              Remove-Item $zipPath -Force
+          @'
+          <Project Sdk="Microsoft.NET.Sdk">
+            <PropertyGroup>
+              <OutputType>WinExe</OutputType>
+              <TargetFramework>net8.0-windows</TargetFramework>
+              <UseWindowsForms>true</UseWindowsForms>
+              <EnableWindowsTargeting>true</EnableWindowsTargeting>
+              <Nullable>enable</Nullable>
+              <ImplicitUsings>enable</ImplicitUsings>
+              <AssemblyName>Android23GUI</AssemblyName>
+              <RootNamespace>Android23GUI</RootNamespace>
+            </PropertyGroup>
+          </Project>
+          '@ | Set-Content src/Android23GUI.csproj -Encoding utf8
+
+          @'
+          using System.Diagnostics;
+          using System.Globalization;
+          using System.Net;
+          using System.Net.Sockets;
+          using System.Text;
+          using System.Text.Json;
+          using System.Text.RegularExpressions;
+
+          namespace Android23GUI;
+
+          internal static class Program
+          {
+              [STAThread]
+              private static void Main()
+              {
+                  ApplicationConfiguration.Initialize();
+                  Application.Run(new MainForm());
+              }
           }
+
+          internal sealed class MainForm : Form
+          {
+              private readonly NumericUpDown ramInput = new();
+              private readonly NumericUpDown diskInput = new();
+              private readonly ComboBox snapshots = new();
+              private readonly Button startButton = new();
+              private readonly Button stopButton = new();
+              private readonly Button saveButton = new();
+              private readonly Button restoreButton = new();
+              private readonly Label status = new();
+
+              private Process? qemuProcess;
+              private string BaseFolder => AppContext.BaseDirectory;
+              private string IsoPath => Path.Combine(BaseFolder, "Android-2.3.iso");
+              private string DiskPath => Path.Combine(BaseFolder, "android-data.qcow2");
+              private string QemuFolder => Path.Combine(BaseFolder, "qemu");
+
+              private string QemuPath =>
+                  FindExecutable("qemu-system-x86_64.exe");
+
+              private string QemuImgPath =>
+                  FindExecutable("qemu-img.exe");
+
+              public MainForm()
+              {
+                  Text = "Android 2.3 Portable";
+                  Width = 560;
+                  Height = 370;
+                  MinimumSize = new Size(560, 370);
+                  StartPosition = FormStartPosition.CenterScreen;
+                  FormBorderStyle = FormBorderStyle.FixedDialog;
+                  MaximizeBox = false;
+
+                  BuildInterface();
+                  RefreshSnapshots();
+
+                  FormClosing += (_, _) =>
+                  {
+                      try
+                      {
+                          if (qemuProcess is { HasExited: false })
+                              qemuProcess.Kill(true);
+                      }
+                      catch
+                      {
+                          // The process may already have exited.
+                      }
+                  };
+              }
+
+              private void BuildInterface()
+              {
+                  var layout = new TableLayoutPanel
+                  {
+                      Dock = DockStyle.Fill,
+                      Padding = new Padding(18),
+                      ColumnCount = 2,
+                      RowCount = 7
+                  };
+
+                  layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 42));
+                  layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 58));
+
+                  for (int i = 0; i < 7; i++)
+                      layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
+
+                  Controls.Add(layout);
+
+                  AddLabel(layout, "Memory (RAM, MB):", 0);
+                  ramInput.Minimum = 256;
+                  ramInput.Maximum = 4096;
+                  ramInput.Increment = 256;
+                  ramInput.Value = 512;
+                  ramInput.Dock = DockStyle.Fill;
+                  layout.Controls.Add(ramInput, 1, 0);
+
+                  AddLabel(layout, "Virtual disk size (GB):", 1);
+                  diskInput.Minimum = 1;
+                  diskInput.Maximum = 64;
+                  diskInput.Value = 8;
+                  diskInput.Dock = DockStyle.Fill;
+                  layout.Controls.Add(diskInput, 1, 1);
+
+                  AddLabel(layout, "Saved disk snapshots:", 2);
+                  snapshots.DropDownStyle = ComboBoxStyle.DropDownList;
+                  snapshots.Dock = DockStyle.Fill;
+                  layout.Controls.Add(snapshots, 1, 2);
+
+                  startButton.Text = "Start Android";
+                  startButton.Dock = DockStyle.Fill;
+                  startButton.Click += async (_, _) => await StartAndroid();
+                  layout.Controls.Add(startButton, 0, 3);
+
+                  stopButton.Text = "Stop emulator";
+                  stopButton.Dock = DockStyle.Fill;
+                  stopButton.Enabled = false;
+                  stopButton.Click += (_, _) => StopAndroid();
+                  layout.Controls.Add(stopButton, 1, 3);
+
+                  saveButton.Text = "Save disk snapshot";
+                  saveButton.Dock = DockStyle.Fill;
+                  saveButton.Click += (_, _) => SaveSnapshot();
+                  layout.Controls.Add(saveButton, 0, 4);
+
+                  restoreButton.Text = "Restore selected snapshot";
+                  restoreButton.Dock = DockStyle.Fill;
+                  restoreButton.Click += (_, _) => RestoreSnapshot();
+                  layout.Controls.Add(restoreButton, 1, 4);
+
+                  var refreshButton = new Button
+                  {
+                      Text = "Refresh snapshots",
+                      Dock = DockStyle.Fill
+                  };
+                  refreshButton.Click += (_, _) => RefreshSnapshots();
+                  layout.Controls.Add(refreshButton, 0, 5);
+
+                  status.Text = "Ready. Android runs from the ISO in Live mode.";
+                  status.Dock = DockStyle.Fill;
+                  status.AutoSize = false;
+                  layout.Controls.Add(status, 0, 6);
+                  layout.SetColumnSpan(status, 2);
+
+                  var note = new Label
+                  {
+                      Text = "Snapshots cover the qcow2 data disk, not RAM or the Live ISO.",
+                      Dock = DockStyle.Fill,
+                      TextAlign = ContentAlignment.MiddleLeft,
+                      AutoSize = false
+                  };
+                  layout.Controls.Add(note, 0, 7);
+                  layout.SetColumnSpan(note, 2);
+                  layout.RowCount = 8;
+                  layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
+                  Height = 410;
+              }
+
+              private static void AddLabel(
+                  TableLayoutPanel layout,
+                  string text,
+                  int row)
+              {
+                  layout.Controls.Add(new Label
+                  {
+                      Text = text,
+                      Dock = DockStyle.Fill,
+                      TextAlign = ContentAlignment.MiddleLeft
+                  }, 0, row);
+              }
+
+              private string FindExecutable(string fileName)
+              {
+                  if (!Directory.Exists(QemuFolder))
+                      throw new DirectoryNotFoundException(
+                          "The qemu folder is missing.");
+
+                  var match = Directory
+                      .EnumerateFiles(
+                          QemuFolder,
+                          fileName,
+                          SearchOption.AllDirectories)
+                      .FirstOrDefault();
+
+                  return match ?? throw new FileNotFoundException(
+                      $"{fileName} was not found in the qemu folder.");
+              }
+
+              private async Task StartAndroid()
+              {
+                  try
+                  {
+                      if (!File.Exists(IsoPath))
+                          throw new FileNotFoundException(
+                              "Android-2.3.iso is missing.");
+
+                      _ = QemuPath;
+                      _ = QemuImgPath;
+
+                      if (!File.Exists(DiskPath))
+                          CreateDisk();
+
+                      if (qemuProcess is { HasExited: false })
+                          return;
+
+                      int qmpPort = GetFreePort();
+
+                      var info = new ProcessStartInfo
+                      {
+                          FileName = QemuPath,
+                          WorkingDirectory = BaseFolder,
+                          UseShellExecute = false,
+                          CreateNoWindow = true,
+                          WindowStyle = ProcessWindowStyle.Hidden
+                      };
+
+                      string[] args =
+                      [
+                          "-name", "Android 2.3",
+                          "-machine", "pc",
+                          "-m", ((int)ramInput.Value).ToString(
+                              CultureInfo.InvariantCulture),
+                          "-smp", "1",
+                          "-cpu", "qemu32",
+                          "-accel", "tcg",
+                          "-rtc", "base=utc",
+                          "-cdrom", IsoPath,
+                          "-boot", "order=d,menu=off",
+                          "-vga", "cirrus",
+                          "-netdev", "user,id=net0",
+                          "-device", "rtl8139,netdev=net0",
+                          "-usb",
+                          "-device", "usb-tablet",
+                          "-drive",
+                          $"file={DiskPath},if=ide,format=qcow2",
+                          "-qmp",
+                          $"tcp:127.0.0.1:{qmpPort},server=on,wait=off"
+                      ];
+
+                      foreach (string arg in args)
+                          info.ArgumentList.Add(arg);
+
+                      qemuProcess = new Process { StartInfo = info };
+                      qemuProcess.EnableRaisingEvents = true;
+                      qemuProcess.Exited += (_, _) =>
+                      {
+                          if (IsDisposed) return;
+                          BeginInvoke(() =>
+                          {
+                              status.Text = "Emulator stopped.";
+                              startButton.Enabled = true;
+                              stopButton.Enabled = false;
+                              saveButton.Enabled = true;
+                              restoreButton.Enabled = true;
+                              RefreshSnapshots();
+                          });
+                      };
+
+                      if (!qemuProcess.Start())
+                          throw new InvalidOperationException(
+                              "QEMU could not be started.");
+
+                      startButton.Enabled = false;
+                      stopButton.Enabled = true;
+                      saveButton.Enabled = false;
+                      restoreButton.Enabled = false;
+                      status.Text = "Starting QEMU; selecting the default Live entry…";
+
+                      _ = SendEnterToBootMenu(qmpPort);
+                  }
+                  catch (Exception ex)
+                  {
+                      ShowError(ex.Message);
+                  }
+
+                  await Task.CompletedTask;
+              }
+
+              private void CreateDisk()
+              {
+                  string size = ((int)diskInput.Value).ToString(
+                      CultureInfo.InvariantCulture) + "G";
+
+                  RunHidden(
+                      QemuImgPath,
+                      ["create", "-f", "qcow2", DiskPath, size]);
+
+                  if (!File.Exists(DiskPath))
+                      throw new IOException("Could not create qcow2 disk.");
+              }
+
+              private async Task SendEnterToBootMenu(int port)
+              {
+                  try
+                  {
+                      for (int attempt = 0; attempt < 30; attempt++)
+                      {
+                          await Task.Delay(300);
+
+                          if (qemuProcess is null || qemuProcess.HasExited)
+                              return;
+
+                          try
+                          {
+                              using var client = new TcpClient();
+                              await client.ConnectAsync(
+                                  IPAddress.Loopback,
+                                  port);
+
+                              using NetworkStream stream = client.GetStream();
+                              using var reader = new StreamReader(
+                                  stream,
+                                  Encoding.UTF8,
+                                  false,
+                                  1024,
+                                  true);
+                              using var writer = new StreamWriter(
+                                  stream,
+                                  new UTF8Encoding(false),
+                                  1024,
+                                  true)
+                              {
+                                  AutoFlush = true
+                              };
+
+                              _ = await reader.ReadLineAsync();
+
+                              await writer.WriteLineAsync(
+                                  "{\"execute\":\"qmp_capabilities\"}");
+                              _ = await reader.ReadLineAsync();
+
+                              await writer.WriteLineAsync(
+                                  "{\"execute\":\"send-key\",\"arguments\":{\"keys\":[{\"type\":\"qcode\",\"data\":\"ret\"}]}}");
+
+                              if (!IsDisposed)
+                              {
+                                  BeginInvoke(() =>
+                                  {
+                                      status.Text =
+                                          "Running. The default ISO boot option was selected.";
+                                  });
+                              }
+
+                              return;
+                          }
+                          catch (SocketException)
+                          {
+                              // QMP may not be ready yet; retry.
+                          }
+                          catch (IOException)
+                          {
+                              // Retry while QEMU initializes.
+                          }
+                      }
+
+                      if (!IsDisposed)
+                      {
+                          BeginInvoke(() =>
+                          {
+                              status.Text =
+                                  "QEMU started. If the boot menu remains, press Enter in its window.";
+                          });
+                      }
+                  }
+                  catch
+                  {
+                      // Do not crash the GUI if QMP is unavailable.
+                  }
+              }
+
+              private void StopAndroid()
+              {
+                  try
+                  {
+                      if (qemuProcess is { HasExited: false })
+                          qemuProcess.CloseMainWindow();
+
+                      status.Text =
+                          "Close the QEMU window to stop the emulator.";
+                  }
+                  catch (Exception ex)
+                  {
+                      ShowError(ex.Message);
+                  }
+              }
+
+              private void SaveSnapshot()
+              {
+                  try
+                  {
+                      if (qemuProcess is { HasExited: false })
+                      {
+                          ShowError(
+                              "Stop Android/QEMU before creating a snapshot.");
+                          return;
+                      }
+
+                      if (!File.Exists(DiskPath))
+                      {
+                          CreateDisk();
+                          RefreshSnapshots();
+                          return;
+                      }
+
+                      string name = "saved-" +
+                          DateTime.Now.ToString(
+                              "yyyyMMdd-HHmmss",
+                              CultureInfo.InvariantCulture);
+
+                      RunHidden(
+                          QemuImgPath,
+                          ["snapshot", "-c", name, DiskPath]);
+
+                      RefreshSnapshots();
+                      status.Text = $"Saved disk snapshot: {name}";
+                  }
+                  catch (Exception ex)
+                  {
+                      ShowError(ex.Message);
+                  }
+              }
+
+              private void RestoreSnapshot()
+              {
+                  try
+                  {
+                      if (qemuProcess is { HasExited: false })
+                      {
+                          ShowError(
+                              "Stop Android/QEMU before restoring a snapshot.");
+                          return;
+                      }
+
+                      if (snapshots.SelectedItem is not string name)
+                      {
+                          ShowError("Select a saved snapshot first.");
+                          return;
+                      }
+
+                      var answer = MessageBox.Show(
+                          $"Restore disk snapshot '{name}'? " +
+                          "Current qcow2 disk changes will be discarded.",
+                          "Restore snapshot",
+                          MessageBoxButtons.YesNo,
+                          MessageBoxIcon.Warning);
+
+                      if (answer != DialogResult.Yes)
+                          return;
+
+                      RunHidden(
+                          QemuImgPath,
+                          ["snapshot", "-a", name, DiskPath]);
+
+                      RefreshSnapshots();
+                      status.Text = $"Restored disk snapshot: {name}";
+                  }
+                  catch (Exception ex)
+                  {
+                      ShowError(ex.Message);
+                  }
+              }
+
+              private void RefreshSnapshots()
+              {
+                  try
+                  {
+                      snapshots.Items.Clear();
+
+                      if (!File.Exists(DiskPath))
+                          return;
+
+                      string output = RunHidden(
+                          QemuImgPath,
+                          ["snapshot", "-l", DiskPath]);
+
+                      foreach (string line in output.Split(
+                          ['\r', '\n'],
+                          StringSplitOptions.RemoveEmptyEntries))
+                      {
+                          Match match = Regex.Match(
+                              line,
+                              @"^\s*\d+\s+([A-Za-z0-9_.-]+)\s");
+
+                          if (match.Success)
+                              snapshots.Items.Add(match.Groups[1].Value);
+                      }
+
+                      if (snapshots.Items.Count > 0)
+                          snapshots.SelectedIndex = 0;
+                  }
+                  catch (Exception ex)
+                  {
+                      status.Text = "Snapshot listing failed: " + ex.Message;
+                  }
+              }
+
+              private static string RunHidden(
+                  string executable,
+                  IEnumerable<string> arguments)
+              {
+                  var info = new ProcessStartInfo
+                  {
+                      FileName = executable,
+                      UseShellExecute = false,
+                      CreateNoWindow = true,
+                      RedirectStandardOutput = true,
+                      RedirectStandardError = true,
+                      WindowStyle = ProcessWindowStyle.Hidden
+                  };
+
+                  foreach (string arg in arguments)
+                      info.ArgumentList.Add(arg);
+
+                  using var process = Process.Start(info)
+                      ?? throw new InvalidOperationException(
+                          "Could not start " + Path.GetFileName(executable));
+
+                  string stdout = process.StandardOutput.ReadToEnd();
+                  string stderr = process.StandardError.ReadToEnd();
+                  process.WaitForExit();
+
+                  if (process.ExitCode != 0)
+                      throw new InvalidOperationException(
+                          string.IsNullOrWhiteSpace(stderr)
+                              ? stdout
+                              : stderr);
+
+                  return stdout;
+              }
+
+              private static int GetFreePort()
+              {
+                  var listener = new TcpListener(IPAddress.Loopback, 0);
+                  listener.Start();
+                  int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+                  listener.Stop();
+                  return port;
+              }
+
+              private void ShowError(string message)
+              {
+                  MessageBox.Show(
+                      this,
+                      message,
+                      "Android 2.3 Portable",
+                      MessageBoxButtons.OK,
+                      MessageBoxIcon.Error);
+              }
+          }
+          '@ | Set-Content src/Program.cs -Encoding utf8
+
+      - name: Build standalone Windows GUI
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          dotnet publish src/Android23GUI.csproj `
+            --configuration Release `
+            --runtime win-x64 `
+            --self-contained true `
+            -p:PublishSingleFile=true `
+            -p:IncludeNativeLibrariesForSelfExtract=true `
+            --output package
+
+          if (!(Test-Path "package/Android23GUI.exe")) {
+            throw "GUI application was not created."
+          }
+
+      - name: Create README
+        shell: pwsh
+        run: |
+          $readme = @'
+          Android 2.3 Portable GUI
+          ========================
+
+          Run Android23GUI.exe.
+
+          The GUI lets you:
+          - Set RAM before starting QEMU.
+          - Choose the qcow2 virtual disk size when it is first created.
+          - Create named qcow2 disk snapshots.
+          - Restore a selected qcow2 disk snapshot.
+
+          The emulator boots from Android-2.3.iso in Live mode.
+          The QEMU firmware boot menu is disabled. The GUI sends Enter
+          to select the ISO's default boot entry automatically.
+
+          If the Android ISO boot menu remains visible, click its window
+          and press Enter. ISO boot-menu layouts differ between builds.
+
+          Important storage limitation:
+          qcow2 snapshots save the attached virtual disk only. They do
+          not save RAM or the whole running Android Live session.
+          Android-x86 Live mode may not use this extra disk as its
+          internal application/data storage.
+
+          The package does not install Android to the host computer.
+          QEMU's command window is hidden; the emulator display remains
+          visible as a separate window.
+
+          Android 2.3 is obsolete and may have limited graphics,
+          networking, and security support.
+          '@
+
+          Set-Content package/README.txt $readme -Encoding utf8
+
+      - name: Validate files
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          $requiredFiles = @(
+            "package/Android-2.3.iso",
+            "package/Android23GUI.exe"
+          )
+
+          foreach ($file in $requiredFiles) {
+            if (!(Test-Path $file)) {
+              throw "Required file is missing: $file"
+            }
+          }
+
+          $qemu = Get-ChildItem package/qemu `
+            -Filter qemu-system-x86_64.exe `
+            -File -Recurse |
+            Select-Object -First 1
+
+          $qemuImg = Get-ChildItem package/qemu `
+            -Filter qemu-img.exe `
+            -File -Recurse |
+            Select-Object -First 1
+
+          if (!$qemu -or !$qemuImg) {
+            throw "QEMU or qemu-img is missing."
+          }
+
+          Write-Host "GUI, ISO, QEMU, and qemu-img are present."
+          Write-Host "ISO SHA256:"
+          (Get-FileHash package/Android-2.3.iso -Algorithm SHA256).Hash
+
+      - name: Create ZIP
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
 
           Compress-Archive `
-              -Path "package\*" `
-              -DestinationPath $zipPath `
-              -CompressionLevel Fastest
+            -Path "package/*" `
+            -DestinationPath "Android-2.3-GUI-Portable.zip" `
+            -CompressionLevel Fastest `
+            -Force
 
-          $zip = Get-Item $zipPath
-
-          if ($zip.Length -lt 10MB) {
-              throw "The generated ZIP is unexpectedly small."
+          if (!(Test-Path "Android-2.3-GUI-Portable.zip")) {
+            throw "ZIP creation failed."
           }
 
-          Write-Host "Created ZIP:"
-          Write-Host $zip.FullName
-          Write-Host "ZIP bytes: $($zip.Length)"
-
           Get-FileHash `
-              -Algorithm SHA256 `
-              $zipPath |
-              Format-List
+            "Android-2.3-GUI-Portable.zip" `
+            -Algorithm SHA256 |
+            Format-List
 
       - name: Upload ZIP artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Android-2.3-QEMU-Portable-Windows
-          path: Android-2.3-QEMU-Portable-Windows.zip
+          name: Android-2.3-GUI-Portable-Windows
+          path: Android-2.3-GUI-Portable.zip
           if-no-files-found: error
           compression-level: 0
-          retention-days: 7        apt-get update
-          apt-get install -y --no-install-recommends \
-            git gnupg flex bison gperf build-essential zip curl \
-            zlib1g-dev gcc-multilib g++-multilib libc6-dev-i386 \
-            lib32ncurses5-dev x11proto-core-dev libx11-dev \
-            lib32z-dev libgl1-mesa-dev libxml2-utils xsltproc unzip \
-            openjdk-8-jdk python bc ccache
-
-          cd /android
-          export LC_ALL=C
-          export USE_CCACHE=1
-          export CM_BUILDTYPE=RELEASE
-          export CM_EXTRAVERSION="DyanogenMod-2.0-Holo-iblast-$(date +%Y-%m-%d)"
-
-          if [ -f device/samsung/tassve/system.prop ]; then
-            cat >> device/samsung/tassve/system.prop <<PROP
-          ro.dyanogenmod.version=2.0
-          ro.dyanogenmod.developer=iblast
-          ro.dyanogenmod.builddate=$(date +"%Y-%m-%d %H:%M")
-          ro.build.display.id=DyanogenMod 2.0 Holo - iblast ($(date +%Y-%m-%d))
-          persist.sys.root_access=3
-          ro.config.hw_theme=0
-          PROP
-          fi
-
-          source build/envsetup.sh
-
-          TARGET=""
-
-          if [ -f device/samsung/tassve/vendorsetup.sh ]; then
-            TARGET=$(
-              grep -oE '[a-zA-Z0-9_]+tassve-[a-z]+' \
-                device/samsung/tassve/vendorsetup.sh \
-              | head -n 1 \
-              || true
-            )
-          fi
-
-          if [ -z "$TARGET" ]; then
-            TARGET="cm_tassve-userdebug"
-          fi
-
-          lunch "$TARGET"
-          mka bacon -j"$(nproc)"
-          EOF
-
-      - name: Create QEMU bundle
-        run: |
-          set -e
-          mkdir -p qemu-bundle/system_files
-
-          OUT="android/out/target/product/tassve"
-
-          if [ -f "$OUT/boot.img" ]; then
-            cd qemu-bundle/system_files
-            abootimg -x "../../../$OUT/boot.img" \
-              bootimg.cfg zImage ramdisk.img || true
-            cd "$GITHUB_WORKSPACE"
-          fi
-
-          if [ ! -f "qemu-bundle/system_files/zImage" ]; then
-            if [ -f "$OUT/kernel" ]; then
-              cp "$OUT/kernel" qemu-bundle/system_files/zImage
-            elif [ -f "$OUT/obj/KERNEL_OBJ/arch/arm/boot/zImage" ]; then
-              cp "$OUT/obj/KERNEL_OBJ/arch/arm/boot/zImage" \
-                qemu-bundle/system_files/zImage
-            fi
-          fi
-
-          cp "$OUT/system.img" qemu-bundle/system_files/ 2>/dev/null || true
-          cp "$OUT/userdata.img" qemu-bundle/system_files/ 2>/dev/null || true
-
-          cp \
-            android/device/samsung/tassve/prebuilt/media/bootanimation.zip \
-            qemu-bundle/system_files/ 2>/dev/null || true
-
-          cp \
-            android/device/samsung/tassve/overlay/packages/apps/Settings/res/drawable-hdpi/ic_cyanogenmod.png \
-            qemu-bundle/system_files/dyanogenmod_logo_red.png \
-            2>/dev/null || true
-
-          cp assets/1.zip \
-            qemu-bundle/system_files/boot_animation_stock.zip
-
-          cp assets/2.zip \
-            qemu-bundle/system_files/theme_meizu.zip
-
-          if [ ! -f "qemu-bundle/system_files/userdata.img" ]; then
-            dd if=/dev/zero \
-              of=qemu-bundle/system_files/userdata.img \
-              bs=1M count=256
-            mkfs.ext4 -F qemu-bundle/system_files/userdata.img
-          fi
-
-          cat > qemu-bundle/start-linux.sh <<'LAUNCHER'
-          #!/bin/bash
-          set -e
-          cd "$(dirname "$0")"
-
-          if [ -z "${QEMU_SYSTEM_ARM:-}" ]; then
-            QEMU_SYSTEM_ARM="$(command -v qemu-system-arm || true)"
-          fi
-
-          if [ -z "$QEMU_SYSTEM_ARM" ]; then
-            echo "Install QEMU ARM first:"
-            echo "  Ubuntu/Debian: sudo apt install qemu-system-arm"
-            exit 1
-          fi
-
-          "$QEMU_SYSTEM_ARM" \
-            -M versatilepb \
-            -cpu arm1176 \
-            -m 256 \
-            -kernel system_files/zImage \
-            -initrd system_files/ramdisk.img \
-            -hda system_files/system.img \
-            -hdb system_files/userdata.img \
-            -append "root=/dev/ram0 rw init=/init console=ttyAMA0 androidboot.hardware=goldfish" \
-            -show-cursor
-          LAUNCHER
-
-          chmod +x qemu-bundle/start-linux.sh
-
-          cat > qemu-bundle/START-DYANOGENMOD-GUI.bat <<'LAUNCHER'
-          @echo off
-          title DyanogenMod 2.0 (CM11) by iblast
-          cd /d "%~dp0"
-
-          echo Start this package on Linux or add qemu-system-arm.exe to the package folder.
-
-          if exist "qemu-system-arm.exe" (
-              qemu-system-arm.exe ^
-                -M versatilepb ^
-                -cpu arm1176 ^
-                -m 256 ^
-                -kernel system_files\zImage ^
-                -initrd system_files\ramdisk.img ^
-                -hda system_files\system.img ^
-                -hdb system_files\userdata.img ^
-                -append "root=/dev/ram0 rw init=/init console=ttyAMA0 androidboot.hardware=goldfish" ^
-                -show-cursor
-          ) else (
-              echo qemu-system-arm.exe was not found.
-          )
-
-          pause
-          LAUNCHER
-
-      - name: Upload phone flashable ROM
-        uses: actions/upload-artifact@v4
-        with:
-          name: 1-DyanogenMod-2.0-GT-S5570i-Flashable-ROM
-          path: android/out/target/product/tassve/*.zip
-          if-no-files-found: warn
-          compression-level: 6
-
-      - name: Upload QEMU package
-        uses: actions/upload-artifact@v4
-        with:
-          name: 2-DyanogenMod-2.0-QEMU-All-In-One
-          path: qemu-bundle/**
-          if-no-files-found: warn
-          compression-level: 6
+          retention-days: 7
