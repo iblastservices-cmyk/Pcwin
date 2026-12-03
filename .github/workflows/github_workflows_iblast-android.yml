@@ -8,7 +8,6 @@ permissions:
 
 env:
   ISO_URL: https://archive.org/download/sjarb_android_20110828/android-x86-2.3-RC1-eeepc.iso
-  QEMU_REF: v9.2.0
 
 jobs:
   package:
@@ -22,51 +21,90 @@ jobs:
       - name: Verify customization files
         run: |
           set -euo pipefail
-          test -f assets/1.zip
-          test -f assets/2.zip
-          unzip -t assets/1.zip >/dev/null
-          unzip -t assets/2.zip >/dev/null
-          echo "Customization files verified."
 
-      - name: Download Android-x86 ISO
+          if [ -f assets/1.zip ]; then
+            BOOT_ZIP=assets/1.zip
+          elif [ -f 1.zip ]; then
+            BOOT_ZIP=1.zip
+          else
+            echo "::error::assets/1.zip or 1.zip is missing"
+            exit 1
+          fi
+
+          if [ -f assets/2.zip ]; then
+            THEME_ZIP=assets/2.zip
+          elif [ -f 2.zip ]; then
+            THEME_ZIP=2.zip
+          else
+            echo "::error::assets/2.zip or 2.zip is missing"
+            exit 1
+          fi
+
+          unzip -t "$BOOT_ZIP" >/dev/null
+          unzip -t "$THEME_ZIP" >/dev/null
+
+          mkdir -p assets package/custom
+          cp "$BOOT_ZIP" assets/1.zip
+          cp "$THEME_ZIP" assets/2.zip
+          cp assets/1.zip package/custom/S5_BOOT_ANIMATION_STOCK.zip
+          cp assets/2.zip package/custom/meizu.zip
+
+      - name: Download Android-x86 Gingerbread ISO
         run: |
           set -euo pipefail
-          mkdir -p package/custom
           curl -fL --retry 5 --retry-delay 5 \
             "$ISO_URL" \
             -o package/android-x86.iso
           test "$(stat -c%s package/android-x86.iso)" -gt 50000000
-          cp assets/1.zip package/custom/S5_BOOT_ANIMATION_STOCK.zip
-          cp assets/2.zip package/custom/meizu.zip
 
-      - name: Install launcher compiler
+      - name: Install Linux dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            zip unzip gcc-mingw-w64-x86-64 qemu-utils
+            zip unzip gcc-mingw-w64-x86-64
 
-      - name: Build portable QEMU
+      - name: Download prebuilt Windows QEMU
         run: |
           set -euo pipefail
-          git clone --depth 1 --branch "$QEMU_REF" \
-            https://gitlab.com/qemu-project/qemu.git qemu-src
+          mkdir -p package/qemu
 
-          mkdir qemu-build
-          cd qemu-build
-          ../qemu-src/configure \
-            --prefix="$GITHUB_WORKSPACE/package/qemu" \
-            --target-list=i386-softmmu \
-            --disable-werror \
-            --disable-vnc \
-            --disable-gtk \
-            --disable-curl \
-            --disable-slirp
-          make -j2
-          make install
-          test -f "$GITHUB_WORKSPACE/package/qemu/bin/qemu-system-i386"
+          sudo apt-get install -y p7zip-full curl
+
+          curl -fL --retry 5 --retry-delay 5 \
+            "https://qemu.weilnetz.de/w64/2026/qemu-w64-setup-20261202.exe" \
+            -o qemu-installer.exe
+
+          7z x qemu-installer.exe -oqemu-w64
+          find qemu-w64 -iname "qemu-system-i386.exe" -print
+          find qemu-w64 -iname "qemu-img.exe" -print
+          find qemu-w64 -type f -iname "*.dll" -print
+
+      - name: Stage Windows QEMU
+        run: |
+          set -euo pipefail
+          QEMU_EXE="$(find qemu-w64 -iname qemu-system-i386.exe -print -quit)"
+          QEMU_IMG="$(find qemu-w64 -iname qemu-img.exe -print -quit)"
+
+          test -n "$QEMU_EXE"
+          test -n "$QEMU_IMG"
+
+          mkdir -p package/qemu/bin package/qemu/share/qemu
+          cp "$QEMU_EXE" package/qemu/bin/
+          cp "$QEMU_IMG" package/qemu/bin/
+
+          while IFS= read -r dll; do
+            cp -n "$dll" package/qemu/bin/
+          done < <(find qemu-w64 -type f -iname "*.dll")
+
+          find qemu-w64 -type d -iname qemu -print -quit |
+            while IFS= read -r dir; do
+              cp -a "$dir"/. package/qemu/share/qemu/
+            done
+
+          test -f package/qemu/bin/qemu-system-i386.exe
+          test -f package/qemu/bin/qemu-img.exe
 
       - name: Compile Windows launcher
-        shell: bash
         run: |
           cat > iqemudroid.c <<'EOF'
           #define WIN32_LEAN_AND_MEAN
@@ -123,19 +161,22 @@ jobs:
           x86_64-w64-mingw32-gcc -O2 -mwindows iqemudroid.c \
             -o package/iqemudroid.exe
 
-      - name: Add branding and create ZIP
+      - name: Add branding and package
         run: |
           cat > package/README.txt <<'EOF'
           iBlast IQemuDroid
           GT-S5570i-inspired profile
           Android 2.3.6 Gingerbread
 
-          This package is an emulator profile, not Samsung firmware.
-          assets/1.zip is included as the Galaxy S5 boot-animation archive.
-          assets/2.zip is included as the Meizu/Coderom theme archive.
+          This package is Android-x86 emulation, not Samsung firmware.
 
-          Neither archive is automatically installed into the Android ISO.
-          Both require manual testing and Android-specific installation.
+          Included customization archives:
+          custom/S5_BOOT_ANIMATION_STOCK.zip
+          custom/meizu.zip
+
+          These files are not automatically installed into the ISO.
+          They require manual/theme-specific installation after
+          booting Android and can require root access.
 
           Example branding values:
           ro.product.brand=samsung
@@ -143,10 +184,10 @@ jobs:
           ro.product.model=GT-S5570i
           ro.product.device=GT-S5570i
           ro.build.version.release=2.3.6
+          ro.build.display.id=GT-S5570i Android 2.3.6
           EOF
 
           mkdir -p package/branding
-          cp package/README.txt package/branding/README.txt
           cat > package/branding/build.prop.example <<'EOF'
           ro.product.brand=samsung
           ro.product.manufacturer=samsung
@@ -156,6 +197,7 @@ jobs:
           ro.build.display.id=GT-S5570i Android 2.3.6
           EOF
 
+          cp package/README.txt package/branding/README.txt
           zip -9r iBlast-IQemuDroid-GT-S5570i.zip package
 
       - name: Upload package
@@ -163,5 +205,5 @@ jobs:
         with:
           name: iBlast-IQemuDroid-GT-S5570i
           path: iBlast-IQemuDroid-GT-S5570i.zip
-          retention-days: 7
           if-no-files-found: error
+          retention-days: 7
