@@ -1,241 +1,475 @@
-name: iBlast Android Gingerbread GT-S5570i
+name: Build DyanogenMod 2.0 (CM11) GT-S5570i
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - main
 
 permissions:
   contents: read
+  actions: write
 
 jobs:
-  package:
-    name: Package GT-S5570i emulator
-    runs-on: windows-2022
-    timeout-minutes: 60
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
 
     steps:
-      - name: Checkout repository
+      - name: Checkout packaging repository
         uses: actions/checkout@v4
 
-      - name: Select customization files
+      - name: Install build and packaging tools
+        run: |
+          set -e
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            repo git abootimg cpio python3-pil curl wget zip unzip \
+            p7zip-full qemu-system-arm mkfs.ext4 kmod
+
+      - name: Download customization archives
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p assets package/custom
+          mkdir -p package/custom assets
 
-          BOOT_ZIP=""
-          THEME_ZIP=""
+          BOOT_ZIP="package/custom/S5_BOOT_ANIMATION_STOCK.zip"
+          THEME_ZIP="package/custom/meizu.zip"
 
-          if [ -f "assets/1.zip" ]; then
-            BOOT_ZIP="assets/1.zip"
-          elif [ -f "1.zip" ]; then
-            BOOT_ZIP="1.zip"
-          fi
-
-          if [ -f "assets/2.zip" ]; then
-            THEME_ZIP="assets/2.zip"
-          elif [ -f "2.zip" ]; then
-            THEME_ZIP="2.zip"
-          fi
-
-          if [ -z "$BOOT_ZIP" ]; then
-            echo "::error::Missing boot-animation archive: add 1.zip or assets/1.zip"
-            exit 1
-          fi
-
-          BOOT_SIZE=$(stat -c%s "$BOOT_ZIP")
-          if [ "$BOOT_SIZE" -lt 1000 ]; then
-            echo "::error::1.zip is not a valid archive (size=$BOOT_SIZE bytes)"
-            exit 1
-          fi
-
-          cp "$BOOT_ZIP" package/custom/S5_BOOT_ANIMATION_STOCK.zip
-          unzip -tqq package/custom/S5_BOOT_ANIMATION_STOCK.zip
-          sha256sum package/custom/S5_BOOT_ANIMATION_STOCK.zip
-
-          if [ -n "$THEME_ZIP" ]; then
-            THEME_SIZE=$(stat -c%s "$THEME_ZIP")
-            if [ "$THEME_SIZE" -ge 1000 ]; then
-              if unzip -tqq "$THEME_ZIP"; then
-                cp "$THEME_ZIP" package/custom/meizu.zip
-                sha256sum package/custom/meizu.zip
-                echo "Theme archive is included."
-              else
-                echo "::warning::2.zip is not a valid ZIP and was skipped."
-              fi
-            else
-              echo "::warning::2.zip is only $THEME_SIZE bytes and was skipped."
-            fi
+          if [ -f "$BOOT_ZIP" ]; then
+            cp "$BOOT_ZIP" assets/1.zip
+          elif [ -f "assets/1.zip" ]; then
+            echo "Using existing assets/1.zip"
           else
-            echo "::warning::Theme archive 2.zip was not found and was skipped."
+            curl -fL \
+              -A "Mozilla/5.0" \
+              "https://download1640.mediafire.com/c70uk22sf427q7i/S5_BOOT_ANIMATION_STOCK.zip" \
+              -o assets/1.zip
           fi
 
-      - name: Download Android-x86 ISO
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          New-Item -ItemType Directory -Force -Path package | Out-Null
-          $iso = Join-Path $PWD "package/android-x86.iso"
-
-          Invoke-WebRequest -UseBasicParsing `
-            -Uri "https://archive.org/download/sjarb_android_20110828/android-x86-2.3-RC1-eeepc.iso" `
-            -OutFile $iso
-
-          if ((Get-Item $iso).Length -lt 50MB) {
-            throw "Android-x86 ISO download is incomplete"
-          }
-
-      - name: Install QEMU and compiler
-        uses: msys2/setup-msys2@v2
-        with:
-          msystem: MINGW64
-          update: true
-          install: >-
-            mingw-w64-x86_64-qemu
-            mingw-w64-x86_64-gcc
-            zip
-            unzip
-
-      - name: Stage QEMU and build launcher
-        shell: msys2 {0}
-        run: |
-          set -euo pipefail
-          mkdir -p package/qemu/bin package/qemu/share/qemu
-
-          cp /mingw64/bin/qemu-system-i386.exe package/qemu/bin/
-          cp /mingw64/bin/qemu-img.exe package/qemu/bin/
-
-          ldd /mingw64/bin/qemu-system-i386.exe |
-            awk '$3 ~ /^\// {print $3}' |
-            sort -u |
-            while IFS= read -r dll; do
-              [ -f "$dll" ] && cp -n "$dll" package/qemu/bin/
-            done
-
-          if [ -d /mingw64/share/qemu ]; then
-            cp -a /mingw64/share/qemu/. package/qemu/share/qemu/
+          if [ -f "$THEME_ZIP" ]; then
+            cp "$THEME_ZIP" assets/2.zip
+          elif [ -f "assets/2.zip" ]; then
+            echo "Using existing assets/2.zip"
+          else
+            echo "::error::Theme ZIP is missing."
+            echo "::error::Upload meizu.zip to package/custom/meizu.zip"
+            echo "::error::The XDA thread URL is not a direct downloadable ZIP."
+            exit 1
           fi
 
-          cat > iqemudroid.c <<'EOF'
-          #define WIN32_LEAN_AND_MEAN
-          #include <windows.h>
-          #include <stdio.h>
+          unzip -t assets/1.zip >/dev/null
+          unzip -t assets/2.zip >/dev/null
 
-          int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev,
-                             LPSTR cmd, int show) {
-              char dir[MAX_PATH];
-              char exe[MAX_PATH];
-              char iso[MAX_PATH];
-              char qemuDir[MAX_PATH];
-              char command[2048];
-              char *slash;
+          cp assets/1.zip package/custom/S5_BOOT_ANIMATION_STOCK.zip
+          cp assets/2.zip package/custom/meizu.zip
 
-              (void)inst;
-              (void)prev;
-              (void)cmd;
-              (void)show;
+          sha256sum assets/1.zip assets/2.zip
+          echo "Customization archives verified."
 
-              GetModuleFileNameA(NULL, dir, MAX_PATH);
-              slash = strrchr(dir, '\\');
-
-              if (!slash) {
-                  return 1;
-              }
-
-              *slash = 0;
-
-              snprintf(exe, sizeof(exe),
-                       "%s\\qemu\\bin\\qemu-system-i386.exe",
-                       dir);
-              snprintf(iso, sizeof(iso),
-                       "%s\\android-x86.iso",
-                       dir);
-              snprintf(qemuDir, sizeof(qemuDir),
-                       "%s\\qemu\\share\\qemu",
-                       dir);
-
-              snprintf(command, sizeof(command),
-                       "\"%s\" -L \"%s\" -accel tcg -m 384 -smp 1 "
-                       "-vga std -display sdl -boot d -cdrom \"%s\" "
-                       "-name \"GT-S5570i Android 2.3.6\"",
-                       exe, qemuDir, iso);
-
-              STARTUPINFOA si = {0};
-              PROCESS_INFORMATION pi = {0};
-              si.cb = sizeof(si);
-
-              if (!CreateProcessA(NULL, command, NULL, NULL, FALSE,
-                                  0, NULL, dir, &si, &pi)) {
-                  MessageBoxA(NULL,
-                              "Could not start QEMU.",
-                              "iBlast IQemuDroid",
-                              MB_ICONERROR);
-                  return 1;
-              }
-
-              CloseHandle(pi.hThread);
-              CloseHandle(pi.hProcess);
-              return 0;
-          }
-          EOF
-
-          gcc -O2 -mwindows iqemudroid.c -o package/iqemudroid.exe
-          test -f package/iqemudroid.exe
-
-      - name: Add branding and README
-        shell: bash
+      - name: Download CM11 sources
         run: |
-          set -euo pipefail
-          mkdir -p package/branding
+          set -e
+          git config --global user.name "iblast"
+          git config --global user.email "iblast@dyanogenmod.local"
+          git config --global color.ui false
 
-          cat > package/README.txt <<'EOF'
-          iBlast IQemuDroid
-          GT-S5570i-inspired Android 2.3.6 package
+          mkdir -p android
+          cd android
 
-          This is Android-x86 emulation, not Samsung GT-S5570i firmware.
+          repo init \
+            -u https://github.com/LineageOS/android.git \
+            -b cm-11.0 \
+            --depth=1
 
-          Launch iqemudroid.exe to boot the included Android-x86 ISO.
+          repo sync \
+            -c \
+            -j"$(nproc)" \
+            --force-sync \
+            --no-clone-bundle \
+            --no-tags
 
-          The boot-animation archive comes from assets/1.zip.
+          mkdir -p device/samsung kernel/samsung vendor/samsung vendor/google
 
-          A theme archive from assets/2.zip is included only when it is
-          a valid ZIP of at least 1000 bytes.
+          git clone --depth=1 \
+            https://github.com/Alberto96/android_device_samsung_tassve.git \
+            device/samsung/tassve
 
-          The customization archives require manual installation.
-          EOF
+          git clone --depth=1 \
+            https://github.com/LineageOS-ARMv6/android_device_samsung_bcm21553-common.git \
+            device/samsung/bcm21553-common
 
-          cat > package/branding/build.prop.example <<'EOF'
-          ro.product.brand=samsung
-          ro.product.manufacturer=samsung
-          ro.product.model=GT-S5570i
-          ro.product.device=GT-S5570i
-          ro.build.version.release=2.3.6
-          ro.build.display.id=GT-S5570i Android 2.3.6
-          EOF
+          git clone --depth=1 \
+            https://github.com/broadcomCM/android_kernel_samsung_bcm21553-common.git \
+            kernel/samsung/bcm21553-common
 
-      - name: Create final archive
-        shell: pwsh
+          git clone --depth=1 \
+            https://github.com/broadcomCM/android_vendor_samsung_bcm21553-common.git \
+            vendor/samsung/bcm21553-common || true
+
+          git clone --depth=1 \
+            https://github.com/broadcomCM/android_vendor_google.git \
+            vendor/google || true
+
+      - name: Rebrand and apply red Holo customization
         run: |
-          $ErrorActionPreference = "Stop"
+          set -e
+          cd android
 
-          $destination = Join-Path $PWD `
-            "iBlast-IQemuDroid-GT-S5570i.zip"
+          if [ -d "packages/apps/CMUpdater" ]; then
+            mv packages/apps/CMUpdater packages/apps/DMupdater
+            find packages/apps/DMupdater -type f -exec \
+              sed -i \
+              -e 's/CMUpdater/DMupdater/g' \
+              -e 's/CyanogenMod/DyanogenMod/g' \
+              -e 's/CyanogenMod Updates/DyanogenMod Updates/g' \
+              {} +
+          fi
 
-          if (Test-Path $destination) {
-            Remove-Item $destination -Force
-          }
+          if [ -d "vendor/cm" ]; then
+            find vendor/cm -type f \
+              \( -name "*.mk" -o -name "*.prop" -o -name "*.xml" \) \
+              -exec sed -i 's/CyanogenMod/DyanogenMod/g' {} + || true
+            find vendor/cm -type f -name "*.mk" \
+              -exec sed -i 's/cm-/dyanogenmod-/g' {} + || true
+          fi
 
-          Compress-Archive `
-            -Path "$PWD/package/*" `
-            -DestinationPath $destination `
-            -CompressionLevel Optimal
+          find frameworks/base/core/res/res/values -type f -name "*.xml" \
+            -exec sed -i \
+            -e 's/#ff33b5e5/#ffe51c23/gI' \
+            -e 's/#ff0099cc/#ffb0120a/gI' \
+            {} + || true
 
-      - name: Upload artifact
+          if [ -d "packages/apps/Settings/res/values" ]; then
+            find packages/apps/Settings/res/values -type f -name "*.xml" \
+              -exec sed -i \
+              -e 's/#ff33b5e5/#ffe51c23/gI' \
+              -e 's/#ff0099cc/#ffb0120a/gI' \
+              {} + || true
+          fi
+
+      - name: Generate boot animation and red logo
+        run: |
+          set -e
+          python3 - << 'PY'
+          import math
+          import os
+          import zipfile
+          from PIL import Image, ImageDraw, ImageEnhance
+
+          os.makedirs("custom_boot/part0", exist_ok=True)
+          os.makedirs("custom_boot/part1", exist_ok=True)
+
+          def draw_red_cid(size=150):
+              scale = 2
+              S = size * scale
+              image = Image.new("RGBA", (S, S), (0, 0, 0, 255))
+              draw = ImageDraw.Draw(image)
+
+              red = (229, 28, 35, 255)
+              white = (255, 255, 255, 255)
+
+              draw.line(
+                  [(int(S * 0.24), int(S * 0.14)),
+                   (int(S * 0.34), int(S * 0.34))],
+                  fill=red,
+                  width=int(S * 0.055)
+              )
+              draw.line(
+                  [(int(S * 0.76), int(S * 0.14)),
+                   (int(S * 0.66), int(S * 0.34))],
+                  fill=red,
+                  width=int(S * 0.055)
+              )
+
+              draw.rounded_rectangle(
+                  [int(S * 0.10), int(S * 0.26),
+                   int(S * 0.90), int(S * 0.88)],
+                  radius=int(S * 0.22),
+                  fill=red
+              )
+
+              eye_r = int(S * 0.115)
+
+              for eye_x in (int(S * 0.33), int(S * 0.67)):
+                  eye_y = int(S * 0.56)
+                  draw.ellipse(
+                      [eye_x - eye_r, eye_y - eye_r,
+                       eye_x + eye_r, eye_y + eye_r],
+                      fill=white
+                  )
+
+              draw.chord(
+                  [int(S * 0.445), int(S * 0.70),
+                   int(S * 0.555), int(S * 0.79)],
+                  start=0,
+                  end=180,
+                  fill=white
+              )
+
+              return image.resize((size, size), Image.Resampling.LANCZOS)
+
+          W, H = 240, 320
+          logo = draw_red_cid(150).convert("RGB")
+
+          for i in range(15):
+              frame = Image.new("RGB", (W, H), (0, 0, 0))
+              factor = (i + 1) / 15
+              faded = ImageEnhance.Brightness(logo).enhance(factor)
+              frame.paste(faded, ((W - 150) // 2, (H - 150) // 2))
+              frame.save(f"custom_boot/part0/{i:03d}.png")
+
+          for i in range(12):
+              frame = Image.new("RGB", (W, H), (0, 0, 0))
+
+              pulse = 1 + 0.08 * math.sin((i / 12) * math.pi)
+              new_w = int(150 * pulse)
+              new_h = int(150 * pulse)
+
+              resized = logo.resize(
+                  (new_w, new_h),
+                  Image.Resampling.LANCZOS
+              )
+
+              bright = ImageEnhance.Brightness(resized).enhance(
+                  1 + 0.2 * math.sin((i / 12) * math.pi)
+              )
+
+              frame.paste(bright, ((W - new_w) // 2, (H - new_h) // 2))
+              frame.save(f"custom_boot/part1/{i:03d}.png")
+
+          with open("custom_boot/desc.txt", "w") as desc:
+              desc.write("240 320 24\np 1 0 part0\np 0 0 part1\n")
+
+          device_dir = (
+              "android/device/samsung/tassve/"
+              "prebuilt/media"
+          )
+          os.makedirs(device_dir, exist_ok=True)
+
+          bootanimation_path = os.path.join(
+              device_dir,
+              "bootanimation.zip"
+          )
+
+          with zipfile.ZipFile(
+              bootanimation_path,
+              "w",
+              zipfile.ZIP_STORED
+          ) as archive:
+              archive.write(
+                  "custom_boot/desc.txt",
+                  "desc.txt"
+              )
+
+              for folder in ("part0", "part1"):
+                  for filename in sorted(
+                      os.listdir(f"custom_boot/{folder}")
+                  ):
+                      source = f"custom_boot/{folder}/{filename}"
+                      target = f"{folder}/{filename}"
+                      archive.write(source, target)
+
+          logo_paths = [
+              "android/device/samsung/tassve/overlay/"
+              "packages/apps/Settings/res/drawable-mdpi",
+              "android/device/samsung/tassve/overlay/"
+              "packages/apps/Settings/res/drawable-hdpi"
+          ]
+
+          transparent_logo = draw_red_cid(160)
+
+          transparent_logo = transparent_logo.resize(
+              (160, 160),
+              Image.Resampling.LANCZOS
+          )
+
+          for logo_dir in logo_paths:
+              os.makedirs(logo_dir, exist_ok=True)
+              transparent_logo.save(
+                  os.path.join(
+                      logo_dir,
+                      "ic_cyanogenmod.png"
+                  )
+              )
+          PY
+
+          if [ -f "android/device/samsung/tassve/tassve.mk" ]; then
+            cat >> android/device/samsung/tassve/tassve.mk <<'MK'
+
+          PRODUCT_COPY_FILES += \
+              device/samsung/tassve/prebuilt/media/bootanimation.zip:system/media/bootanimation.zip
+          MK
+          fi
+
+      - name: Build ROM in Ubuntu 16.04 container
+        run: |
+          set -e
+          docker run --rm \
+            --privileged \
+            -v "$GITHUB_WORKSPACE/android:/android" \
+            ubuntu:16.04 \
+            bash -s <<'EOF'
+          set -e
+          export DEBIAN_FRONTEND=noninteractive
+
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            git gnupg flex bison gperf build-essential zip curl \
+            zlib1g-dev gcc-multilib g++-multilib libc6-dev-i386 \
+            lib32ncurses5-dev x11proto-core-dev libx11-dev \
+            lib32z-dev libgl1-mesa-dev libxml2-utils xsltproc unzip \
+            openjdk-8-jdk python bc ccache
+
+          cd /android
+          export LC_ALL=C
+          export USE_CCACHE=1
+          export CM_BUILDTYPE=RELEASE
+          export CM_EXTRAVERSION="DyanogenMod-2.0-Holo-iblast-$(date +%Y-%m-%d)"
+
+          if [ -f device/samsung/tassve/system.prop ]; then
+            cat >> device/samsung/tassve/system.prop <<PROP
+          ro.dyanogenmod.version=2.0
+          ro.dyanogenmod.developer=iblast
+          ro.dyanogenmod.builddate=$(date +"%Y-%m-%d %H:%M")
+          ro.build.display.id=DyanogenMod 2.0 Holo - iblast ($(date +%Y-%m-%d))
+          persist.sys.root_access=3
+          ro.config.hw_theme=0
+          PROP
+          fi
+
+          source build/envsetup.sh
+
+          TARGET=""
+
+          if [ -f device/samsung/tassve/vendorsetup.sh ]; then
+            TARGET=$(
+              grep -oE '[a-zA-Z0-9_]+tassve-[a-z]+' \
+                device/samsung/tassve/vendorsetup.sh \
+              | head -n 1 \
+              || true
+            )
+          fi
+
+          if [ -z "$TARGET" ]; then
+            TARGET="cm_tassve-userdebug"
+          fi
+
+          lunch "$TARGET"
+          mka bacon -j"$(nproc)"
+          EOF
+
+      - name: Create QEMU bundle
+        run: |
+          set -e
+          mkdir -p qemu-bundle/system_files
+
+          OUT="android/out/target/product/tassve"
+
+          if [ -f "$OUT/boot.img" ]; then
+            cd qemu-bundle/system_files
+            abootimg -x "../../../$OUT/boot.img" \
+              bootimg.cfg zImage ramdisk.img || true
+            cd "$GITHUB_WORKSPACE"
+          fi
+
+          if [ ! -f "qemu-bundle/system_files/zImage" ]; then
+            if [ -f "$OUT/kernel" ]; then
+              cp "$OUT/kernel" qemu-bundle/system_files/zImage
+            elif [ -f "$OUT/obj/KERNEL_OBJ/arch/arm/boot/zImage" ]; then
+              cp "$OUT/obj/KERNEL_OBJ/arch/arm/boot/zImage" \
+                qemu-bundle/system_files/zImage
+            fi
+          fi
+
+          cp "$OUT/system.img" qemu-bundle/system_files/ 2>/dev/null || true
+          cp "$OUT/userdata.img" qemu-bundle/system_files/ 2>/dev/null || true
+
+          cp \
+            android/device/samsung/tassve/prebuilt/media/bootanimation.zip \
+            qemu-bundle/system_files/ 2>/dev/null || true
+
+          cp \
+            android/device/samsung/tassve/overlay/packages/apps/Settings/res/drawable-hdpi/ic_cyanogenmod.png \
+            qemu-bundle/system_files/dyanogenmod_logo_red.png \
+            2>/dev/null || true
+
+          cp assets/1.zip \
+            qemu-bundle/system_files/boot_animation_stock.zip
+
+          cp assets/2.zip \
+            qemu-bundle/system_files/theme_meizu.zip
+
+          if [ ! -f "qemu-bundle/system_files/userdata.img" ]; then
+            dd if=/dev/zero \
+              of=qemu-bundle/system_files/userdata.img \
+              bs=1M count=256
+            mkfs.ext4 -F qemu-bundle/system_files/userdata.img
+          fi
+
+          cat > qemu-bundle/start-linux.sh <<'LAUNCHER'
+          #!/bin/bash
+          set -e
+          cd "$(dirname "$0")"
+
+          if [ -z "${QEMU_SYSTEM_ARM:-}" ]; then
+            QEMU_SYSTEM_ARM="$(command -v qemu-system-arm || true)"
+          fi
+
+          if [ -z "$QEMU_SYSTEM_ARM" ]; then
+            echo "Install QEMU ARM first:"
+            echo "  Ubuntu/Debian: sudo apt install qemu-system-arm"
+            exit 1
+          fi
+
+          "$QEMU_SYSTEM_ARM" \
+            -M versatilepb \
+            -cpu arm1176 \
+            -m 256 \
+            -kernel system_files/zImage \
+            -initrd system_files/ramdisk.img \
+            -hda system_files/system.img \
+            -hdb system_files/userdata.img \
+            -append "root=/dev/ram0 rw init=/init console=ttyAMA0 androidboot.hardware=goldfish" \
+            -show-cursor
+          LAUNCHER
+
+          chmod +x qemu-bundle/start-linux.sh
+
+          cat > qemu-bundle/START-DYANOGENMOD-GUI.bat <<'LAUNCHER'
+          @echo off
+          title DyanogenMod 2.0 (CM11) by iblast
+          cd /d "%~dp0"
+
+          echo Start this package on Linux or add qemu-system-arm.exe to the package folder.
+
+          if exist "qemu-system-arm.exe" (
+              qemu-system-arm.exe ^
+                -M versatilepb ^
+                -cpu arm1176 ^
+                -m 256 ^
+                -kernel system_files\zImage ^
+                -initrd system_files\ramdisk.img ^
+                -hda system_files\system.img ^
+                -hdb system_files\userdata.img ^
+                -append "root=/dev/ram0 rw init=/init console=ttyAMA0 androidboot.hardware=goldfish" ^
+                -show-cursor
+          ) else (
+              echo qemu-system-arm.exe was not found.
+          )
+
+          pause
+          LAUNCHER
+
+      - name: Upload phone flashable ROM
         uses: actions/upload-artifact@v4
         with:
-          name: iBlast-IQemuDroid-GT-S5570i
-          path: iBlast-IQemuDroid-GT-S5570i.zip
-          if-no-files-found: error
-          retention-days: 7
+          name: 1-DyanogenMod-2.0-GT-S5570i-Flashable-ROM
+          path: android/out/target/product/tassve/*.zip
+          if-no-files-found: warn
+          compression-level: 6
+
+      - name: Upload QEMU package
+        uses: actions/upload-artifact@v4
+        with:
+          name: 2-DyanogenMod-2.0-QEMU-All-In-One
+          path: qemu-bundle/**
+          if-no-files-found: warn
+          compression-level: 6
