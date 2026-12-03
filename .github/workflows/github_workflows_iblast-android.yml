@@ -1,4 +1,4 @@
-name: Build DyanogenMod 2.0 (CM11) GT-S5570i
+name: Android 2.3 Portable QEMU
 
 on:
   workflow_dispatch:
@@ -8,309 +8,395 @@ permissions:
   actions: write
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
-    timeout-minutes: 360
+  create-package:
+    runs-on: windows-latest
+    timeout-minutes: 90
 
     steps:
-      - name: Checkout packaging repository
-        uses: actions/checkout@v4
-
-      - name: Install build and packaging tools
+      - name: Create package directories
+        shell: pwsh
         run: |
-          set -e
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            repo git abootimg cpio python3-pil curl wget zip unzip \
-            p7zip-full qemu-system-arm mkfs.ext4 kmod
+          $ErrorActionPreference = "Stop"
 
-      - name: Download customization archives
-        shell: bash
+          New-Item -ItemType Directory -Force -Path package
+          New-Item -ItemType Directory -Force -Path package/qemu
+          New-Item -ItemType Directory -Force -Path package/licenses
+          New-Item -ItemType Directory -Force -Path temp
+          Get-ChildItem -Force
+
+      - name: Download Android 2.3 ISO
+        shell: pwsh
         run: |
-          set -euo pipefail
-          mkdir -p package/custom assets
+          $ErrorActionPreference = "Stop"
 
-          BOOT_ZIP="package/custom/S5_BOOT_ANIMATION_STOCK.zip"
-          THEME_ZIP="package/custom/meizu.zip"
+          $isoUrl = "https://archive.org/download/android-2.3-x86/Android%202.3.iso"
+          $isoPath = (Resolve-Path "package").Path + "\Android-2.3.iso"
 
-          if [ -f "$BOOT_ZIP" ]; then
-            cp "$BOOT_ZIP" assets/1.zip
-          elif [ -f "assets/1.zip" ]; then
-            echo "Using existing assets/1.zip"
-          else
-            curl -fL \
-              -A "Mozilla/5.0" \
-              "https://download1640.mediafire.com/c70uk22sf427q7i/S5_BOOT_ANIMATION_STOCK.zip" \
-              -o assets/1.zip
-          fi
+          Write-Host "Downloading Android 2.3 ISO..."
 
-          if [ -f "$THEME_ZIP" ]; then
-            cp "$THEME_ZIP" assets/2.zip
-          elif [ -f "assets/2.zip" ]; then
-            echo "Using existing assets/2.zip"
-          else
-            echo "::error::Theme ZIP is missing."
-            echo "::error::Upload meizu.zip to package/custom/meizu.zip"
-            echo "::error::The XDA thread URL is not a direct downloadable ZIP."
-            exit 1
-          fi
+          curl.exe `
+            --location `
+            --fail `
+            --retry 8 `
+            --retry-delay 5 `
+            --connect-timeout 30 `
+            --max-time 1200 `
+            --output "$isoPath" `
+            "$isoUrl"
 
-          unzip -t assets/1.zip >/dev/null
-          unzip -t assets/2.zip >/dev/null
+          if (!(Test-Path $isoPath)) {
+              throw "The Android 2.3 ISO was not downloaded."
+          }
 
-          cp assets/1.zip package/custom/S5_BOOT_ANIMATION_STOCK.zip
-          cp assets/2.zip package/custom/meizu.zip
+          $iso = Get-Item $isoPath
+          if ($iso.Length -lt 25MB) {
+              throw "Downloaded ISO is smaller than 25 MB. The file may be an HTML error page."
+          }
 
-          sha256sum assets/1.zip assets/2.zip
-          echo "Customization archives verified."
+          $stream = [System.IO.File]::OpenRead($isoPath)
+          $bytes = New-ByteArray 32799
 
-      - name: Download CM11 sources
-        run: |
-          set -e
-          git config --global user.name "iblast"
-          git config --global user.email "iblast@dyanogenmod.local"
-          git config --global color.ui false
+          function New-ByteArray([int]$length) {
+              [byte[]]::new($length)
+          }
 
-          mkdir -p android
-          cd android
+          $read = $stream.Read($bytes, 0, $bytes.Length)
+          $stream.Close()
 
-          repo init \
-            -u https://github.com/LineageOS/android.git \
-            -b cm-11.0 \
-            --depth=1
-
-          repo sync \
-            -c \
-            -j"$(nproc)" \
-            --force-sync \
-            --no-clone-bundle \
-            --no-tags
-
-          mkdir -p device/samsung kernel/samsung vendor/samsung vendor/google
-
-          git clone --depth=1 \
-            https://github.com/Alberto96/android_device_samsung_tassve.git \
-            device/samsung/tassve
-
-          git clone --depth=1 \
-            https://github.com/LineageOS-ARMv6/android_device_samsung_bcm21553-common.git \
-            device/samsung/bcm21553-common
-
-          git clone --depth=1 \
-            https://github.com/broadcomCM/android_kernel_samsung_bcm21553-common.git \
-            kernel/samsung/bcm21553-common
-
-          git clone --depth=1 \
-            https://github.com/broadcomCM/android_vendor_samsung_bcm21553-common.git \
-            vendor/samsung/bcm21553-common || true
-
-          git clone --depth=1 \
-            https://github.com/broadcomCM/android_vendor_google.git \
-            vendor/google || true
-
-      - name: Rebrand and apply red Holo customization
-        run: |
-          set -e
-          cd android
-
-          if [ -d "packages/apps/CMUpdater" ]; then
-            mv packages/apps/CMUpdater packages/apps/DMupdater
-            find packages/apps/DMupdater -type f -exec \
-              sed -i \
-              -e 's/CMUpdater/DMupdater/g' \
-              -e 's/CyanogenMod/DyanogenMod/g' \
-              -e 's/CyanogenMod Updates/DyanogenMod Updates/g' \
-              {} +
-          fi
-
-          if [ -d "vendor/cm" ]; then
-            find vendor/cm -type f \
-              \( -name "*.mk" -o -name "*.prop" -o -name "*.xml" \) \
-              -exec sed -i 's/CyanogenMod/DyanogenMod/g' {} + || true
-            find vendor/cm -type f -name "*.mk" \
-              -exec sed -i 's/cm-/dyanogenmod-/g' {} + || true
-          fi
-
-          find frameworks/base/core/res/res/values -type f -name "*.xml" \
-            -exec sed -i \
-            -e 's/#ff33b5e5/#ffe51c23/gI' \
-            -e 's/#ff0099cc/#ffb0120a/gI' \
-            {} + || true
-
-          if [ -d "packages/apps/Settings/res/values" ]; then
-            find packages/apps/Settings/res/values -type f -name "*.xml" \
-              -exec sed -i \
-              -e 's/#ff33b5e5/#ffe51c23/gI' \
-              -e 's/#ff0099cc/#ffb0120a/gI' \
-              {} + || true
-          fi
-
-      - name: Generate boot animation and red logo
-        run: |
-          set -e
-          python3 - << 'PY'
-          import math
-          import os
-          import zipfile
-          from PIL import Image, ImageDraw, ImageEnhance
-
-          os.makedirs("custom_boot/part0", exist_ok=True)
-          os.makedirs("custom_boot/part1", exist_ok=True)
-
-          def draw_red_cid(size=150):
-              scale = 2
-              S = size * scale
-              image = Image.new("RGBA", (S, S), (0, 0, 0, 255))
-              draw = ImageDraw.Draw(image)
-
-              red = (229, 28, 35, 255)
-              white = (255, 255, 255, 255)
-
-              draw.line(
-                  [(int(S * 0.24), int(S * 0.14)),
-                   (int(S * 0.34), int(S * 0.34))],
-                  fill=red,
-                  width=int(S * 0.055)
-              )
-              draw.line(
-                  [(int(S * 0.76), int(S * 0.14)),
-                   (int(S * 0.66), int(S * 0.34))],
-                  fill=red,
-                  width=int(S * 0.055)
-              )
-
-              draw.rounded_rectangle(
-                  [int(S * 0.10), int(S * 0.26),
-                   int(S * 0.90), int(S * 0.88)],
-                  radius=int(S * 0.22),
-                  fill=red
-              )
-
-              eye_r = int(S * 0.115)
-
-              for eye_x in (int(S * 0.33), int(S * 0.67)):
-                  eye_y = int(S * 0.56)
-                  draw.ellipse(
-                      [eye_x - eye_r, eye_y - eye_r,
-                       eye_x + eye_r, eye_y + eye_r],
-                      fill=white
-                  )
-
-              draw.chord(
-                  [int(S * 0.445), int(S * 0.70),
-                   int(S * 0.555), int(S * 0.79)],
-                  start=0,
-                  end=180,
-                  fill=white
-              )
-
-              return image.resize((size, size), Image.Resampling.LANCZOS)
-
-          W, H = 240, 320
-          logo = draw_red_cid(150).convert("RGB")
-
-          for i in range(15):
-              frame = Image.new("RGB", (W, H), (0, 0, 0))
-              factor = (i + 1) / 15
-              faded = ImageEnhance.Brightness(logo).enhance(factor)
-              frame.paste(faded, ((W - 150) // 2, (H - 150) // 2))
-              frame.save(f"custom_boot/part0/{i:03d}.png")
-
-          for i in range(12):
-              frame = Image.new("RGB", (W, H), (0, 0, 0))
-
-              pulse = 1 + 0.08 * math.sin((i / 12) * math.pi)
-              new_w = int(150 * pulse)
-              new_h = int(150 * pulse)
-
-              resized = logo.resize(
-                  (new_w, new_h),
-                  Image.Resampling.LANCZOS
-              )
-
-              bright = ImageEnhance.Brightness(resized).enhance(
-                  1 + 0.2 * math.sin((i / 12) * math.pi)
-              )
-
-              frame.paste(bright, ((W - new_w) // 2, (H - new_h) // 2))
-              frame.save(f"custom_boot/part1/{i:03d}.png")
-
-          with open("custom_boot/desc.txt", "w") as desc:
-              desc.write("240 320 24\np 1 0 part0\np 0 0 part1\n")
-
-          device_dir = (
-              "android/device/samsung/tassve/"
-              "prebuilt/media"
-          )
-          os.makedirs(device_dir, exist_ok=True)
-
-          bootanimation_path = os.path.join(
-              device_dir,
-              "bootanimation.zip"
+          $signature = [System.Text.Encoding]::ASCII.GetString(
+              $bytes,
+              32769,
+              [Math]::Min(5, $read - 32769)
           )
 
-          with zipfile.ZipFile(
-              bootanimation_path,
-              "w",
-              zipfile.ZIP_STORED
-          ) as archive:
-              archive.write(
-                  "custom_boot/desc.txt",
-                  "desc.txt"
-              )
+          if ($signature -ne "CD001") {
+              throw "Invalid ISO signature: expected ISO-9660 CD001 at offset 32769."
+          }
 
-              for folder in ("part0", "part1"):
-                  for filename in sorted(
-                      os.listdir(f"custom_boot/{folder}")
-                  ):
-                      source = f"custom_boot/{folder}/{filename}"
-                      target = f"{folder}/{filename}"
-                      archive.write(source, target)
+          $hash = (Get-FileHash -Algorithm SHA256 $isoPath).Hash
+          Write-Host "ISO SHA256: $hash"
+          Write-Host "ISO size: $($iso.Length) bytes"
 
-          logo_paths = [
-              "android/device/samsung/tassve/overlay/"
-              "packages/apps/Settings/res/drawable-mdpi",
-              "android/device/samsung/tassve/overlay/"
-              "packages/apps/Settings/res/drawable-hdpi"
-          ]
+      - name: Install QEMU for packaging
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
 
-          transparent_logo = draw_red_cid(160)
+          Write-Host "Installing QEMU on the build runner..."
+          choco install qemu `
+            --yes `
+            --no-progress `
+            --force `
+            --source chocolatey
 
-          transparent_logo = transparent_logo.resize(
-              (160, 160),
-              Image.Resampling.LANCZOS
+          $locations = @(
+              "C:\Program Files\qemu",
+              "C:\Program Files (x86)\qemu",
+              "C:\ProgramData\chocolatey\lib\qemu",
+              "C:\tools"
           )
 
-          for logo_dir in logo_paths:
-              os.makedirs(logo_dir, exist_ok=True)
-              transparent_logo.save(
-                  os.path.join(
-                      logo_dir,
-                      "ic_cyanogenmod.png"
-                  )
-              )
-          PY
+          $qemuExecutable = $null
 
-          if [ -f "android/device/samsung/tassve/tassve.mk" ]; then
-            cat >> android/device/samsung/tassve/tassve.mk <<'MK'
+          foreach ($location in $locations) {
+              if (Test-Path $location) {
+                  $result = Get-ChildItem `
+                      -Path $location `
+                      -Filter "qemu-system-x86_64.exe" `
+                      -Recurse `
+                      -ErrorAction SilentlyContinue |
+                      Select-Object -First 1
 
-          PRODUCT_COPY_FILES += \
-              device/samsung/tassve/prebuilt/media/bootanimation.zip:system/media/bootanimation.zip
-          MK
-          fi
+                  if ($result) {
+                      $qemuExecutable = $result
+                      break
+                  }
+              }
+          }
 
-      - name: Build ROM in Ubuntu 16.04 container
+          if (!$qemuExecutable) {
+              throw "qemu-system-x86_64.exe was not found after QEMU installation."
+          }
+
+          $qemuRoot = $qemuExecutable.Directory.FullName
+          $destination = (Resolve-Path "package/qemu").Path
+
+          Write-Host "Found QEMU: $($qemuExecutable.FullName)"
+
+          Copy-Item `
+            -Path (Join-Path $qemuRoot "*") `
+            -Destination $destination `
+            -Recurse `
+            -Force
+
+          $copiedExecutables = Get-ChildItem `
+            -Path $destination `
+            -Filter "qemu-system-x86_64.exe" `
+            -Recurse `
+            -ErrorAction SilentlyContinue
+
+          if ($copiedExecutables.Count -eq 0) {
+              throw "QEMU executable was not copied."
+          }
+
+          $copiedExe = $copiedExecutables |
+              Select-Object -First 1
+
+          $relativeExe = $copiedExe.FullName.Substring(
+              $PWD.Path.Length + 1
+          )
+
+          "PORTABLE_QEMU_RELATIVE=$relativeExe" |
+              Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Create portable launcher source
+        shell: pwsh
         run: |
-          set -e
-          docker run --rm \
-            --privileged \
-            -v "$GITHUB_WORKSPACE/android:/android" \
-            ubuntu:16.04 \
-            bash -s <<'EOF'
-          set -e
-          export DEBIAN_FRONTEND=noninteractive
+          $ErrorActionPreference = "Stop"
 
-          apt-get update
+          $source = @'
+          Add-Type -AssemblyName System.Windows.Forms
+          Add-Type -AssemblyName System.Drawing
+
+          $base = Split-Path -Parent $MyInvocation.MyCommand.Path
+          $iso = Join-Path $base "Android-2.3.iso"
+
+          $qemu = Get-ChildItem `
+              -Path (Join-Path $base "qemu") `
+              -Filter "qemu-system-x86_64.exe" `
+              -Recurse |
+              Select-Object -First 1
+
+          if (!(Test-Path $iso)) {
+              [System.Windows.Forms.MessageBox]::Show(
+                  "Android-2.3.iso was not found next to this launcher.",
+                  "Android 2.3 Portable",
+                  [System.Windows.Forms.MessageBoxButtons]::OK,
+                  [System.Windows.Forms.MessageBoxIcon]::Error
+              )
+              exit 1
+          }
+
+          if (!$qemu) {
+              [System.Windows.Forms.MessageBox]::Show(
+                  "qemu-system-x86_64.exe was not found in the qemu folder.",
+                  "Android 2.3 Portable",
+                  [System.Windows.Forms.MessageBoxButtons]::OK,
+                  [System.Windows.Forms.MessageBoxIcon]::Error
+              )
+              exit 1
+          }
+
+          $arguments = @(
+              "-name", "Android 2.3 Live",
+              "-machine", "pc",
+              "-m", "512",
+              "-smp", "1",
+              "-cpu", "pentium2",
+              "-cdrom", $iso,
+              "-boot", "d",
+              "-accel", "tcg",
+              "-rtc", "base=utc",
+              "-vga", "cirrus",
+              "-netdev", "user,id=net0",
+              "-device", "rtl8139,netdev=net0",
+              "-usb",
+              "-device", "usb-tablet",
+              "-no-reboot"
+          )
+
+          Start-Process `
+              -FilePath $qemu.FullName `
+              -WorkingDirectory $base `
+              -ArgumentList $arguments `
+              -Wait
+          '@
+
+          Set-Content `
+              -Path "package\Start-Android-2.3.ps1" `
+              -Value $source `
+              -Encoding utf8
+
+      - name: Convert launcher to EXE
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          Install-PackageProvider `
+              -Name NuGet `
+              -Scope CurrentUser `
+              -Force |
+              Out-Null
+
+          Install-Module `
+              -Name ps2exe `
+              -Scope CurrentUser `
+              -Force `
+              -AllowClobber |
+              Out-Null
+
+          Import-Module ps2exe
+
+          Invoke-PS2EXE `
+              -inputFile "package\Start-Android-2.3.ps1" `
+              -outputFile "package\Start-Android-2.3.exe" `
+              -noConsole `
+              -title "Android 2.3 Portable" `
+              -description "Launch Android 2.3 with portable QEMU" `
+              -company "Portable Android Package" `
+              -copyright "Separate open-source licenses apply"
+
+          if (!(Test-Path "package\Start-Android-2.3.exe")) {
+              throw "EXE launcher creation failed."
+          }
+
+      - name: Create instructions
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          $readme = @'
+          ANDROID 2.3 PORTABLE PACKAGE
+          ============================
+
+          Requirements:
+          - 64-bit Windows
+          - At least 768 MB free RAM
+          - TCG software emulation works without hardware virtualization
+          - KVM/Hyper-V is not required
+
+          Start:
+          - Double-click Start-Android-2.3.exe
+          - Wait for the Android-x86 boot menu
+          - Choose Live CD or Live mode
+          - Do not choose Installation unless you intentionally
+            want to write an Android disk image
+
+          This package does not install Android or QEMU.
+          Android 2.3 runs only from the included ISO.
+          No personal account or registration is required.
+
+          QEMU emulates an older 32-bit x86 PC.
+          Android 2.3 is old software and may have:
+          - limited networking support
+          - incompatible graphics drivers
+          - TLS/security limitations
+          - slow software rendering
+
+          The launcher uses the cirrus VGA and RTL8139 network
+          devices because they are common choices for older
+          Android-x86 releases.
+
+          Safe live mode:
+          - Do not select Install
+          - Run from the ISO image
+          - Closing QEMU ends the session
+          '@
+
+          Set-Content `
+              -Path "package\README.txt" `
+              -Value $readme `
+              -Encoding utf8
+
+          $licenseFiles = Get-ChildItem `
+              -Path "package\qemu" `
+              -Include "COPYING*", "LICENSE*", "NOTICE*" `
+              -Recurse `
+              -ErrorAction SilentlyContinue
+
+          foreach ($licenseFile in $licenseFiles) {
+              Copy-Item `
+                  -Path $licenseFile.FullName `
+                  -Destination "package\licenses" `
+                  -Force
+          }
+
+      - name: Remove PowerShell launcher source
+        shell: pwsh
+        run: |
+          Remove-Item `
+              -Path "package\Start-Android-2.3.ps1" `
+              -Force `
+              -ErrorAction SilentlyContinue
+
+      - name: Validate package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          $required = @(
+              "package\Android-2.3.iso",
+              "package\Start-Android-2.3.exe"
+          )
+
+          foreach ($path in $required) {
+              if (!(Test-Path $path)) {
+                  throw "Required package file missing: $path"
+              }
+          }
+
+          $qemuExe = Get-ChildItem `
+              -Path "package\qemu" `
+              -Filter "qemu-system-x86_64.exe" `
+              -Recurse `
+              -ErrorAction Stop |
+              Select-Object -First 1
+
+          if (!$qemuExe) {
+              throw "QEMU executable is missing."
+          }
+
+          $iso = Get-Item "package\Android-2.3.iso"
+
+          if ($iso.Length -lt 25MB) {
+              throw "ISO failed final size validation."
+          }
+
+          Write-Host "ISO: $($iso.FullName)"
+          Write-Host "ISO bytes: $($iso.Length)"
+          Write-Host "EXE: $((Resolve-Path 'package\Start-Android-2.3.exe').Path)"
+          Write-Host "QEMU: $($qemuExe.FullName)"
+
+      - name: Create ZIP package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          $zipPath = (Resolve-Path ".").Path +
+              "\Android-2.3-QEMU-Portable-Windows.zip"
+
+          if (Test-Path $zipPath) {
+              Remove-Item $zipPath -Force
+          }
+
+          Compress-Archive `
+              -Path "package\*" `
+              -DestinationPath $zipPath `
+              -CompressionLevel Fastest
+
+          $zip = Get-Item $zipPath
+
+          if ($zip.Length -lt 10MB) {
+              throw "The generated ZIP is unexpectedly small."
+          }
+
+          Write-Host "Created ZIP:"
+          Write-Host $zip.FullName
+          Write-Host "ZIP bytes: $($zip.Length)"
+
+          Get-FileHash `
+              -Algorithm SHA256 `
+              $zipPath |
+              Format-List
+
+      - name: Upload ZIP artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Android-2.3-QEMU-Portable-Windows
+          path: Android-2.3-QEMU-Portable-Windows.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7        apt-get update
           apt-get install -y --no-install-recommends \
             git gnupg flex bison gperf build-essential zip curl \
             zlib1g-dev gcc-multilib g++-multilib libc6-dev-i386 \
