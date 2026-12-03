@@ -1,4 +1,4 @@
-name: iBlast IQemuDroid GT-S5570i
+name: iBlast Android Gingerbread GT-S5570i
 
 on:
   workflow_dispatch:
@@ -8,8 +8,6 @@ permissions:
 
 env:
   ISO_URL: https://archive.org/download/sjarb_android_20110828/android-x86-2.3-RC1-eeepc.iso
-  MEIZU_URL: https://xdaforums.com/attachments/meizu-zip.688367/
-  BOOT_URL: https://download1321.mediafire.com/lula5of755cgIPpEHxeLOMLMwgoJsJLnGV18qLtaxLaL7XOFbxDvoZMT_lfBX5nHL5oBifsQsgIMOO00EaIbVxTxhxQuMOFiQIYIucI9c2nKLntBY-CaieR9wLf7HerAAoxu1ZLZqvYUa-kSTp5DqlxeS_uQsIOBtwd4TPm4INL8/c70uk22sf427q7i/S5_BOOT_ANIMATION_STOCK.zip
   QEMU_REF: v9.2.0
 
 jobs:
@@ -18,45 +16,57 @@ jobs:
     timeout-minutes: 60
 
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-      - name: Cache downloads
-        uses: actions/cache@v4
-        with:
-          path: ~/cache
-          key: iblast-assets-v1
-
-      - name: Download assets
+      - name: Verify customization files
         run: |
           set -euo pipefail
-          mkdir -p package/custom package/cache ~/cache
-          cp -a ~/cache/. package/cache/ 2>/dev/null || true
+          test -f assets/1.zip
+          test -f assets/2.zip
+          unzip -t assets/1.zip >/dev/null
+          unzip -t assets/2.zip >/dev/null
+          echo "Customization files verified."
 
-          curl -fL --retry 5 --retry-delay 5 "$ISO_URL" \
-            -o package/cache/android-x86.iso
+      - name: Download Android-x86 ISO
+        run: |
+          set -euo pipefail
+          mkdir -p package/custom
+          curl -fL --retry 5 --retry-delay 5 \
+            "$ISO_URL" \
+            -o package/android-x86.iso
+          test "$(stat -c%s package/android-x86.iso)" -gt 50000000
+          cp assets/1.zip package/custom/S5_BOOT_ANIMATION_STOCK.zip
+          cp assets/2.zip package/custom/meizu.zip
 
-          curl -fL --retry 5 --retry-delay 5 "$MEIZU_URL" \
-            -o package/custom/meizu-theme.zip
-
-          curl -fL --retry 5 --retry-delay 5 "$BOOT_URL" \
-            -o package/custom/S5_BOOT_ANIMATION_STOCK.zip
-
-          cp package/cache/android-x86.iso package/android-x86.iso
-          cp -a package/cache/. ~/cache/ 2>/dev/null || true
-
-          test $(stat -c%s package/android-x86.iso) -gt 50000000
-          test $(stat -c%s package/custom/meizu-theme.zip) -gt 1000
-          test $(stat -c%s package/custom/S5_BOOT_ANIMATION_STOCK.zip) -gt 1000
-          unzip -t package/custom/meizu-theme.zip >/dev/null
-          unzip -t package/custom/S5_BOOT_ANIMATION_STOCK.zip >/dev/null
-
-      - name: Install dependencies
+      - name: Install launcher compiler
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             zip unzip gcc-mingw-w64-x86-64 qemu-utils
 
-      - name: Build Windows launcher
+      - name: Build portable QEMU
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch "$QEMU_REF" \
+            https://gitlab.com/qemu-project/qemu.git qemu-src
+
+          mkdir qemu-build
+          cd qemu-build
+          ../qemu-src/configure \
+            --prefix="$GITHUB_WORKSPACE/package/qemu" \
+            --target-list=i386-softmmu \
+            --disable-werror \
+            --disable-vnc \
+            --disable-gtk \
+            --disable-curl \
+            --disable-slirp
+          make -j2
+          make install
+          test -f "$GITHUB_WORKSPACE/package/qemu/bin/qemu-system-i386"
+
+      - name: Compile Windows launcher
+        shell: bash
         run: |
           cat > iqemudroid.c <<'EOF'
           #define WIN32_LEAN_AND_MEAN
@@ -64,24 +74,28 @@ jobs:
           #include <stdio.h>
           #include <string.h>
 
-          int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrev, LPSTR cmd,
-                             int show) {
+          int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev,
+                             LPSTR cmd, int show) {
               char dir[MAX_PATH], exe[MAX_PATH], iso[MAX_PATH];
               char firmware[MAX_PATH], command[2048];
               char *slash;
 
-              (void)hInstance; (void)hPrev; (void)cmd; (void)show;
+              (void)inst;
+              (void)prev;
+              (void)cmd;
+              (void)show;
+
               GetModuleFileNameA(NULL, dir, MAX_PATH);
               slash = strrchr(dir, '\\');
               if (!slash) return 1;
-              *slash = 0;
+              *slash = '\0';
 
               snprintf(exe, sizeof(exe),
-                       "%s\\qemu\\qemu-system-i386.exe", dir);
+                       "%s\\qemu\\bin\\qemu-system-i386.exe", dir);
               snprintf(iso, sizeof(iso),
                        "%s\\android-x86.iso", dir);
               snprintf(firmware, sizeof(firmware),
-                       "%s\\qemu\\share", dir);
+                       "%s\\qemu\\share\\qemu", dir);
 
               snprintf(command, sizeof(command),
                   "\"%s\" -L \"%s\" -accel tcg -m 384 -smp 1 "
@@ -109,27 +123,30 @@ jobs:
           x86_64-w64-mingw32-gcc -O2 -mwindows iqemudroid.c \
             -o package/iqemudroid.exe
 
-      - name: Add device branding and README
+      - name: Add branding and create ZIP
         run: |
           cat > package/README.txt <<'EOF'
           iBlast IQemuDroid
           GT-S5570i-inspired profile
           Android 2.3.6 Gingerbread
 
-          This is Android-x86 emulation, not Samsung GT-S5570i firmware.
-          The included theme and boot-animation archives are customization
-          assets. They are not automatically modified into the ISO.
+          This package is an emulator profile, not Samsung firmware.
+          assets/1.zip is included as the Galaxy S5 boot-animation archive.
+          assets/2.zip is included as the Meizu/Coderom theme archive.
 
-          Example build properties:
+          Neither archive is automatically installed into the Android ISO.
+          Both require manual testing and Android-specific installation.
+
+          Example branding values:
           ro.product.brand=samsung
           ro.product.manufacturer=samsung
           ro.product.model=GT-S5570i
           ro.product.device=GT-S5570i
           ro.build.version.release=2.3.6
-          ro.build.display.id=GT-S5570i Android 2.3.6
           EOF
 
           mkdir -p package/branding
+          cp package/README.txt package/branding/README.txt
           cat > package/branding/build.prop.example <<'EOF'
           ro.product.brand=samsung
           ro.product.manufacturer=samsung
