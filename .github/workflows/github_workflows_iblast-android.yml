@@ -10,48 +10,47 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
-    timeout-minutes: 120
+    timeout-minutes: 180
 
     steps:
-      - name: Checkout repository
+      - name: Checkout
         uses: actions/checkout@v4
 
       - name: Prepare folders
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-
           Remove-Item package, src, Android-iqemudroid-x64.zip `
             -Recurse -Force -ErrorAction SilentlyContinue
-
           New-Item -ItemType Directory -Force package | Out-Null
           New-Item -ItemType Directory -Force package/qemu | Out-Null
-          New-Item -ItemType Directory -Force package/licenses | Out-Null
           New-Item -ItemType Directory -Force package/theme | Out-Null
+          New-Item -ItemType Directory -Force package/licenses | Out-Null
           New-Item -ItemType Directory -Force src | Out-Null
+          New-Item -ItemType Directory -Force assets | Out-Null
 
-      - name: Download Android-x86 2.3 ISO
+      - name: Download Android-x86 ISO
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
 
           $url = "https://archive.org/download/android-x86-4.0-eeepc-20120101-v20250728/Android-x86-2.3-vm-20120130.iso"
-          $isoPath = Join-Path $PWD "package/Android-x86-2.3.iso"
+          $iso = Join-Path $PWD "package/Android-x86-2.3.iso"
 
           curl.exe --location --fail --retry 8 --retry-delay 5 `
             --connect-timeout 30 --max-time 1800 `
-            --output "$isoPath" "$url"
+            --output "$iso" "$url"
 
-          if (!(Test-Path $isoPath)) {
+          if (!(Test-Path $iso)) {
             throw "Android-x86 ISO download failed."
           }
 
-          $iso = Get-Item $isoPath
-          if ($iso.Length -lt 25MB) {
-            throw "Downloaded ISO is unexpectedly small."
+          $item = Get-Item $iso
+          if ($item.Length -lt 25MB) {
+            throw "Downloaded file is too small to be a valid ISO."
           }
 
-          $stream = [System.IO.File]::OpenRead($isoPath)
+          $stream = [System.IO.File]::OpenRead($iso)
           try {
             $stream.Position = 32769
             $signatureBytes = [byte[]]::new(5)
@@ -63,49 +62,158 @@ jobs:
 
           $signature = [System.Text.Encoding]::ASCII.GetString($signatureBytes)
           if ($bytesRead -ne 5 -or $signature -ne "CD001") {
-            throw "The download does not have a valid ISO-9660 signature."
+            throw "Downloaded file is not a valid ISO-9660 image."
           }
 
-          Write-Host "ISO size: $($iso.Length) bytes"
           Write-Host "ISO SHA256:"
-          (Get-FileHash -Algorithm SHA256 $isoPath).Hash
+          (Get-FileHash -Algorithm SHA256 $iso).Hash
 
-      - name: Download and validate XDA Meizu theme
+      - name: Setup browser download tools
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install playwright
+          python -m playwright install chromium
+
+      - name: Download and validate Meizu theme
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
 
-          $url = "https://xdaforums.com/attachments/meizu-zip.688367/"
-          $themePath = Join-Path $PWD "package/theme/meizu-original.zip"
+          $localTheme = Join-Path $PWD "assets/meizu.zip"
+          $themeOutput = Join-Path $PWD "package/theme/meizu-original.zip"
 
-          curl.exe --location --fail --retry 5 --retry-delay 3 `
-            --connect-timeout 30 --max-time 300 `
-            --user-agent "Mozilla/5.0 iqemudroid-build" `
-            --output "$themePath" "$url"
+          if (Test-Path $localTheme) {
+            Copy-Item $localTheme $themeOutput -Force
+            Write-Host "Using assets/meizu.zip"
+          }
+          else {
+            @'
+          import asyncio
+          import zipfile
+          from pathlib import Path
+          from playwright.async_api import async_playwright
 
-          if (!(Test-Path $themePath)) {
-            throw "Theme download failed."
+          OUTPUT = Path("package/theme/meizu-original.zip")
+
+          async def main():
+              async with async_playwright() as p:
+                  browser = await p.chromium.launch(
+                      headless=True,
+                      args=["--no-sandbox"]
+                  )
+                  context = await browser.new_context(
+                      accept_downloads=True,
+                      locale="en-US"
+                  )
+                  page = await context.new_page()
+
+                  url = "https://xdaforums.com/attachments/meizu-zip.688367/"
+                  print("Opening:", url)
+
+                  response = await page.goto(
+                      url,
+                      wait_until="domcontentloaded",
+                      timeout=90000
+                  )
+
+                  if response:
+                      print("HTTP status:", response.status)
+                      content_type = (
+                          response.headers.get("content-type", "").lower()
+                      )
+                      body = await response.body()
+
+                      if (
+                          response.status < 400
+                          and (
+                              body.startswith(b"PK\x03\x04")
+                              or body.startswith(b"PK\x05\x06")
+                              or "application/zip" in content_type
+                              or "application/x-zip" in content_type
+                          )
+                      ):
+                          OUTPUT.parent.mkdir(parents=True, exist_ok=True)
+                          OUTPUT.write_bytes(body)
+                          await browser.close()
+                          return
+
+                  await page.wait_for_timeout(3000)
+
+                  links = await page.locator("a").evaluate_all("""
+                      links => links.map(a => ({
+                          href: a.href,
+                          text: (
+                              a.innerText ||
+                              a.getAttribute("aria-label") ||
+                              a.getAttribute("title") ||
+                              ""
+                          ).trim()
+                      })).filter(x =>
+                          x.href &&
+                          /download|attachment|\\.zip/i.test(
+                              x.href + " " + x.text
+                          )
+                      )
+                  """)
+
+                  for item in links:
+                      href = item["href"]
+                      print("Trying:", href)
+
+                      try:
+                          async with page.expect_download(timeout=20000) as info:
+                              await page.locator(
+                                  'a[href="' + href + '"]'
+                              ).first.click(timeout=10000)
+
+                          download = await info.value
+                          OUTPUT.parent.mkdir(parents=True, exist_ok=True)
+                          await download.save_as(str(OUTPUT))
+                          await browser.close()
+                          return
+                      except Exception as error:
+                          print("Browser download failed:", error)
+
+                  await browser.close()
+                  raise RuntimeError(
+                      "XDA denied hosted browser access or returned no ZIP."
+                  )
+
+          asyncio.run(main())
+
+          if not zipfile.is_zipfile(str(OUTPUT)):
+              OUTPUT.unlink(missing_ok=True)
+              raise RuntimeError("Downloaded theme is not a ZIP.")
+          '@ | Set-Content download-theme.py -Encoding utf8
+
+            python download-theme.py
+
+            if ($LASTEXITCODE -ne 0) {
+              Write-Warning "The theme could not be downloaded. The build will continue."
+              Remove-Item $themeOutput -Force -ErrorAction SilentlyContinue
+            }
           }
 
-          $testResult = & 7z.exe t $themePath 2>&1
-          if ($LASTEXITCODE -ne 0) {
-            Write-Host $testResult
-            throw "The XDA response was not a valid ZIP. The attachment may require a browser session or may be unavailable."
+          if (Test-Path $themeOutput) {
+            $themeTest = & 7z.exe t $themeOutput 2>&1
+            if ($LASTEXITCODE -ne 0) {
+              Write-Warning "Theme ZIP is invalid and will be omitted."
+              Write-Host $themeTest
+              Remove-Item $themeOutput -Force
+            }
           }
 
-          New-Item -ItemType Directory -Force package/theme/extracted |
-            Out-Null
-
-          & 7z.exe x $themePath `
-            "-o$((Resolve-Path 'package/theme/extracted').Path)" `
-            -y
-
-          if ($LASTEXITCODE -ne 0) {
-            throw "Could not extract the theme archive."
+          if (Test-Path $themeOutput) {
+            "THEME_AVAILABLE=true" |
+              Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            Write-Host "Theme downloaded and verified."
           }
-
-          Write-Host "Theme downloaded and ZIP integrity checked."
-          Write-Host "Theme is packaged for inspection; it is not flashed into Android."
+          else {
+            "THEME_AVAILABLE=false" |
+              Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            Write-Warning "Theme unavailable. Add assets/meizu.zip to include it."
+          }
 
       - name: Install x64 QEMU
         shell: pwsh
@@ -117,17 +225,17 @@ jobs:
             throw "QEMU installation failed."
           }
 
-          $qemuExe = Get-ChildItem `
+          $qemu = Get-ChildItem `
             -Path "C:\Program Files", "C:\Program Files (x86)", "C:\tools" `
             -Filter "qemu-system-i386.exe" `
             -File -Recurse -ErrorAction SilentlyContinue |
             Select-Object -First 1
 
-          if (!$qemuExe) {
-            throw "Could not find qemu-system-i386.exe."
+          if (!$qemu) {
+            throw "qemu-system-i386.exe was not found."
           }
 
-          function Assert-X64Pe([string]$Path) {
+          function Assert-X64([string]$Path) {
             $stream = [System.IO.File]::OpenRead($Path)
             try {
               $reader = [System.IO.BinaryReader]::new($stream)
@@ -136,9 +244,8 @@ jobs:
               $stream.Position = $peOffset
               $signature = $reader.ReadUInt32()
               $machine = $reader.ReadUInt16()
-
               if ($signature -ne 0x00004550 -or $machine -ne 0x8664) {
-                throw "$Path is not a 64-bit AMD64 Windows executable."
+                throw "$Path is not a Windows x64 executable."
               }
             }
             finally {
@@ -146,92 +253,88 @@ jobs:
             }
           }
 
-          Assert-X64Pe $qemuExe.FullName
+          Assert-X64 $qemu.FullName
 
-          $qemuImg = Get-ChildItem `
-            -Path $qemuExe.Directory.FullName `
+          $img = Get-ChildItem `
+            -Path $qemu.Directory.FullName `
             -Filter "qemu-img.exe" `
             -File -Recurse -ErrorAction SilentlyContinue |
             Select-Object -First 1
 
-          if (!$qemuImg) {
-            throw "Could not find qemu-img.exe."
+          if (!$img) {
+            throw "qemu-img.exe was not found."
           }
 
-          Assert-X64Pe $qemuImg.FullName
+          Assert-X64 $img.FullName
 
-          $sourceRoot = $qemuExe.Directory.FullName
-          if ((Split-Path $sourceRoot -Leaf) -ieq "bin") {
-            $sourceRoot = Split-Path $sourceRoot -Parent
+          $source = $qemu.Directory.FullName
+          if ((Split-Path $source -Leaf) -ieq "bin") {
+            $source = Split-Path $source -Parent
           }
 
-          $destination = Join-Path $PWD "package/qemu"
-          Get-ChildItem -LiteralPath $sourceRoot -Force |
-            Copy-Item -Destination $destination -Recurse -Force
+          Get-ChildItem -LiteralPath $source -Force |
+            Copy-Item `
+              -Destination "package/qemu" `
+              -Recurse `
+              -Force
 
           $packagedQemu = Get-ChildItem `
-            -Path $destination `
+            package/qemu `
             -Filter "qemu-system-i386.exe" `
-            -File -Recurse -ErrorAction SilentlyContinue |
+            -File -Recurse |
             Select-Object -First 1
 
-          $packagedQemuImg = Get-ChildItem `
-            -Path $destination `
+          $packagedImg = Get-ChildItem `
+            package/qemu `
             -Filter "qemu-img.exe" `
-            -File -Recurse -ErrorAction SilentlyContinue |
+            -File -Recurse |
             Select-Object -First 1
 
-          if (!$packagedQemu -or !$packagedQemuImg) {
-            throw "QEMU binaries were not copied into the package."
+          if (!$packagedQemu -or !$packagedImg) {
+            throw "QEMU package files are missing."
           }
 
-          Assert-X64Pe $packagedQemu.FullName
-          Assert-X64Pe $packagedQemuImg.FullName
+          Assert-X64 $packagedQemu.FullName
+          Assert-X64 $packagedImg.FullName
 
-          Get-ChildItem -Path $destination -Recurse -File |
+          Get-ChildItem package/qemu -Recurse -File |
             Where-Object { $_.Name -match '^(COPYING|LICENSE|NOTICE)' } |
             ForEach-Object {
-              Copy-Item $_.FullName `
-                (Join-Path $PWD "package/licenses/$($_.Name)") `
+              Copy-Item `
+                $_.FullName `
+                "package/licenses/$($_.Name)" `
                 -Force
             }
 
-          Write-Host "Verified x64 QEMU: $($packagedQemu.FullName)"
-          Write-Host "Verified x64 qemu-img: $($packagedQemuImg.FullName)"
-
-      - name: Install icon image converter
+      - name: Install icon converter
         shell: pwsh
         run: |
-          $ErrorActionPreference = "Stop"
           python -m pip install --upgrade pip
           python -m pip install pillow
 
-      - name: Create EXE icon from assets
+      - name: Create EXE icon
         shell: pwsh
         run: |
-          $ErrorActionPreference = "Stop"
-
           @'
           from pathlib import Path
           from PIL import Image, ImageDraw
 
-          assets = Path("assets")
-          candidates = [
-              assets / "ico.png",
-              assets / "ico.jpg",
-              assets / "ico.jpeg",
-          ]
-
-          source = next((p for p in candidates if p.is_file()), None)
+          source = None
+          for name in ("assets/ico.png", "assets/ico.jpg", "assets/ico.jpeg"):
+              candidate = Path(name)
+              if candidate.is_file():
+                  source = candidate
+                  break
 
           if source:
               image = Image.open(source).convert("RGBA")
               image.thumbnail((256, 256), Image.Resampling.LANCZOS)
-
               canvas = Image.new("RGBA", (256, 256), (0, 0, 0, 0))
-              x = (256 - image.width) // 2
-              y = (256 - image.height) // 2
-              canvas.alpha_composite(image, (x, y))
+              canvas.alpha_composite(
+                  image,
+                  ((256 - image.width) // 2,
+                   (256 - image.height) // 2)
+              )
           else:
               canvas = Image.new("RGBA", (256, 256), (28, 38, 55, 255))
               draw = ImageDraw.Draw(canvas)
@@ -240,24 +343,26 @@ jobs:
                   radius=40,
                   fill=(38, 120, 190, 255)
               )
-              draw.text((67, 96), "iQ", fill="white", stroke_width=2)
+              draw.text((70, 96), "iQ", fill="white", stroke_width=2)
 
           canvas.save(
               "src/app.ico",
               format="ICO",
-              sizes=[(256, 256), (128, 128), (64, 64),
-                     (48, 48), (32, 32), (16, 16)]
+              sizes=[
+                  (256, 256),
+                  (128, 128),
+                  (64, 64),
+                  (48, 48),
+                  (32, 32),
+                  (16, 16)
+              ]
           )
-          print(f"Created src/app.ico from {source or 'built-in fallback icon'}")
-          '@ | Set-Content make_icon.py -Encoding utf8
+          '@ | Set-Content make-icon.py -Encoding utf8
+          python make-icon.py
 
-          python make_icon.py
-
-      - name: Create x64 Windows GUI project
+      - name: Create Windows GUI project
         shell: pwsh
         run: |
-          $ErrorActionPreference = "Stop"
-
           @'
           <Project Sdk="Microsoft.NET.Sdk">
             <PropertyGroup>
@@ -267,26 +372,23 @@ jobs:
               <EnableWindowsTargeting>true</EnableWindowsTargeting>
               <Nullable>enable</Nullable>
               <ImplicitUsings>enable</ImplicitUsings>
-
               <RuntimeIdentifier>win-x64</RuntimeIdentifier>
               <PlatformTarget>x64</PlatformTarget>
               <Prefer32Bit>false</Prefer32Bit>
               <SelfContained>true</SelfContained>
               <PublishSingleFile>true</PublishSingleFile>
               <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
-
               <AssemblyName>iqemudroid</AssemblyName>
               <RootNamespace>Iqemudroid</RootNamespace>
               <ApplicationIcon>app.ico</ApplicationIcon>
-
               <Company>iblast</Company>
               <Product>iqemudroid</Product>
               <Description>iqemudroid</Description>
               <Copyright>iblast</Copyright>
               <AssemblyVersion>1.0.0.0</AssemblyVersion>
               <FileVersion>1.0.0.0</FileVersion>
-              <Version>1.0</Version>
               <InformationalVersion>1.0</InformationalVersion>
+              <Version>1.0</Version>
             </PropertyGroup>
           </Project>
           '@ | Set-Content src/iqemudroid.csproj -Encoding utf8
@@ -294,9 +396,6 @@ jobs:
           @'
           using System.Diagnostics;
           using System.Globalization;
-          using System.Net;
-          using System.Net.Sockets;
-          using System.Text;
           using System.Text.Json;
           using System.Text.RegularExpressions;
 
@@ -312,7 +411,7 @@ jobs:
               }
           }
 
-          internal sealed class AppSettings
+          internal sealed class Settings
           {
               public int RamMb { get; set; } = 768;
               public int DiskGb { get; set; } = 8;
@@ -329,35 +428,33 @@ jobs:
               private readonly Button restoreButton = new();
               private readonly Label statusLabel = new();
               private readonly Label infoLabel = new();
-
               private Process? qemuProcess;
 
               private string BaseFolder => AppContext.BaseDirectory;
               private string IsoPath => Path.Combine(BaseFolder, "Android-x86-2.3.iso");
               private string DiskPath => Path.Combine(BaseFolder, "android-data.qcow2");
               private string SettingsPath => Path.Combine(BaseFolder, "settings.json");
-              private string QemuFolder => Path.Combine(BaseFolder, "qemu");
 
-              private string FindQemu(string fileName)
+              private string FindQemu(string file)
               {
-                  if (!Directory.Exists(QemuFolder))
-                      throw new DirectoryNotFoundException("The qemu folder is missing.");
-
-                  return Directory
-                      .EnumerateFiles(QemuFolder, fileName, SearchOption.AllDirectories)
-                      .FirstOrDefault()
-                      ?? throw new FileNotFoundException(fileName + " was not found.");
+                  string folder = Path.Combine(BaseFolder, "qemu");
+                  return Directory.EnumerateFiles(
+                      folder,
+                      file,
+                      SearchOption.AllDirectories
+                  ).FirstOrDefault() ??
+                      throw new FileNotFoundException(file + " was not found.");
               }
 
-              private string QemuPath => FindQemu("qemu-system-i386.exe");
-              private string QemuImgPath => FindQemu("qemu-img.exe");
+              private string Qemu => FindQemu("qemu-system-i386.exe");
+              private string QemuImg => FindQemu("qemu-img.exe");
 
               public MainForm()
               {
                   Text = "iqemudroid";
                   Width = 620;
-                  Height = 450;
-                  MinimumSize = new Size(620, 450);
+                  Height = 440;
+                  MinimumSize = new Size(620, 440);
                   StartPosition = FormStartPosition.CenterScreen;
                   FormBorderStyle = FormBorderStyle.FixedDialog;
                   MaximizeBox = false;
@@ -377,7 +474,6 @@ jobs:
                       }
                       catch
                       {
-                          // QEMU may already have exited.
                       }
                   };
               }
@@ -387,14 +483,13 @@ jobs:
                   var layout = new TableLayoutPanel
                   {
                       Dock = DockStyle.Fill,
-                      Padding = new Padding(18),
+                      Padding = new Padding(16),
                       ColumnCount = 2,
                       RowCount = 8
                   };
 
                   layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 42));
                   layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 58));
-
                   for (int i = 0; i < 8; i++)
                       layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
 
@@ -409,12 +504,16 @@ jobs:
                   ramInput.ValueChanged += (_, _) => SaveSettings();
                   layout.Controls.Add(ramInput, 1, 0);
 
-                  AddLabel(layout, "Virtual disk size (GB):", 1);
+                  AddLabel(layout, "Virtual disk (GB):", 1);
                   diskInput.Minimum = 1;
                   diskInput.Maximum = 64;
                   diskInput.Value = 8;
                   diskInput.Dock = DockStyle.Fill;
-                  diskInput.ValueChanged += (_, _) => SaveSettings();
+                  diskInput.ValueChanged += (_, _) =>
+                  {
+                      SaveSettings();
+                      UpdateInfo();
+                  };
                   layout.Controls.Add(diskInput, 1, 1);
 
                   AddLabel(layout, "Disk snapshots:", 2);
@@ -427,39 +526,38 @@ jobs:
                   startButton.Click += async (_, _) => await StartAndroid();
                   layout.Controls.Add(startButton, 0, 3);
 
-                  stopButton.Text = "Stop QEMU";
+                  stopButton.Text = "Stop";
                   stopButton.Dock = DockStyle.Fill;
                   stopButton.Enabled = false;
-                  stopButton.Click += (_, _) => StopAndroid();
+                  stopButton.Click += (_, _) => Stop();
                   layout.Controls.Add(stopButton, 1, 3);
 
-                  saveButton.Text = "Save disk snapshot";
+                  saveButton.Text = "Save snapshot";
                   saveButton.Dock = DockStyle.Fill;
                   saveButton.Click += (_, _) => SaveSnapshot();
                   layout.Controls.Add(saveButton, 0, 4);
 
-                  restoreButton.Text = "Restore selected snapshot";
+                  restoreButton.Text = "Restore snapshot";
                   restoreButton.Dock = DockStyle.Fill;
                   restoreButton.Click += (_, _) => RestoreSnapshot();
                   layout.Controls.Add(restoreButton, 1, 4);
 
-                  var refreshButton = new Button
+                  var refresh = new Button
                   {
                       Text = "Refresh snapshots",
                       Dock = DockStyle.Fill
                   };
-                  refreshButton.Click += (_, _) => RefreshSnapshots();
-                  layout.Controls.Add(refreshButton, 0, 5);
+                  refresh.Click += (_, _) => RefreshSnapshots();
+                  layout.Controls.Add(refresh, 0, 5);
 
-                  var infoButton = new Button
+                  var info = new Button
                   {
-                      Text = "System and package info",
+                      Text = "System info",
                       Dock = DockStyle.Fill
                   };
-                  infoButton.Click += (_, _) => ShowInfo();
-                  layout.Controls.Add(infoButton, 1, 5);
+                  info.Click += (_, _) => ShowInfo();
+                  layout.Controls.Add(info, 1, 5);
 
-                  infoLabel.Text = "Loading package information…";
                   infoLabel.Dock = DockStyle.Fill;
                   infoLabel.AutoSize = false;
                   layout.Controls.Add(infoLabel, 0, 6);
@@ -491,7 +589,7 @@ jobs:
                       if (!File.Exists(SettingsPath))
                           return;
 
-                      var settings = JsonSerializer.Deserialize<AppSettings>(
+                      var settings = JsonSerializer.Deserialize<Settings>(
                           File.ReadAllText(SettingsPath));
 
                       if (settings is null)
@@ -509,7 +607,7 @@ jobs:
                   }
                   catch
                   {
-                      statusLabel.Text = "Could not read settings; using defaults.";
+                      statusLabel.Text = "Invalid settings; defaults loaded.";
                   }
               }
 
@@ -517,72 +615,46 @@ jobs:
               {
                   try
                   {
-                      var settings = new AppSettings
-                      {
-                          RamMb = (int)ramInput.Value,
-                          DiskGb = (int)diskInput.Value
-                      };
-
                       File.WriteAllText(
                           SettingsPath,
                           JsonSerializer.Serialize(
-                              settings,
+                              new Settings
+                              {
+                                  RamMb = (int)ramInput.Value,
+                                  DiskGb = (int)diskInput.Value
+                              },
                               new JsonSerializerOptions { WriteIndented = true }));
                   }
-                  catch (Exception ex)
+                  catch
                   {
-                      statusLabel.Text = "Could not save settings: " + ex.Message;
                   }
               }
 
               private void UpdateInfo()
               {
-                  string diskInfo = File.Exists(DiskPath)
-                      ? "Persistent qcow2 disk exists"
-                      : $"qcow2 disk will be created at {diskInput.Value} GB";
-
-                  infoLabel.Text =
-                      $"Guest image: Android-x86 2.3 VM ISO\n" +
-                      $"Emulated model: generic x86 PC (not GT-S5570i)\n" +
-                      $"Theme: downloaded separately; not installed\n" +
-                      $"{diskInfo}";
+                  infoLabel.Text = File.Exists(DiskPath)
+                      ? "Guest: Android-x86 2.3 VM | Persistent qcow2 disk present"
+                      : $"Guest: Android-x86 2.3 VM | Disk will be created at {diskInput.Value} GB";
               }
 
               private void ShowInfo()
               {
-                  UpdateInfo();
-
-                  string host = Environment.OSVersion.ToString();
-                  string qemu = "QEMU executable: " + Path.GetFileName(QemuPath);
-                  string themePath = Path.Combine(BaseFolder, "theme/meizu-original.zip");
-                  string theme = File.Exists(themePath)
-                      ? "Meizu theme ZIP: included, not applied"
-                      : "Meizu theme ZIP: not found";
+                  string theme = File.Exists(
+                      Path.Combine(BaseFolder, "theme/meizu-original.zip"))
+                      ? "Meizu theme included but not automatically flashed"
+                      : "Meizu theme not included";
 
                   MessageBox.Show(
                       this,
-                      $"{infoLabel.Text}\n\nHost: {host}\n{qemu}\n{theme}\n\n" +
-                      "The app does not change Android's reported device model. " +
-                      "The guest is Android-x86 running on a virtual x86 PC.",
-                      "iqemudroid information",
+                      infoLabel.Text +
+                      "\nVirtual system: generic x86 PC" +
+                      "\nGT-S5570i identity: not changed" +
+                      "\n" + theme +
+                      "\nRAM setting: " + ramInput.Value +
+                      "\nDisk setting: " + diskInput.Value + " GB",
+                      "iqemudroid system info",
                       MessageBoxButtons.OK,
                       MessageBoxIcon.Information);
-              }
-
-              private void CreateDiskIfMissing()
-              {
-                  if (File.Exists(DiskPath))
-                      return;
-
-                  string size = ((int)diskInput.Value).ToString(
-                      CultureInfo.InvariantCulture) + "G";
-
-                  RunHidden(
-                      QemuImgPath,
-                      ["create", "-f", "qcow2", DiskPath, size]);
-
-                  if (!File.Exists(DiskPath))
-                      throw new IOException("Could not create qcow2 disk.");
               }
 
               private async Task StartAndroid()
@@ -592,19 +664,28 @@ jobs:
                       if (!File.Exists(IsoPath))
                           throw new FileNotFoundException("Android ISO is missing.");
 
-                      string qemu = QemuPath;
-                      _ = QemuImgPath;
+                      _ = Qemu;
+                      _ = QemuImg;
 
-                      CreateDiskIfMissing();
-                      SaveSettings();
+                      if (!File.Exists(DiskPath))
+                      {
+                          string size = ((int)diskInput.Value).ToString(
+                              CultureInfo.InvariantCulture) + "G";
+
+                          RunHidden(
+                              QemuImg,
+                              ["create", "-f", "qcow2", DiskPath, size]);
+                      }
 
                       if (qemuProcess is { HasExited: false })
                           return;
 
-                      var info = new ProcessStartInfo
+                      SaveSettings();
+
+                      var start = new ProcessStartInfo
                       {
-                          FileName = qemu,
-                          WorkingDirectory = Path.GetDirectoryName(qemu)!,
+                          FileName = Qemu,
+                          WorkingDirectory = BaseFolder,
                           UseShellExecute = false,
                           CreateNoWindow = true,
                           WindowStyle = ProcessWindowStyle.Hidden
@@ -612,10 +693,10 @@ jobs:
 
                       string[] args =
                       [
-                          "-name", "iqemudroid - Android-x86 2.3",
+                          "-name", "iqemudroid",
                           "-machine", "pc",
                           "-accel", "tcg",
-                          "-cpu", "pentium2",
+                          "-cpu", "qemu32",
                           "-m", ((int)ramInput.Value).ToString(
                               CultureInfo.InvariantCulture),
                           "-smp", "1",
@@ -624,8 +705,7 @@ jobs:
                           "-display", "sdl",
                           "-boot", "order=d,menu=off",
                           "-cdrom", IsoPath,
-                          "-drive",
-                          $"file={DiskPath},if=ide,format=qcow2",
+                          "-drive", $"file={DiskPath},if=ide,format=qcow2",
                           "-netdev", "user,id=net0",
                           "-device", "rtl8139,netdev=net0",
                           "-usb",
@@ -633,11 +713,10 @@ jobs:
                       ];
 
                       foreach (string arg in args)
-                          info.ArgumentList.Add(arg);
+                          start.ArgumentList.Add(arg);
 
-                      qemuProcess = new Process { StartInfo = info };
+                      qemuProcess = new Process { StartInfo = start };
                       qemuProcess.EnableRaisingEvents = true;
-
                       qemuProcess.Exited += (_, _) =>
                       {
                           if (IsDisposed)
@@ -655,21 +734,20 @@ jobs:
                       };
 
                       if (!qemuProcess.Start())
-                          throw new InvalidOperationException("QEMU did not start.");
+                          throw new InvalidOperationException("Could not start QEMU.");
 
                       startButton.Enabled = false;
                       stopButton.Enabled = true;
                       saveButton.Enabled = false;
                       restoreButton.Enabled = false;
-                      statusLabel.Text =
-                          "QEMU display opened. If the guest boot menu appears, press Enter in that window.";
+                      statusLabel.Text = "QEMU display opened.";
                   }
                   catch (Exception ex)
                   {
                       MessageBox.Show(
                           this,
                           ex.Message,
-                          "iqemudroid error",
+                          "iqemudroid",
                           MessageBoxButtons.OK,
                           MessageBoxIcon.Error);
                   }
@@ -677,14 +755,13 @@ jobs:
                   await Task.CompletedTask;
               }
 
-              private void StopAndroid()
+              private void Stop()
               {
                   try
                   {
                       if (qemuProcess is { HasExited: false })
                           qemuProcess.Kill(true);
-
-                      statusLabel.Text = "Stopping QEMU…";
+                      statusLabel.Text = "Stopping QEMU...";
                   }
                   catch (Exception ex)
                   {
@@ -698,40 +775,28 @@ jobs:
                   {
                       if (qemuProcess is { HasExited: false })
                       {
-                          MessageBox.Show(
-                              this,
-                              "Close QEMU before saving a disk snapshot.",
-                              "iqemudroid");
+                          MessageBox.Show(this, "Close QEMU before saving a snapshot.");
                           return;
                       }
 
                       if (!File.Exists(DiskPath))
                       {
-                          CreateDiskIfMissing();
-                          RefreshSnapshots();
-                          UpdateInfo();
+                          MessageBox.Show(this, "Start Android once to create the disk.");
                           return;
                       }
 
-                      string name = "saved-" + DateTime.Now.ToString(
-                          "yyyyMMdd-HHmmss",
-                          CultureInfo.InvariantCulture);
+                      string name = "saved-" +
+                          DateTime.Now.ToString(
+                              "yyyyMMdd-HHmmss",
+                              CultureInfo.InvariantCulture);
 
-                      RunHidden(
-                          QemuImgPath,
-                          ["snapshot", "-c", name, DiskPath]);
-
+                      RunHidden(QemuImg, ["snapshot", "-c", name, DiskPath]);
                       RefreshSnapshots();
-                      statusLabel.Text = "Saved disk snapshot: " + name;
+                      statusLabel.Text = "Saved snapshot: " + name;
                   }
                   catch (Exception ex)
                   {
-                      MessageBox.Show(
-                          this,
-                          ex.Message,
-                          "Snapshot error",
-                          MessageBoxButtons.OK,
-                          MessageBoxIcon.Error);
+                      MessageBox.Show(this, ex.Message, "iqemudroid");
                   }
               }
 
@@ -741,45 +806,31 @@ jobs:
                   {
                       if (qemuProcess is { HasExited: false })
                       {
-                          MessageBox.Show(
-                              this,
-                              "Close QEMU before restoring a disk snapshot.",
-                              "iqemudroid");
+                          MessageBox.Show(this, "Close QEMU before restoring.");
                           return;
                       }
 
-                      if (snapshotBox.SelectedItem is not string snapshot)
+                      if (snapshotBox.SelectedItem is not string name)
                       {
-                          MessageBox.Show(
-                              this,
-                              "Select a snapshot first.",
-                              "iqemudroid");
+                          MessageBox.Show(this, "Select a snapshot.");
                           return;
                       }
 
                       if (MessageBox.Show(
-                              this,
-                              $"Restore '{snapshot}'? Later disk changes will be lost.",
-                              "Restore snapshot",
-                              MessageBoxButtons.YesNo,
-                              MessageBoxIcon.Warning) != DialogResult.Yes)
+                          this,
+                          $"Restore {name}? New disk changes will be lost.",
+                          "Restore",
+                          MessageBoxButtons.YesNo,
+                          MessageBoxIcon.Warning) != DialogResult.Yes)
                           return;
 
-                      RunHidden(
-                          QemuImgPath,
-                          ["snapshot", "-a", snapshot, DiskPath]);
-
+                      RunHidden(QemuImg, ["snapshot", "-a", name, DiskPath]);
                       RefreshSnapshots();
-                      statusLabel.Text = "Restored snapshot: " + snapshot;
+                      statusLabel.Text = "Restored snapshot: " + name;
                   }
                   catch (Exception ex)
                   {
-                      MessageBox.Show(
-                          this,
-                          ex.Message,
-                          "Snapshot error",
-                          MessageBoxButtons.OK,
-                          MessageBoxIcon.Error);
+                      MessageBox.Show(this, ex.Message, "iqemudroid");
                   }
               }
 
@@ -788,15 +839,14 @@ jobs:
                   try
                   {
                       snapshotBox.Items.Clear();
-
                       if (!File.Exists(DiskPath))
                           return;
 
-                      string output = RunHidden(
-                          QemuImgPath,
+                      string text = RunHidden(
+                          QemuImg,
                           ["snapshot", "-l", DiskPath]);
 
-                      foreach (string line in output.Split(
+                      foreach (string line in text.Split(
                           ['\r', '\n'],
                           StringSplitOptions.RemoveEmptyEntries))
                       {
@@ -811,9 +861,8 @@ jobs:
                       if (snapshotBox.Items.Count > 0)
                           snapshotBox.SelectedIndex = 0;
                   }
-                  catch (Exception ex)
+                  catch
                   {
-                      statusLabel.Text = "Snapshot list unavailable: " + ex.Message;
                   }
               }
 
@@ -831,38 +880,27 @@ jobs:
                       WindowStyle = ProcessWindowStyle.Hidden
                   };
 
-                  foreach (string argument in arguments)
-                      info.ArgumentList.Add(argument);
+                  foreach (string arg in arguments)
+                      info.ArgumentList.Add(arg);
 
                   using var process = Process.Start(info)
                       ?? throw new InvalidOperationException(
                           "Could not start " + Path.GetFileName(executable));
 
-                  Task<string> stdoutTask =
-                      process.StandardOutput.ReadToEndAsync();
-                  Task<string> stderrTask =
-                      process.StandardError.ReadToEndAsync();
-
+                  string stdout = process.StandardOutput.ReadToEnd();
+                  string stderr = process.StandardError.ReadToEnd();
                   process.WaitForExit();
 
-                  string stdout = stdoutTask.GetAwaiter().GetResult();
-                  string stderr = stderrTask.GetAwaiter().GetResult();
-
                   if (process.ExitCode != 0)
-                  {
-                      string message = string.IsNullOrWhiteSpace(stderr)
-                          ? stdout
-                          : stderr;
-
-                      throw new InvalidOperationException(message);
-                  }
+                      throw new InvalidOperationException(
+                          string.IsNullOrWhiteSpace(stderr) ? stdout : stderr);
 
                   return stdout;
               }
           }
           '@ | Set-Content src/Program.cs -Encoding utf8
 
-      - name: Build iqemudroid x64 EXE
+      - name: Build x64 iqemudroid EXE
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -877,12 +915,12 @@ jobs:
             -p:IncludeNativeLibrariesForSelfExtract=true `
             --output package
 
-          $exe = "package/iqemudroid.exe"
-          if (!(Test-Path $exe)) {
+          $app = "package/iqemudroid.exe"
+          if (!(Test-Path $app)) {
             throw "iqemudroid.exe was not created."
           }
 
-          $stream = [System.IO.File]::OpenRead((Resolve-Path $exe))
+          $stream = [System.IO.File]::OpenRead((Resolve-Path $app))
           try {
             $reader = [System.IO.BinaryReader]::new($stream)
             $stream.Position = 0x3C
@@ -890,111 +928,83 @@ jobs:
             $stream.Position = $peOffset
             $signature = $reader.ReadUInt32()
             $machine = $reader.ReadUInt16()
-
             if ($signature -ne 0x00004550 -or $machine -ne 0x8664) {
-              throw "iqemudroid.exe is not a Windows x64 executable."
+              throw "iqemudroid.exe is not x64."
             }
           }
           finally {
             $stream.Dispose()
           }
 
-          Write-Host "Verified x64 app: $exe"
-
-      - name: Write package README
+      - name: Create README
         shell: pwsh
         run: |
-          $readme = @'
-          IQEMUDROID - PORTABLE ANDROID-X86 QEMU
+          @'
+          iqemudroid
 
-          Run:
-            Double-click iqemudroid.exe.
-
-          The app opens QEMU's Android display in a visible window.
-          The app itself has no command window.
+          Double-click iqemudroid.exe.
 
           Features:
-          - x64 Windows application and x64 QEMU binaries.
-          - RAM selection saved to settings.json.
-          - Persistent qcow2 disk created on first start.
-          - Save and restore qcow2 disk snapshots.
-          - System/package information screen.
-          - Uses assets/ico.png or assets/ico.jpg as the EXE icon
-            when either file exists during the build.
+          - Windows x64 application
+          - Android-x86 2.3 ISO
+          - Visible QEMU window
+          - Saved RAM setting
+          - Persistent qcow2 disk
+          - Disk snapshots
+          - System information
+          - assets/ico.png or assets/ico.jpg becomes the EXE icon
+          - App name and assembly: iqemudroid
+          - Company/copyright: iblast
+          - Version: 1.0.0.0
 
-          Guest details:
-          - The ISO is named Android-x86 2.3 VM.
-          - The virtual machine is a generic x86 PC.
-          - This does not make Android identify as GT-S5570i.
-          - The Meizu ZIP is included separately and is not installed.
-          - The theme may be incompatible with Android 2.3.
+          The XDA theme is included only when it can be downloaded or exists
+          as assets/meizu.zip. It is not automatically flashed. It may be
+          incompatible with Android 2.3.
 
-          Persistence note:
-          The qcow2 disk is persistent, but Android Live mode may not use it
-          as internal application/data storage. Disk snapshots do not save RAM.
-
-          If the Android boot menu stays visible, click the QEMU window and
-          press Enter. Do not select Install unless you intend to install
-          Android to the virtual disk.
-          '@
-
-          Set-Content package/README.txt $readme -Encoding utf8
+          The app does not modify Android's reported device model.
+          '@ | Set-Content package/README.txt -Encoding utf8
 
       - name: Validate package
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
 
-          $required = @(
-            "package/Android-x86-2.3.iso",
-            "package/iqemudroid.exe",
-            "package/theme/meizu-original.zip"
-          )
+          if (!(Test-Path "package/Android-x86-2.3.iso")) {
+            throw "Android ISO is missing."
+          }
 
-          foreach ($path in $required) {
-            if (!(Test-Path $path)) {
-              throw "Required package file is missing: $path"
-            }
+          if (!(Test-Path "package/iqemudroid.exe")) {
+            throw "iqemudroid.exe is missing."
           }
 
           $qemu = Get-ChildItem package/qemu `
             -Filter "qemu-system-i386.exe" `
-            -File -Recurse -ErrorAction SilentlyContinue |
+            -File -Recurse |
             Select-Object -First 1
 
-          $qemuImg = Get-ChildItem package/qemu `
+          $img = Get-ChildItem package/qemu `
             -Filter "qemu-img.exe" `
-            -File -Recurse -ErrorAction SilentlyContinue |
+            -File -Recurse |
             Select-Object -First 1
 
-          if (!$qemu -or !$qemuImg) {
+          if (!$qemu -or !$img) {
             throw "QEMU or qemu-img is missing."
           }
 
-          Write-Host "App: package/iqemudroid.exe"
-          Write-Host "QEMU: $($qemu.FullName)"
-          Write-Host "qemu-img: $($qemuImg.FullName)"
-          Write-Host "ISO, theme archive, QEMU, and app are present."
-
-      - name: Create portable ZIP
+      - name: Create ZIP
         shell: pwsh
         run: |
-          $ErrorActionPreference = "Stop"
-
           Compress-Archive `
             -Path "package/*" `
             -DestinationPath "Android-iqemudroid-x64.zip" `
             -CompressionLevel Fastest `
             -Force
 
-          if (!(Test-Path "Android-iqemudroid-x64.zip")) {
-            throw "ZIP creation failed."
-          }
+          Get-FileHash `
+            "Android-iqemudroid-x64.zip" `
+            -Algorithm SHA256
 
-          Write-Host "ZIP SHA256:"
-          (Get-FileHash Android-iqemudroid-x64.zip -Algorithm SHA256).Hash
-
-      - name: Upload final ZIP
+      - name: Upload ZIP
         uses: actions/upload-artifact@v4
         with:
           name: Android-iqemudroid-x64
@@ -1009,14 +1019,12 @@ jobs:
         run: |
           @"
           ## iqemudroid build summary
-
-          - App name: iqemudroid.exe
-          - App target: Windows x64
-          - QEMU target binary: qemu-system-i386.exe, verified as Windows x64
-          - Android image: requested Android-x86 2.3 ISO
-          - Meizu theme: downloaded separately; not flashed
-          - EXE icon: assets/ico.png or assets/ico.jpg if present, otherwise fallback icon
-          - GUI: RAM setting, persistent qcow2 disk, disk snapshots, info screen
-          - GT-S5570i guest identity: not changed
-          - Final ZIP: see the Android-iqemudroid-x64 artifact
-          "@ | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          - Application: iqemudroid.exe
+          - Platform: Windows x64
+          - Emulator: qemu-system-i386.exe bundled in x64 QEMU package
+          - Android image: Android-x86 2.3 VM ISO
+          - Theme: local assets/meizu.zip or successful XDA download
+          - Theme flashing: disabled
+          - Icon: assets/ico.png / assets/ico.jpg or fallback
+          - Device model patch: disabled
+          "@ | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
