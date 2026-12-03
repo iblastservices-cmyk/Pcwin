@@ -1,323 +1,205 @@
-name: Build iBlast iqemudroid GUI + Source ZIP
+name: iBlast IQemuDroid GT-S5570i
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - main
 
-permissions: write-all
+permissions:
+  contents: read
 
 jobs:
-  build_gui_and_source_zip:
+  build:
     runs-on: ubuntu-latest
     timeout-minutes: 60
 
     steps:
-      - name: Clean Workspace
-        run: |
-          set -e
-          rm -rf work pkg_out
-          sudo apt-get clean || true
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-      - name: Install Build Tools
+      - name: Install build tools
         run: |
           set -e
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            coreutils e2fsprogs gcc gcc-arm-linux-gnueabi mingw-w64 python3 zip
+            zip wget curl unzip gcc-mingw-w64-x86-64 qemu-utils
 
-      - name: Prepare Essential Data & Source Files Only
+      - name: Create storage-input launcher
         run: |
-          set -e
-          ROOT_DIR="$PWD"
-          mkdir -p "$ROOT_DIR/pkg_out/stage/source/qemu_source" \
-                   "$ROOT_DIR/pkg_out/stage/source/bios" \
-                   "$ROOT_DIR/work/data_only/data/local/tmp/qemu" \
-                   "$ROOT_DIR/work/data_only/data/system" \
-                   "$ROOT_DIR/work/data_only/data/bin" \
-                   "$ROOT_DIR/work/compile_tmp"
-
-          DATA_DIR="$ROOT_DIR/work/data_only/data"
-          SRC_DIR="$ROOT_DIR/pkg_out/stage/source"
-
-          # بيانات data المهمة فقط
-          cat << 'EOF_PROP' > "$DATA_DIR/system/build.prop"
-          ro.product.device=GT-S5570i
-          ro.product.model=GT-S5570i
-          ro.product.brand=iBlast
-          ro.hardware=tassve
-          ro.iqemudroid.qemu.if=scsi
-          persist.sys.root_access=3
-          EOF_PROP
-
-          cat << 'EOF_SU' > "$ROOT_DIR/work/compile_tmp/su.c"
-          #include <stdio.h>
-          #include <string.h>
-          #include <unistd.h>
-          int main(int argc, char **argv) {
-              if (argc > 1 && (!strcmp(argv[1], "--daemon") || !strcmp(argv[1], "-d"))) {
-                  printf("iBlast su ready\n");
-                  return 0;
-              }
-              execvp("/system/bin/sh", argv);
-              return 127;
-          }
-          EOF_SU
-          arm-linux-gnueabi-gcc -Os -static "$ROOT_DIR/work/compile_tmp/su.c" -o "$DATA_DIR/bin/su" 2>/dev/null || \
-            gcc -Os "$ROOT_DIR/work/compile_tmp/su.c" -o "$DATA_DIR/bin/su"
-          chmod 755 "$DATA_DIR/bin/su"
-
-          printf '#!/system/bin/sh\nsync\n[ -w /proc/sys/vm/drop_caches ] && echo 3 > /proc/sys/vm/drop_caches\n' > "$DATA_DIR/bin/dm-ram-guard"
-          printf '#!/system/bin/sh\nmkdir -p /data/local/tmp /data/media/0\nmount -o bind /data/local/tmp /data/media/0 2>/dev/null || true\n' > "$DATA_DIR/bin/dm-tmp-storage"
-          chmod 755 "$DATA_DIR/bin/dm-ram-guard" "$DATA_DIR/bin/dm-tmp-storage"
-
-          cat << 'EOF_QCONF' > "$DATA_DIR/local/tmp/qemu/qemu.conf"
-          CREATOR=iBlast
-          TARGET=GT-S5570i
-          MACHINE=versatilepb
-          CPU=arm1176
-          DRIVE_IF=scsi
-          WIN_X86_QEMU_DIR=C:\Program Files (x86)\qemu
-          PORTABLE_QEMU_DIR=source\qemu_source
-          BIOS_DIR=source\bios
-          EOF_QCONF
-
-          dd if=/dev/zero of="$ROOT_DIR/pkg_out/stage/disk.img" bs=1M count=32 status=none
-          mkfs.ext4 -F -d "$ROOT_DIR/work/data_only" "$ROOT_DIR/pkg_out/stage/disk.img" >/dev/null 2>&1 || \
-            mkfs.ext4 -F "$ROOT_DIR/pkg_out/stage/disk.img" >/dev/null 2>&1
-
-          printf "CONFIG_ARM=y\nCONFIG_MACH_TASSVE=y\n" > "$ROOT_DIR/pkg_out/stage/zImage"
-
-          # نسخ ملفات source و qemu_source و bios إذا كانت موجودة في المستودع
-          if [ -d "$ROOT_DIR/qemu_src" ]; then
-            cp -r "$ROOT_DIR/qemu_src/"* "$SRC_DIR/qemu_source/" 2>/dev/null || true
-          fi
-          if [ -d "$ROOT_DIR/bios_src" ]; then
-            cp -r "$ROOT_DIR/bios_src/"* "$SRC_DIR/bios/" 2>/dev/null || true
-          fi
-          printf "iBlast iqemudroid source directory\nPlace qemu-system-arm.exe in source/qemu_source and BIOS files in source/bios.\n" > "$SRC_DIR/README_SOURCE.txt"
-
-      - name: Build GUI Launcher iqemudroid.exe (No BAT)
-        run: |
-          set -e
-          ROOT_DIR="$PWD"
-          SRC_DIR="$ROOT_DIR/pkg_out/stage/source"
-
-          cat << 'EOF_GUI' > "$SRC_DIR/iqemudroid_gui.c"
+          cat > iqemudroid_gui.c <<'EOF'
           #include <windows.h>
           #include <stdio.h>
           #include <stdlib.h>
           #include <string.h>
 
-          static HWND hRamCombo, hSourceCombo, hStatus;
+          int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevious,
+                             LPSTR commandLine, int showCommand) {
+              char exe[MAX_PATH], folder[MAX_PATH], *slash;
+              char iso[MAX_PATH], qemu[MAX_PATH], qemuImg[MAX_PATH];
+              char disk[MAX_PATH], userInput[32];
+              char systemCommand[2048];
 
-          static void get_exe_dir(char *out, DWORD len) {
-              GetModuleFileNameA(NULL, out, len);
-              char *slash = strrchr(out, '\\');
-              if (slash) *(slash + 1) = '\0';
-              else strcpy(out, ".\\");
-          }
+              GetModuleFileNameA(NULL, exe, MAX_PATH);
+              strcpy(folder, exe);
 
-          static int resolve_qemu_exe(const char *exe_dir, const char *mode, char *out_exe, size_t len, char *label, size_t l_len) {
-              char p_local[MAX_PATH], p_src[MAX_PATH];
-              snprintf(p_local, len, "%sqemu-system-arm.exe", exe_dir);
-              snprintf(p_src, len, "%ssource\\qemu_source\\qemu-system-arm.exe", exe_dir);
-              const char *p_x86 = "C:\\Program Files (x86)\\qemu\\qemu-system-arm.exe";
+              slash = strrchr(folder, '\\');
+              if (slash != NULL) {
+                  *slash = '\0';
+              }
 
-              if (strcmp(mode, "Local Folder") == 0) {
-                  if (GetFileAttributesA(p_local) != INVALID_FILE_ATTRIBUTES) {
-                      snprintf(out_exe, len, "%s", p_local);
-                      snprintf(label, l_len, "Local Folder");
+              snprintf(iso, sizeof(iso), "%s\\android-x86.iso", folder);
+              snprintf(qemu, sizeof(qemu),
+                       "%s\\qemu-system-i386.exe", folder);
+              snprintf(qemuImg, sizeof(qemuImg),
+                       "%s\\qemu-img.exe", folder);
+              snprintf(disk, sizeof(disk),
+                       "%s\\userdata.img", folder);
+
+              strcpy(userInput, "2048");
+
+              if (GetFileAttributesA(disk) == INVALID_FILE_ATTRIBUTES) {
+                  char prompt[128];
+                  MessageBoxA(
+                      NULL,
+                      "Enter storage size in MB.\nRecommended: 2048 MB",
+                      "iBlast IQemuDroid - GT-S5570i",
+                      MB_OK
+                  );
+
+                  if (GetEnvironmentVariableA(
+                          "IQEMU_STORAGE_MB",
+                          userInput,
+                          sizeof(userInput)) == 0) {
+                      strcpy(userInput, "2048");
+                  }
+
+                  int storageMB = atoi(userInput);
+
+                  if (storageMB < 512) {
+                      storageMB = 512;
+                  }
+                  if (storageMB > 16384) {
+                      storageMB = 16384;
+                  }
+
+                  snprintf(systemCommand, sizeof(systemCommand),
+                           "\"%s\" create -f raw \"%s\" %dM",
+                           qemuImg, disk, storageMB);
+
+                  STARTUPINFOA startupInfo = {0};
+                  PROCESS_INFORMATION processInfo = {0};
+                  startupInfo.cb = sizeof(startupInfo);
+
+                  if (!CreateProcessA(
+                          NULL,
+                          systemCommand,
+                          NULL,
+                          NULL,
+                          FALSE,
+                          0,
+                          NULL,
+                          folder,
+                          &startupInfo,
+                          &processInfo)) {
+                      MessageBoxA(
+                          NULL,
+                          "Could not create the userdata.img storage disk.",
+                          "iBlast IQemuDroid",
+                          MB_ICONERROR
+                      );
                       return 1;
                   }
-                  snprintf(label, l_len, "Missing in Local Folder");
-                  return 0;
+
+                  WaitForSingleObject(processInfo.hProcess, INFINITE);
+                  CloseHandle(processInfo.hThread);
+                  CloseHandle(processInfo.hProcess);
               }
 
-              if (strcmp(mode, "source\\qemu_source") == 0) {
-                  if (GetFileAttributesA(p_src) != INVALID_FILE_ATTRIBUTES) {
-                      snprintf(out_exe, len, "%s", p_src);
-                      snprintf(label, l_len, "source\\qemu_source");
-                      return 1;
-                  }
-                  snprintf(label, l_len, "Missing in source\\qemu_source");
-                  return 0;
+              if (GetFileAttributesA(qemu) == INVALID_FILE_ATTRIBUTES ||
+                  GetFileAttributesA(iso) == INVALID_FILE_ATTRIBUTES) {
+                  MessageBoxA(
+                      NULL,
+                      "Missing android-x86.iso or qemu-system-i386.exe.",
+                      "iBlast IQemuDroid",
+                      MB_ICONERROR
+                  );
+                  return 1;
               }
 
-              if (strcmp(mode, "Program Files (x86)") == 0) {
-                  if (GetFileAttributesA(p_x86) != INVALID_FILE_ATTRIBUTES) {
-                      snprintf(out_exe, len, "%s", p_x86);
-                      snprintf(label, l_len, "Program Files (x86)");
-                      return 1;
-                  }
-                  snprintf(label, l_len, "Missing in Program Files (x86)");
-                  return 0;
+              snprintf(systemCommand, sizeof(systemCommand),
+                       "\"%s\" "
+                       "-accel tcg "
+                       "-m 256 "
+                       "-vga std "
+                       "-boot d "
+                       "-cdrom \"%s\" "
+                       "-drive file=\"%s\",format=raw,if=virtio "
+                       "-net nic,model=e1000 "
+                       "-net user "
+                       "-name \"iBlast GT-S5570i Android 2.3\"",
+                       qemu, iso, disk);
+
+              STARTUPINFOA startupInfo = {0};
+              PROCESS_INFORMATION processInfo = {0};
+              startupInfo.cb = sizeof(startupInfo);
+
+              if (!CreateProcessA(
+                      NULL,
+                      systemCommand,
+                      NULL,
+                      NULL,
+                      FALSE,
+                      0,
+                      NULL,
+                      folder,
+                      &startupInfo,
+                      &processInfo)) {
+                  MessageBoxA(
+                      NULL,
+                      "Failed to start iBlast IQemuDroid.",
+                      "iBlast IQemuDroid",
+                      MB_ICONERROR
+                  );
+                  return 1;
               }
 
-              /* Auto */
-              if (GetFileAttributesA(p_src) != INVALID_FILE_ATTRIBUTES) {
-                  snprintf(out_exe, len, "%s", p_src);
-                  snprintf(label, l_len, "Auto -> source\\qemu_source");
-                  return 1;
-              }
-              if (GetFileAttributesA(p_local) != INVALID_FILE_ATTRIBUTES) {
-                  snprintf(out_exe, len, "%s", p_local);
-                  snprintf(label, l_len, "Auto -> Local Folder");
-                  return 1;
-              }
-              if (GetFileAttributesA(p_x86) != INVALID_FILE_ATTRIBUTES) {
-                  snprintf(out_exe, len, "%s", p_x86);
-                  snprintf(label, l_len, "Auto -> Program Files (x86)");
-                  return 1;
-              }
-              snprintf(label, l_len, "QEMU Not Found");
+              CloseHandle(processInfo.hThread);
+              CloseHandle(processInfo.hProcess);
               return 0;
           }
+          EOF
 
-          static void start_vm(HWND hwnd) {
-              char exe_dir[MAX_PATH], qemu_exe[MAX_PATH], disk_p[MAX_PATH], kern_p[MAX_PATH], bios_p[MAX_PATH];
-              char ram[16] = "256", mode[64] = "Auto", src_lbl[128], cmd[2048];
+          x86_64-w64-mingw32-gcc -O2 -mwindows \
+            iqemudroid_gui.c \
+            -o iqemudroid.exe
 
-              get_exe_dir(exe_dir, MAX_PATH);
-              GetWindowTextA(hRamCombo, ram, sizeof(ram));
-              GetWindowTextA(hSourceCombo, mode, sizeof(mode));
+      - name: Create package
+        run: |
+          mkdir -p package
+          cp iqemudroid.exe package/
+          cat > package/README.txt <<'EOF'
+          iBlast IQemuDroid
+          Device: GT-S5570i
+          Android target: Android-x86 2.3 Gingerbread
+          Creator: iBlast
 
-              if (!resolve_qemu_exe(exe_dir, mode, qemu_exe, MAX_PATH, src_lbl, sizeof(src_lbl))) {
-                  MessageBoxA(hwnd,
-                      "qemu-system-arm.exe not found for selected source.\nCheck source\\qemu_source, local folder, or C:\\Program Files (x86)\\qemu.",
-                      "iBlast iqemudroid", MB_ICONWARNING);
-                  return;
-              }
+          Required files:
+          1. android-x86.iso
+          2. qemu-system-i386.exe
+          3. qemu-img.exe
 
-              snprintf(disk_p, MAX_PATH, "%sdisk.img", exe_dir);
-              snprintf(kern_p, MAX_PATH, "%szImage", exe_dir);
-              snprintf(bios_p, MAX_PATH, "%ssource\\bios", exe_dir);
+          On first launch, the program asks for storage size in MB.
+          The userdata.img disk is created automatically and preserves data.
 
-              if (GetFileAttributesA(disk_p) == INVALID_FILE_ATTRIBUTES) {
-                  MessageBoxA(hwnd, "disk.img not found next to iqemudroid.exe", "iBlast iqemudroid", MB_ICONERROR);
-                  return;
-              }
+          Set the environment variable IQEMU_STORAGE_MB before launch
+          to preselect a storage size, for example: 2048
+          EOF
+          zip -9r iBlast-IQemuDroid-GT-S5570i.zip package
 
-              SetEnvironmentVariableA("GTK_THEME", "Default");
-              if (GetFileAttributesA(kern_p) != INVALID_FILE_ATTRIBUTES) {
-                  snprintf(cmd, sizeof(cmd),
-                           "\"%s\" -M versatilepb -cpu arm1176 -m %s -L \"%s\" -kernel \"%s\" -drive file=\"%s\",format=raw,if=scsi",
-                           qemu_exe, ram, bios_p, kern_p, disk_p);
-              } else {
-                  snprintf(cmd, sizeof(cmd),
-                           "\"%s\" -M versatilepb -cpu arm1176 -m %s -L \"%s\" -drive file=\"%s\",format=raw,if=scsi",
-                           qemu_exe, ram, bios_p, disk_p);
-              }
-
-              char status_txt[256];
-              snprintf(status_txt, sizeof(status_txt), "iBlast | %s | RAM: %sMB", src_lbl, ram);
-              SetWindowTextA(hStatus, status_txt);
-
-              STARTUPINFOA si = { sizeof(si) };
-              PROCESS_INFORMATION pi = {0};
-              if (CreateProcessA(NULL, cmd, NULL, NULL, FALSE, 0, NULL, exe_dir, &si, &pi)) {
-                  CloseHandle(pi.hProcess);
-                  CloseHandle(pi.hThread);
-              } else {
-                  MessageBoxA(hwnd, "Failed to launch QEMU.", "iBlast iqemudroid", MB_ICONERROR);
-              }
-          }
-
-          static void inspect_state(HWND hwnd) {
-              char exe_dir[MAX_PATH], qemu_exe[MAX_PATH], disk_p[MAX_PATH], kern_p[MAX_PATH], mode[64], src_lbl[128], msg[1024];
-              get_exe_dir(exe_dir, MAX_PATH);
-              GetWindowTextA(hSourceCombo, mode, sizeof(mode));
-              int ok_q = resolve_qemu_exe(exe_dir, mode, qemu_exe, MAX_PATH, src_lbl, sizeof(src_lbl));
-              snprintf(disk_p, MAX_PATH, "%sdisk.img", exe_dir);
-              snprintf(kern_p, MAX_PATH, "%szImage", exe_dir);
-
-              snprintf(msg, sizeof(msg),
-                       "Creator: iBlast\nFolder: %s\nMode: %s\nSource Status: %s\nQEMU Path: %s\ndisk.img: %s\nzImage: %s",
-                       exe_dir, mode, src_lbl,
-                       ok_q ? qemu_exe : "NOT FOUND",
-                       (GetFileAttributesA(disk_p) != INVALID_FILE_ATTRIBUTES) ? "READY" : "MISSING",
-                       (GetFileAttributesA(kern_p) != INVALID_FILE_ATTRIBUTES) ? "READY" : "MISSING");
-              MessageBoxA(hwnd, msg, "iBlast iqemudroid Status", MB_ICONINFORMATION);
-          }
-
-          static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
-              switch (msg) {
-                  case WM_CREATE:
-                      CreateWindowA("STATIC", "iBlast - iqemudroid GT-S5570i GUI", WS_VISIBLE | WS_CHILD,
-                                    18, 14, 360, 22, hwnd, NULL, NULL, NULL);
-
-                      CreateWindowA("STATIC", "RAM (MB):", WS_VISIBLE | WS_CHILD,
-                                    18, 46, 80, 22, hwnd, NULL, NULL, NULL);
-                      hRamCombo = CreateWindowA("COMBOBOX", NULL, WS_VISIBLE | WS_CHILD | CBS_DROPDOWNLIST,
-                                                105, 44, 95, 110, hwnd, (HMENU)101, NULL, NULL);
-                      SendMessageA(hRamCombo, CB_ADDSTRING, 0, (LPARAM)"128");
-                      SendMessageA(hRamCombo, CB_ADDSTRING, 0, (LPARAM)"192");
-                      SendMessageA(hRamCombo, CB_ADDSTRING, 0, (LPARAM)"256");
-                      SendMessageA(hRamCombo, CB_SETCURSEL, 2, 0);
-
-                      CreateWindowA("STATIC", "QEMU Source:", WS_VISIBLE | WS_CHILD,
-                                    18, 80, 90, 22, hwnd, NULL, NULL, NULL);
-                      hSourceCombo = CreateWindowA("COMBOBOX", NULL, WS_VISIBLE | WS_CHILD | CBS_DROPDOWNLIST,
-                                                   115, 78, 220, 140, hwnd, (HMENU)102, NULL, NULL);
-                      SendMessageA(hSourceCombo, CB_ADDSTRING, 0, (LPARAM)"Auto");
-                      SendMessageA(hSourceCombo, CB_ADDSTRING, 0, (LPARAM)"source\\qemu_source");
-                      SendMessageA(hSourceCombo, CB_ADDSTRING, 0, (LPARAM)"Local Folder");
-                      SendMessageA(hSourceCombo, CB_ADDSTRING, 0, (LPARAM)"Program Files (x86)");
-                      SendMessageA(hSourceCombo, CB_SETCURSEL, 0, 0);
-
-                      CreateWindowA("BUTTON", "Launch GUI", WS_VISIBLE | WS_CHILD | BS_PUSHBUTTON,
-                                    18, 118, 145, 34, hwnd, (HMENU)1, NULL, NULL);
-                      CreateWindowA("BUTTON", "Check Status", WS_VISIBLE | WS_CHILD | BS_PUSHBUTTON,
-                                    178, 118, 145, 34, hwnd, (HMENU)2, NULL, NULL);
-
-                      hStatus = CreateWindowA("STATIC", "iBlast GUI Ready (No BAT, versatilepb, if=scsi)",
-                                            WS_VISIBLE | WS_CHILD, 18, 164, 370, 24, hwnd, NULL, NULL, NULL);
-                      break;
-                  case WM_COMMAND:
-                      if (LOWORD(wParam) == 1) start_vm(hwnd);
-                      else if (LOWORD(wParam) == 2) inspect_state(hwnd);
-                      break;
-                  case WM_DESTROY:
-                      PostQuitMessage(0);
-                      break;
-                  default:
-                      return DefWindowProcA(hwnd, msg, wParam, lParam);
-              }
-              return 0;
-          }
-
-          int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmd, int nCmdShow) {
-              WNDCLASSA wc = {0};
-              wc.lpfnWndProc = WndProc;
-              wc.hInstance = hInst;
-              wc.lpszClassName = "iBlastIQemuDroidGuiClass";
-              wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
-              RegisterClassA(&wc);
-
-              HWND hwnd = CreateWindowA("iBlastIQemuDroidGuiClass", "iBlast - iqemudroid GUI",
-                                        WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-                                        CW_USEDEFAULT, CW_USEDEFAULT, 415, 235,
-                                        NULL, NULL, hInst, NULL);
-              ShowWindow(hwnd, nCmdShow);
-              UpdateWindow(hwnd);
-
-              MSG m;
-              while (GetMessageA(&m, NULL, 0, 0)) {
-                  TranslateMessage(&m);
-                  DispatchMessageA(&m);
-              }
-              return (int)m.wParam;
-          }
-          EOF_GUI
-
-          x86_64-w64-mingw32-gcc -O2 -mwindows "$SRC_DIR/iqemudroid_gui.c" \
-            -o "$ROOT_DIR/pkg_out/stage/iqemudroid.exe"
-
-          (cd "$ROOT_DIR/pkg_out/stage" && zip -r "$ROOT_DIR/pkg_out/iBlast-iqemudroid-GUI-Source.zip" .)
-          rm -rf "$ROOT_DIR/work" "$ROOT_DIR/pkg_out/stage"
-          ls -lh "$ROOT_DIR/pkg_out"
-
-      - name: Upload GUI and Source ZIP Artifact
+      - name: Upload package
         uses: actions/upload-artifact@v4
         with:
-          name: iBlast-iqemudroid-GUI-Source-ZIP-Run${{ github.run_number }}
-          path: pkg_out/iBlast-iqemudroid-GUI-Source.zip
-          if-no-files-found: warn
+          name: iBlast-IQemuDroid-GT-S5570i
+          path: iBlast-IQemuDroid-GT-S5570i.zip
+          if-no-files-found: error
