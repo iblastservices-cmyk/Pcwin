@@ -1,17 +1,18 @@
-name: Build All-Eras Pure-C Single EXE iNeoCraft
+name: Build iNeoCraft All-Eras Single EXE
 
 on:
   push:
     branches: [ main, master ]
+  workflow_dispatch:
 
 jobs:
-  build-all-eras-pure-c:
+  build-ineocraft-exe:
     runs-on: windows-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Generate Pure C Source and Controls Guide
+      - name: Generate C Source and Controls Guide
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path "src" | Out-Null
@@ -21,7 +22,7 @@ jobs:
           iNeoCraft All-Eras (1.0 -> 26.4) - Pure C Single EXE Guide
           ========================================================
           - ملف EXE واحد مستقل مكتوب بلغة C ويضم: اللعبة + Texture + اصوات WAV + واجهة GUI.
-          - يمثل تحديثات ماينكرافت عبر مراحل وحالات واضحة في الكود:
+          - يمثل تحديثات ماينكرافت عبر مراحل واضحة في الكود:
             Era 0: 1.0 - 1.6 (End, Dragon, Wither, Brewing, Horses)
             Era 1: 1.8 - 1.16 (Biomes, Oceans, Tridents, Netherite)
             Era 2: 1.17 - 1.21 (Caves & Cliffs, Pale Garden, Mace, Copper)
@@ -260,23 +261,13 @@ jobs:
 
           static void show_controls_help(HWND hwnd) {
               const char* msg =
-                  "iNeoCraft All-Eras (1.0 -> 26.4) Controls:
-
-"
-                  "GUI: Press 1-4 or click Left Card to pick Era group,
-"
-                  "     Press ENTER or click Right Card to PLAY.
-
-"
-                  "In-Game:
-"
-                  "WASD : Move | Left Shift : Sprint | Space : Jump | C : Descend
-"
-                  "Mouse Drag : Look | Left Click : Break | Right Click : Place
-"
-                  "1 - 5 : Swords | F : Attack | F5 : Save | H : Help
-
-"
+                  "iNeoCraft All-Eras (1.0 -> 26.4) Controls:\n\n"
+                  "GUI: Press 1-4 or click Left Card to pick Era group,\n"
+                  "     Press ENTER or click Right Card to PLAY.\n\n"
+                  "In-Game:\n"
+                  "WASD : Move | Left Shift : Sprint | Space : Jump | C : Descend\n"
+                  "Mouse Drag : Look | Left Click : Break | Right Click : Place\n"
+                  "1 - 5 : Swords | F : Attack | F5 : Save | H : Help\n\n"
                   "World: 320 x 312 (~100,000 blocks). No in-world new-seed generator, no T/R keys, no cheats.";
               MessageBoxA(hwnd, msg, "iNeoCraft All-Eras Guide", MB_OK | MB_ICONINFORMATION);
           }
@@ -614,15 +605,7 @@ jobs:
               snprintf(fname, sizeof(fname), "ineocraft_alleras_seed_%u.txt", g_u.seed);
               FILE* f = fopen(fname, "w");
               if (!f) return;
-              fprintf(f, "game=iNeoCraft All-Eras 1.0-26.4
-world_scale=%dx%d (~%d blocks)
-seed=%u
-time=%s
-sword=%s
-broken=%d
-placed=%d
-border_hits=%d
-",
+              fprintf(f, "game=iNeoCraft All-Eras 1.0-26.4\nworld_scale=%dx%d (~%d blocks)\nseed=%u\ntime=%s\nsword=%s\nbroken=%d\nplaced=%d\nborder_hits=%d\n",
                       WORLD_W, WORLD_D, WORLD_TOTAL_BLOCKS, g_u.seed, g_u.is_day ? "DAY" : "NIGHT",
                       g_u.swords[g_u.sword_tier], g_u.broken_cnt, g_u.placed_cnt, g_u.border_hits);
               fclose(f);
@@ -945,5 +928,3 @@ border_hits=%d
           name: iNeoCraft-AllEras-PureC-Single-EXE
           path: |
             iNeoCraft_AllEras.exe
-            CONTROLS_README.txt
-
