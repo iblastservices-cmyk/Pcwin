@@ -1,684 +1,658 @@
-name: Build Complete iNeoCraft 26.3 Game EXE
+name: Build Ultimate World iNeoCraft 26.4 EXE
 
 on:
   push:
-    branches:
-      - main
-      - master
+    branches: [ main, master ]
   workflow_dispatch:
 
 jobs:
-  build-complete-game:
+  build-ultimate-world:
     runs-on: windows-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Write complete iNeoCraft 26.3 C game sources
+      - name: Generate WAV sounds and Ultimate World C sources
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path "src" | Out-Null
+          New-Item -ItemType Directory -Force -Path "src", "sounds" | Out-Null
 
-          $header = @'
-          #ifndef INEOCRAFT_GAME_H
-          #define INEOCRAFT_GAME_H
-
+          $wavSrc = @'
+          #include <stdio.h>
           #include <stdint.h>
-
-          #define INEOCRAFT_TITLE "iNeoCraft 26.3 - Complete"
-          #define INEOCRAFT_VERSION "26.3"
-          #define INEOCRAFT_VRAM_MB 64
-          #define INEOCRAFT_LAN_PORT 25565
-          #define GAME_W 32
-          #define GAME_D 32
-          #define GAME_MAX_H 8
-          #define MAX_MOBS 8
-
-          typedef enum {
-              BLK_AIR = 0,
-              BLK_GRASS = 1,
-              BLK_DIRT = 2,
-              BLK_STONE = 3,
-              BLK_WOOD = 4,
-              BLK_ROOF = 5,
-              BLK_SANDSTONE = 6,
-              BLK_OBSIDIAN = 7,
-              BLK_PORTAL = 8
-          } BlockType;
-
-          typedef enum {
-              STRUCT_NONE = 0,
-              STRUCT_VILLAGE = 1,
-              STRUCT_OUTPOST_TOWER = 2,
-              STRUCT_TEMPLE = 3,
-              STRUCT_RUINED_PORTAL = 4
-          } StructType;
-
-          typedef enum {
-              MOB_VILLAGER = 0,
-              MOB_ZOMBIE = 1,
-              MOB_SKELETON = 2
-          } MobKind;
-
-          typedef struct {
-              const char* name;
-              int damage;
-          } SwordItem;
-
-          typedef struct {
-              MobKind kind;
-              const char* name;
-              float x, y, z;
-              int hp;
-              int alive;
-          } WorldMob;
-
-          typedef struct {
-              uint32_t seed;
-              int world_step;
-              uint8_t blocks[GAME_W][GAME_MAX_H][GAME_D];
-              uint8_t struct_grid[GAME_W][GAME_D];
-              int found_village;
-              int found_tower;
-              int found_temple;
-              int found_portal;
-              WorldMob mobs[MAX_MOBS];
-              int mob_count;
-              SwordItem swords[5];
-              int selected_sword;
-              int player_hp;
-              float px, py, pz;
-              float yaw, pitch;
-              float swing_anim;
-              int placed_count;
-              int broken_count;
-          } iNeoCompleteGame;
-
-          uint32_t iNeo_NextSeed(uint32_t input_seed, int step);
-          void iNeo_GenerateWorld(iNeoCompleteGame* g, uint32_t input_seed);
-          void iNeo_UpdateWorld(iNeoCompleteGame* g, float dt);
-          void iNeo_BreakBlockAt(iNeoCompleteGame* g, int bx, int by, int bz);
-          void iNeo_PlaceBlockAt(iNeoCompleteGame* g, int bx, int by, int bz, BlockType btype);
-          void iNeo_AttackNearbyMob(iNeoCompleteGame* g);
-          void iNeo_SaveWorld(const iNeoCompleteGame* g, const char* path);
-
-          #endif
-          '@
-          Set-Content -Path "src/ineocraft_game.h" -Value $header -Encoding UTF8
-
-          $logic = @'
-          #include "ineocraft_game.h"
-          #include <stdio.h>
-          #include <string.h>
-          #include <time.h>
-          #include <math.h>
-
-          static uint32_t mix32(uint32_t x) {
-              x += 0x9e3779b9u;
-              x = (x ^ (x >> 16)) * 0x85ebca6bu;
-              x = (x ^ (x >> 13)) * 0xc2b2ae35u;
-              return x ^ (x >> 16);
-          }
-
-          static uint32_t pos_hash(uint32_t seed, int x, int z, uint32_t salt) {
-              return mix32(seed ^ (uint32_t)(x * 374761393u) ^ (uint32_t)(z * 668265263u) ^ salt);
-          }
-
-          uint32_t iNeo_NextSeed(uint32_t input_seed, int step) {
-              uint32_t now_s = (uint32_t)time(NULL);
-              uint32_t s = (uint32_t)(step <= 0 ? 1 : step);
-              uint32_t raw = (input_seed == 0u)
-                  ? (now_s ^ (s * 0x27d4eb2du))
-                  : (input_seed ^ now_s ^ (s * 0x165667b1u));
-              return mix32(raw);
-          }
-
-          static int surface_y_at(const iNeoCompleteGame* g, int x, int z) {
-              if (x < 0 || x >= GAME_W || z < 0 || z >= GAME_D) return 1;
-              for (int y = GAME_MAX_H - 1; y >= 0; y--) {
-                  if (g->blocks[x][y][z] != BLK_AIR) return y + 1;
-              }
-              return 1;
-          }
-
-          static void add_mob(iNeoCompleteGame* g, MobKind kind, const char* name, float x, float z, int hp) {
-              if (g->mob_count >= MAX_MOBS) return;
-              int ix = (int)x, iz = (int)z;
-              if (ix < 1) ix = 1;
-              if (ix >= GAME_W - 1) ix = GAME_W - 2;
-              if (iz < 1) iz = 1;
-              if (iz >= GAME_D - 1) iz = GAME_D - 2;
-              float sy = (float)surface_y_at(g, ix, iz);
-              WorldMob* m = &g->mobs[g->mob_count++];
-              m->kind = kind;
-              m->name = name;
-              m->x = (float)ix + 0.5f;
-              m->y = sy;
-              m->z = (float)iz + 0.5f;
-              m->hp = hp;
-              m->alive = 1;
-          }
-
-          static void build_village(iNeoCompleteGame* g, int cx, int cz) {
-              int base_y = surface_y_at(g, cx, cz);
-              if (base_y > 4) base_y = 4;
-              for (int dx = -1; dx <= 1; dx++) {
-                  for (int dz = -1; dz <= 1; dz++) {
-                      int x = cx + dx, z = cz + dz;
-                      if (x > 1 && x < GAME_W - 2 && z > 1 && z < GAME_D - 2) {
-                          for (int y = 0; y < base_y; y++) {
-                              g->blocks[x][y][z] = (y == base_y - 1) ? BLK_GRASS : BLK_DIRT;
-                          }
-                          for (int y = base_y; y < GAME_MAX_H; y++) g->blocks[x][y][z] = BLK_AIR;
-                          g->blocks[x][base_y][z] = BLK_WOOD;
-                          g->blocks[x][base_y + 1][z] = BLK_ROOF;
-                          g->struct_grid[x][z] = (uint8_t)STRUCT_VILLAGE;
-                      }
-                  }
-              }
-              g->found_village = 1;
-              add_mob(g, MOB_VILLAGER, "Villager", (float)cx + 2.0f, (float)cz + 2.0f, 20);
-          }
-
-          static void build_outpost_tower(iNeoCompleteGame* g, int cx, int cz) {
-              int base_y = surface_y_at(g, cx, cz);
-              if (base_y > 3) base_y = 3;
-              for (int dx = 0; dx < 2; dx++) {
-                  for (int dz = 0; dz < 2; dz++) {
-                      int x = cx + dx, z = cz + dz;
-                      if (x > 1 && x < GAME_W - 2 && z > 1 && z < GAME_D - 2) {
-                          for (int y = base_y; y < base_y + 3 && y < GAME_MAX_H; y++) {
-                              g->blocks[x][y][z] = BLK_STONE;
-                          }
-                          if (base_y + 3 < GAME_MAX_H) g->blocks[x][base_y + 3][z] = BLK_ROOF;
-                          g->struct_grid[x][z] = (uint8_t)STRUCT_OUTPOST_TOWER;
-                      }
-                  }
-              }
-              g->found_tower = 1;
-              add_mob(g, MOB_SKELETON, "Skeleton", (float)cx + 2.2f, (float)cz + 1.0f, 20);
-          }
-
-          static void build_temple(iNeoCompleteGame* g, int cx, int cz) {
-              int base_y = surface_y_at(g, cx, cz);
-              if (base_y > 4) base_y = 4;
-              for (int dx = -1; dx <= 1; dx++) {
-                  for (int dz = -1; dz <= 1; dz++) {
-                      int x = cx + dx, z = cz + dz;
-                      if (x > 1 && x < GAME_W - 2 && z > 1 && z < GAME_D - 2) {
-                          g->blocks[x][base_y][z] = BLK_SANDSTONE;
-                          g->blocks[x][base_y + 1][z] = BLK_SANDSTONE;
-                          g->struct_grid[x][z] = (uint8_t)STRUCT_TEMPLE;
-                      }
-                  }
-              }
-              g->found_temple = 1;
-          }
-
-          static void build_ruined_portal(iNeoCompleteGame* g, int cx, int cz) {
-              int base_y = surface_y_at(g, cx, cz);
-              if (base_y > 4) base_y = 4;
-              for (int dx = 0; dx < 2; dx++) {
-                  int x = cx + dx;
-                  if (x > 1 && x < GAME_W - 2 && cz > 1 && cz < GAME_D - 2) {
-                      g->blocks[x][base_y][cz] = BLK_OBSIDIAN;
-                      g->blocks[x][base_y + 1][cz] = BLK_PORTAL;
-                      g->struct_grid[x][cz] = (uint8_t)STRUCT_RUINED_PORTAL;
-                  }
-              }
-              g->found_portal = 1;
-              add_mob(g, MOB_ZOMBIE, "Zombie", (float)cx + 1.5f, (float)cz + 2.0f, 20);
-          }
-
-          void iNeo_GenerateWorld(iNeoCompleteGame* g, uint32_t input_seed) {
-              if (!g) return;
-              g->world_step++;
-              g->seed = iNeo_NextSeed(input_seed, g->world_step);
-              memset(g->blocks, 0, sizeof(g->blocks));
-              memset(g->struct_grid, 0, sizeof(g->struct_grid));
-              g->mob_count = 0;
-              g->found_village = 0;
-              g->found_tower = 0;
-              g->found_temple = 0;
-              g->found_portal = 0;
-              g->player_hp = 20;
-              g->swing_anim = 0.0f;
-
-              g->swords[0].name = "Wooden Sword";    g->swords[0].damage = 4;
-              g->swords[1].name = "Stone Sword";     g->swords[1].damage = 5;
-              g->swords[2].name = "Iron Sword";      g->swords[2].damage = 6;
-              g->swords[3].name = "Diamond Sword";   g->swords[3].damage = 7;
-              g->swords[4].name = "Netherite Sword"; g->swords[4].damage = 8;
-              if (g->selected_sword < 0 || g->selected_sword >= 5) g->selected_sword = 2;
-
-              uint32_t s = g->seed;
-              for (int x = 0; x < GAME_W; x++) {
-                  for (int z = 0; z < GAME_D; z++) {
-                      uint32_t h_hash = pos_hash(s, x, z, 0x12345678u);
-                      double wave = sin((double)(x + (int)(s % 23u)) * 0.25) * cos((double)(z + (int)((s >> 5) % 23u)) * 0.25);
-                      int h = 2 + (int)(h_hash % 2u) + (int)((wave + 1.0) * 1.2);
-                      if (h < 1) h = 1;
-                      if (h > 5) h = 5;
-                      for (int y = 0; y < h; y++) {
-                          if (y == h - 1) g->blocks[x][y][z] = BLK_GRASS;
-                          else if (y >= h - 2) g->blocks[x][y][z] = BLK_DIRT;
-                          else g->blocks[x][y][z] = BLK_STONE;
-                      }
-                  }
-              }
-
-              for (int x = 5; x < GAME_W - 5; x += 6) {
-                  for (int z = 5; z < GAME_D - 5; z += 6) {
-                      uint32_t r = pos_hash(s, x, z, 0x99887766u) % 100u;
-                      if (r < 24u && !g->found_village) build_village(g, x, z);
-                      else if (r >= 24u && r < 44u && !g->found_tower) build_outpost_tower(g, x, z);
-                      else if (r >= 44u && r < 62u && !g->found_temple) build_temple(g, x, z);
-                      else if (r >= 62u && r < 80u && !g->found_portal) build_ruined_portal(g, x, z);
-                  }
-              }
-
-              if (g->mob_count == 0) {
-                  add_mob(g, MOB_VILLAGER, "Villager", 14.0f, 14.0f, 20);
-                  add_mob(g, MOB_ZOMBIE, "Zombie", 18.0f, 16.0f, 20);
-              }
-
-              g->px = 16.0f;
-              g->pz = 4.0f;
-              g->py = (float)surface_y_at(g, 16, 4) + 2.2f;
-              g->yaw = 0.0f;
-              g->pitch = -12.0f;
-          }
-
-          void iNeo_UpdateWorld(iNeoCompleteGame* g, float dt) {
-              if (!g) return;
-              if (g->swing_anim > 0.0f) {
-                  g->swing_anim -= dt * 4.5f;
-                  if (g->swing_anim < 0.0f) g->swing_anim = 0.0f;
-              }
-              static float t = 0.0f;
-              t += dt;
-              for (int i = 0; i < g->mob_count; i++) {
-                  WorldMob* m = &g->mobs[i];
-                  if (!m->alive) continue;
-                  float nx = m->x + cosf(t * 1.1f + (float)i) * 0.015f;
-                  float nz = m->z + sinf(t * 1.1f + (float)i) * 0.015f;
-                  int ix = (int)nx, iz = (int)nz;
-                  if (ix >= 1 && ix < GAME_W - 1 && iz >= 1 && iz < GAME_D - 1) {
-                      m->x = nx;
-                      m->z = nz;
-                      m->y = (float)surface_y_at(g, ix, iz);
-                  }
-              }
-          }
-
-          void iNeo_BreakBlockAt(iNeoCompleteGame* g, int bx, int by, int bz) {
-              if (!g) return;
-              if (bx >= 0 && bx < GAME_W && by >= 1 && by < GAME_MAX_H && bz >= 0 && bz < GAME_D) {
-                  if (g->blocks[bx][by][bz] != BLK_AIR) {
-                      g->blocks[bx][by][bz] = BLK_AIR;
-                      g->broken_count++;
-                  }
-              }
-          }
-
-          void iNeo_PlaceBlockAt(iNeoCompleteGame* g, int bx, int by, int bz, BlockType btype) {
-              if (!g) return;
-              if (bx >= 0 && bx < GAME_W && by >= 0 && by < GAME_MAX_H && bz >= 0 && bz < GAME_D) {
-                  if (g->blocks[bx][by][bz] == BLK_AIR) {
-                      g->blocks[bx][by][bz] = (uint8_t)btype;
-                      g->placed_count++;
-                  }
-              }
-          }
-
-          void iNeo_AttackNearbyMob(iNeoCompleteGame* g) {
-              if (!g) return;
-              g->swing_anim = 1.0f;
-              int dmg = g->swords[g->selected_sword].damage;
-              for (int i = 0; i < g->mob_count; i++) {
-                  WorldMob* m = &g->mobs[i];
-                  if (!m->alive) continue;
-                  float dx = m->x - g->px;
-                  float dz = m->z - g->pz;
-                  float dist = sqrtf(dx * dx + dz * dz);
-                  if (dist <= 4.5f && m->kind != MOB_VILLAGER) {
-                      m->hp -= dmg;
-                      if (m->hp <= 0) {
-                          m->hp = 0;
-                          m->alive = 0;
-                      }
-                  }
-              }
-          }
-
-          void iNeo_SaveWorld(const iNeoCompleteGame* g, const char* path) {
-              if (!g || !path) return;
-              FILE* fp = fopen(path, "w");
-              if (!fp) return;
-              fprintf(fp,
-                      "game=%s\nversion=%s\nvram_mb=%d\nlan_port=%d\nseed=%u\n"
-                      "sword=%s\nbroken=%d\nplaced=%d\nvillage=%d\ntower=%d\ntemple=%d\nportal=%d\n",
-                      INEOCRAFT_TITLE, INEOCRAFT_VERSION, INEOCRAFT_VRAM_MB, INEOCRAFT_LAN_PORT,
-                      g->seed, g->swords[g->selected_sword].name, g->broken_count, g->placed_count,
-                      g->found_village, g->found_tower, g->found_temple, g->found_portal);
-              fclose(fp);
-          }
-          '@
-          Set-Content -Path "src/ineocraft_game.c" -Value $logic -Encoding UTF8
-
-          $mainSrc = @'
-          #include "ineocraft_game.h"
-          #include <windows.h>
-          #include <gl/gl.h>
-          #include <gl/glu.h>
-          #include <stdio.h>
-          #include <string.h>
           #include <math.h>
 
           #ifndef M_PI
           #define M_PI 3.14159265358979323846
           #endif
 
-          static iNeoCompleteGame g_game;
+          static void make_tone(const char* p, int f1, int f2, double sec, double amp) {
+              int sr = 11025;
+              int n = (int)(sr * sec);
+              if (n < 1) n = 1;
+              uint32_t dsz = (uint32_t)(n * 2), rsz = 36u + dsz, fsz = 16u, br = (uint32_t)(sr * 2);
+              uint16_t af = 1u, ch = 1u, ba = 2u, bps = 16u;
+              FILE* f = fopen(p, "wb");
+              if (!f) return;
+              fwrite("RIFF",1,4,f); fwrite(&rsz,4,1,f); fwrite("WAVEfmt ",1,8,f);
+              fwrite(&fsz,4,1,f); fwrite(&af,2,1,f); fwrite(&ch,2,1,f); fwrite(&sr,4,1,f);
+              fwrite(&br,4,1,f); fwrite(&ba,2,1,f); fwrite(&bps,2,1,f); fwrite("data",1,4,f); fwrite(&dsz,4,1,f);
+              for (int i = 0; i < n; i++) {
+                  double t = (double)i / sr, k = (double)i / n;
+                  double fr = f1 + (f2 - f1) * k;
+                  int16_t s = (int16_t)(sin(2.0 * M_PI * fr * t) * amp * (1.0 - k) * 32767.0);
+                  fwrite(&s, 2, 1, f);
+              }
+              fclose(f);
+          }
+
+          int main(void) {
+              make_tone("sounds/frostbite.wav", 170, 95, 0.30, 0.42);
+              make_tone("sounds/zombie.wav", 130, 85, 0.32, 0.40);
+              make_tone("sounds/skeleton.wav", 520, 300, 0.20, 0.35);
+              make_tone("sounds/villager.wav", 260, 350, 0.24, 0.35);
+              make_tone("sounds/ice_crack.wav", 720, 220, 0.14, 0.40);
+              make_tone("sounds/sword_hit.wav", 430, 140, 0.14, 0.45);
+              make_tone("sounds/block_break.wav", 210, 80, 0.12, 0.40);
+              return 0;
+          }
+          '@
+          Set-Content -Path "src/gen_sounds.c" -Value $wavSrc -Encoding UTF8
+
+          $gameSrc = @'
+          #include <windows.h>
+          #include <mmsystem.h>
+          #include <gl/gl.h>
+          #include <gl/glu.h>
+          #include <stdio.h>
+          #include <stdint.h>
+          #include <string.h>
+          #include <time.h>
+          #include <math.h>
+
+          #ifndef M_PI
+          #define M_PI 3.14159265358979323846
+          #endif
+
+          #define W 40
+          #define D 40
+          #define HMAX 10
+          #define BLOCK_CATALOG_SIZE 4096
+          #define MOB_CATALOG_SIZE 4096
+          #define ACTIVE_MOBS_MAX 16
+
+          typedef struct {
+              uint16_t id;
+              float r, g, b;
+              uint8_t is_ice_26_4;
+          } iNeoBlockDef;
+
+          typedef struct {
+              uint16_t id;
+              uint8_t archetype; /* 0=Villager, 1=Zombie, 2=Skeleton, 3=Frostbite 26.4 */
+              float r, g, b;
+          } iNeoMobDef;
+
+          typedef struct {
+              uint16_t mob_id;
+              uint8_t archetype;
+              float x, y, z;
+              int hp;
+              float sound_cd;
+              float sun_timer;
+              int alive;
+          } iNeoActiveMob;
+
+          typedef struct {
+              uint32_t seed;
+              int step;
+              int is_day;
+              float day_cycle;
+              uint16_t world[W][HMAX][D];
+              iNeoBlockDef block_db[BLOCK_CATALOG_SIZE];
+              iNeoMobDef mob_db[MOB_CATALOG_SIZE];
+              iNeoActiveMob mobs[ACTIVE_MOBS_MAX];
+              int mob_cnt;
+              int found_village;
+              int found_tower;
+              int found_temple;
+              int found_portal;
+              int found_ice_cave;
+              const char* swords[5];
+              int sword_tier;
+              float px, py, pz, yaw, pitch;
+              float ice_bx, ice_by, ice_bz;
+              int ice_b_active;
+              int broken_cnt;
+              int placed_cnt;
+          } iNeoUltimateGame;
+
+          static iNeoUltimateGame g_u;
           static HDC g_hdc = NULL;
           static HGLRC g_hrc = NULL;
-          static int g_running = 1;
-          static POINT g_prev_pt = {0, 0};
-          static int g_pt_ready = 0;
+          static int g_run = 1;
+          static POINT g_prev = {0, 0};
+          static int g_has_prev = 0;
 
-          static void draw_cube(float x, float y, float z, float sx, float sy, float sz, float r, float g, float b) {
-              float hx = sx * 0.5f, hy = sy * 0.5f, hz = sz * 0.5f;
-              glColor3f(r, g, b);
-              glBegin(GL_QUADS);
-              glVertex3f(x - hx, y + hy, z - hz);
-              glVertex3f(x - hx, y + hy, z + hz);
-              glVertex3f(x + hx, y + hy, z + hz);
-              glVertex3f(x + hx, y + hy, z - hz);
-
-              glVertex3f(x - hx, y - hy, z - hz);
-              glVertex3f(x + hx, y - hy, z - hz);
-              glVertex3f(x + hx, y - hy, z + hz);
-              glVertex3f(x - hx, y - hy, z + hz);
-
-              glColor3f(r * 0.85f, g * 0.85f, b * 0.85f);
-              glVertex3f(x - hx, y - hy, z + hz);
-              glVertex3f(x + hx, y - hy, z + hz);
-              glVertex3f(x + hx, y + hy, z + hz);
-              glVertex3f(x - hx, y + hy, z + hz);
-
-              glVertex3f(x - hx, y - hy, z - hz);
-              glVertex3f(x - hx, y + hy, z - hz);
-              glVertex3f(x + hx, y + hy, z - hz);
-              glVertex3f(x + hx, y - hy, z - hz);
-
-              glColor3f(r * 0.74f, g * 0.74f, b * 0.74f);
-              glVertex3f(x - hx, y - hy, z - hz);
-              glVertex3f(x - hx, y - hy, z + hz);
-              glVertex3f(x - hx, y + hy, z + hz);
-              glVertex3f(x - hx, y + hy, z - hz);
-
-              glVertex3f(x + hx, y - hy, z - hz);
-              glVertex3f(x + hx, y + hy, z - hz);
-              glVertex3f(x + hx, y + hy, z + hz);
-              glVertex3f(x + hx, y - hy, z + hz);
-              glEnd();
+          static void sfx_play(const char* rel) {
+              PlaySoundA(rel, NULL, SND_FILENAME | SND_ASYNC | SND_NODEFAULT);
           }
 
-          static void block_color(uint8_t b, float* r, float* g, float* bl) {
-              switch (b) {
-                  case BLK_GRASS:     *r = 0.26f; *g = 0.72f; *bl = 0.25f; break;
-                  case BLK_DIRT:      *r = 0.50f; *g = 0.34f; *bl = 0.21f; break;
-                  case BLK_STONE:     *r = 0.54f; *g = 0.54f; *bl = 0.58f; break;
-                  case BLK_WOOD:      *r = 0.72f; *g = 0.52f; *bl = 0.28f; break;
-                  case BLK_ROOF:      *r = 0.62f; *g = 0.24f; *bl = 0.18f; break;
-                  case BLK_SANDSTONE: *r = 0.85f; *g = 0.74f; *bl = 0.42f; break;
-                  case BLK_OBSIDIAN:  *r = 0.16f; *g = 0.12f; *bl = 0.24f; break;
-                  case BLK_PORTAL:    *r = 0.60f; *g = 0.18f; *bl = 0.88f; break;
-                  default:            *r = 1.0f;  *g = 1.0f;  *bl = 1.0f;  break;
-              }
+          static uint32_t h32(uint32_t x) {
+              x += 0x9e3779b9u;
+              x = (x ^ (x >> 16)) * 0x85ebca6bu;
+              x = (x ^ (x >> 13)) * 0xc2b2ae35u;
+              return x ^ (x >> 16);
           }
 
-          static void refresh_window_title(HWND hwnd) {
-              char title[300];
-              snprintf(title, sizeof(title),
-                       "%s | Seed:%u | %s | V:%d T:%d M:%d P:%d | [N:New Seed F:Hit F5:Save]",
-                       INEOCRAFT_TITLE, g_game.seed, g_game.swords[g_game.selected_sword].name,
-                       g_game.found_village, g_game.found_tower, g_game.found_temple, g_game.found_portal);
-              SetWindowTextA(hwnd, title);
+          static uint32_t chash(uint32_t seed, int x, int z, uint32_t salt) {
+              return h32(seed ^ (uint32_t)(x * 374761393u) ^ (uint32_t)(z * 668265263u) ^ salt);
           }
 
-          static void target_block_coords(int* tx, int* ty, int* tz, int place_mode) {
-              float yr = g_game.yaw * (float)(M_PI / 180.0);
-              float pr = g_game.pitch * (float)(M_PI / 180.0);
-              float dx = sinf(yr) * cosf(pr);
-              float dy = sinf(pr);
-              float dz = -cosf(yr) * cosf(pr);
-
-              float dist = place_mode ? 2.5f : 3.5f;
-              *tx = (int)floorf(g_game.px + dx * dist);
-              *ty = (int)floorf(g_game.py + dy * dist);
-              *tz = (int)floorf(g_game.pz + dz * dist);
-          }
-
-          static void poll_controls(HWND hwnd) {
-              float spd = 0.25f;
-              float yr = g_game.yaw * (float)(M_PI / 180.0);
-              float fx = sinf(yr), fz = -cosf(yr);
-              float rx = cosf(yr), rz = sinf(yr);
-
-              if (GetAsyncKeyState('W') & 0x8000) { g_game.px += fx * spd; g_game.pz += fz * spd; }
-              if (GetAsyncKeyState('S') & 0x8000) { g_game.px -= fx * spd; g_game.pz -= fz * spd; }
-              if (GetAsyncKeyState('A') & 0x8000) { g_game.px -= rx * spd; g_game.pz -= rz * spd; }
-              if (GetAsyncKeyState('D') & 0x8000) { g_game.px += rx * spd; g_game.pz += rz * spd; }
-              if (GetAsyncKeyState(VK_SPACE) & 0x8000) { g_game.py += 0.24f; }
-              if (GetAsyncKeyState(VK_SHIFT) & 0x8000) { g_game.py -= 0.24f; }
-
-              for (int k = 0; k < 5; k++) {
-                  if (GetAsyncKeyState('1' + k) & 0x8000) {
-                      g_game.selected_sword = k;
-                      refresh_window_title(hwnd);
+          static void init_ultimate_registries(void) {
+              g_u.block_db[0].id = 0;
+              for (int i = 1; i < BLOCK_CATALOG_SIZE; i++) {
+                  uint32_t v = h32((uint32_t)i * 0x45d9f3bu);
+                  g_u.block_db[i].id = (uint16_t)i;
+                  if (i == 1) { g_u.block_db[i].r = 0.24f; g_u.block_db[i].g = 0.72f; g_u.block_db[i].b = 0.26f; g_u.block_db[i].is_ice_26_4 = 0; }
+                  else if (i == 2) { g_u.block_db[i].r = 0.50f; g_u.block_db[i].g = 0.34f; g_u.block_db[i].b = 0.21f; g_u.block_db[i].is_ice_26_4 = 0; }
+                  else if (i == 3) { g_u.block_db[i].r = 0.54f; g_u.block_db[i].g = 0.54f; g_u.block_db[i].b = 0.58f; g_u.block_db[i].is_ice_26_4 = 0; }
+                  else if (i >= 3600) {
+                      g_u.block_db[i].r = 0.55f + ((v & 0x1Fu) / 100.0f);
+                      g_u.block_db[i].g = 0.85f + (((v >> 5) & 0x0Fu) / 120.0f);
+                      g_u.block_db[i].b = 0.98f;
+                      g_u.block_db[i].is_ice_26_4 = 1;
+                  } else {
+                      g_u.block_db[i].r = 0.22f + ((v & 0x3Fu) / 105.0f);
+                      g_u.block_db[i].g = 0.22f + (((v >> 6) & 0x3Fu) / 105.0f);
+                      g_u.block_db[i].b = 0.22f + (((v >> 12) & 0x3Fu) / 105.0f);
+                      g_u.block_db[i].is_ice_26_4 = 0;
                   }
               }
 
-              static int prev_n = 0, prev_f = 0, prev_s = 0;
-              int now_n = (GetAsyncKeyState('N') & 0x8000) ? 1 : 0;
-              int now_f = (GetAsyncKeyState('F') & 0x8000) ? 1 : 0;
-              int now_s = (GetAsyncKeyState(VK_F5) & 0x8000) ? 1 : 0;
-
-              if (now_n && !prev_n) {
-                  iNeo_GenerateWorld(&g_game, 0u);
-                  refresh_window_title(hwnd);
+              for (int m = 0; m < MOB_CATALOG_SIZE; m++) {
+                  uint32_t mv = h32((uint32_t)(m + 1) * 0x27d4eb2du);
+                  g_u.mob_db[m].id = (uint16_t)(m + 1);
+                  g_u.mob_db[m].archetype = (uint8_t)(m % 4);
+                  g_u.mob_db[m].r = 0.30f + ((mv & 0x3Fu) / 100.0f);
+                  g_u.mob_db[m].g = 0.30f + (((mv >> 6) & 0x3Fu) / 100.0f);
+                  g_u.mob_db[m].b = 0.30f + (((mv >> 12) & 0x3Fu) / 100.0f);
               }
-              if (now_f && !prev_f) {
-                  iNeo_AttackNearbyMob(&g_game);
-              }
-              if (now_s && !prev_s) {
-                  char fname[96];
-                  snprintf(fname, sizeof(fname), "ineocraft_seed_%u.ineo", g_game.seed);
-                  iNeo_SaveWorld(&g_game, fname);
-                  MessageBoxA(hwnd, "World saved successfully!", "iNeoCraft 26.3", MB_OK | MB_ICONINFORMATION);
-              }
-              prev_n = now_n;
-              prev_f = now_f;
-              prev_s = now_s;
           }
 
-          static void render_frame(HWND hwnd) {
-              RECT rc;
-              GetClientRect(hwnd, &rc);
-              int w = rc.right > 1 ? rc.right : 960;
-              int h = rc.bottom > 1 ? rc.bottom : 640;
+          static int top_surface(int x, int z) {
+              if (x < 0 || x >= W || z < 0 || z >= D) return 1;
+              for (int y = HMAX - 1; y >= 0; y--) {
+                  if (g_u.world[x][y][z] != 0) return y + 1;
+              }
+              return 1;
+          }
 
-              glViewport(0, 0, w, h);
-              glClearColor(0.42f, 0.70f, 0.96f, 1.0f);
-              glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+          static void spawn_from_catalog(uint16_t mob_id, float x, float z) {
+              if (g_u.mob_cnt >= ACTIVE_MOBS_MAX) return;
+              const iNeoMobDef* md = &g_u.mob_db[mob_id % MOB_CATALOG_SIZE];
+              int ix = (int)x, iz = (int)z;
+              if (ix < 1) ix = 1; if (ix >= W - 1) ix = W - 2;
+              if (iz < 1) iz = 1; if (iz >= D - 1) iz = D - 2;
+              iNeoActiveMob* am = &g_u.mobs[g_u.mob_cnt++];
+              am->mob_id = md->id;
+              am->archetype = md->archetype;
+              am->x = (float)ix + 0.5f;
+              am->z = (float)iz + 0.5f;
+              am->y = (float)top_surface(ix, iz);
+              am->hp = (md->archetype == 3) ? 24 : 20;
+              am->sound_cd = 1.2f + (float)g_u.mob_cnt * 1.1f;
+              am->sun_timer = 3.5f + (float)(g_u.mob_cnt % 4) * 1.8f;
+              am->alive = 1;
+          }
 
-              glMatrixMode(GL_PROJECTION);
-              glLoadIdentity();
-              gluPerspective(65.0, (double)w / (double)h, 0.1, 140.0);
+          static void build_ultimate_structures(uint32_t s) {
+              g_u.found_village = 0;
+              g_u.found_tower = 0;
+              g_u.found_temple = 0;
+              g_u.found_portal = 0;
+              g_u.found_ice_cave = 0;
 
-              glMatrixMode(GL_MODELVIEW);
-              glLoadIdentity();
+              for (int x = 6; x < W - 6; x += 7) {
+                  for (int z = 6; z < D - 6; z += 7) {
+                      uint32_t r = chash(s, x, z, 0x99AABBCCu) % 100u;
+                      int by = top_surface(x, z);
+                      if (by > 4) by = 4;
 
-              float yr = g_game.yaw * (float)(M_PI / 180.0);
-              float pr = g_game.pitch * (float)(M_PI / 180.0);
-              float lx = g_game.px + sinf(yr) * cosf(pr);
-              float ly = g_game.py + sinf(pr);
-              float lz = g_game.pz - cosf(yr) * cosf(pr);
-
-              gluLookAt(g_game.px, g_game.py, g_game.pz, lx, ly, lz, 0.0f, 1.0f, 0.0f);
-
-              for (int x = 0; x < GAME_W; x++) {
-                  for (int z = 0; z < GAME_D; z++) {
-                      for (int y = 0; y < GAME_MAX_H; y++) {
-                          uint8_t b = g_game.blocks[x][y][z];
-                          if (b == BLK_AIR) continue;
-                          float r, g, bl;
-                          block_color(b, &r, &g, &bl);
-                          draw_cube((float)x + 0.5f, (float)y + 0.5f, (float)z + 0.5f, 1.0f, 1.0f, 1.0f, r, g, bl);
+                      if (r < 22u && !g_u.found_village) {
+                          uint16_t wood_id = (uint16_t)(120 + (chash(s, x, z, 1) % 600));
+                          for (int dx = -1; dx <= 1; dx++)
+                              for (int dz = -1; dz <= 1; dz++)
+                                  g_u.world[x + dx][by][z + dz] = wood_id;
+                          g_u.found_village = 1;
+                          spawn_from_catalog((uint16_t)(s % MOB_CATALOG_SIZE), (float)x + 2.0f, (float)z + 2.0f);
+                      } else if (r >= 22u && r < 42u && !g_u.found_tower) {
+                          uint16_t st_id = (uint16_t)(800 + (chash(s, x, z, 2) % 700));
+                          for (int dx = 0; dx < 2; dx++)
+                              for (int dz = 0; dz < 2; dz++)
+                                  for (int y = by; y < by + 4 && y < HMAX; y++)
+                                      g_u.world[x + dx][y][z + dz] = st_id;
+                          g_u.found_tower = 1;
+                          spawn_from_catalog((uint16_t)((s + 2) % MOB_CATALOG_SIZE), (float)x + 2.2f, (float)z + 1.0f);
+                      } else if (r >= 42u && r < 60u && !g_u.found_temple) {
+                          uint16_t tp_id = (uint16_t)(1600 + (chash(s, x, z, 5) % 500));
+                          for (int dx = -1; dx <= 1; dx++)
+                              for (int dz = -1; dz <= 1; dz++)
+                                  g_u.world[x + dx][by][z + dz] = tp_id;
+                          g_u.found_temple = 1;
+                      } else if (r >= 60u && r < 76u && !g_u.found_portal) {
+                          uint16_t ob_id = (uint16_t)(2200 + (chash(s, x, z, 3) % 600));
+                          for (int dx = 0; dx < 2; dx++)
+                              g_u.world[x + dx][by][z] = ob_id;
+                          g_u.found_portal = 1;
+                          spawn_from_catalog((uint16_t)((s + 1) % MOB_CATALOG_SIZE), (float)x + 1.2f, (float)z + 1.8f);
+                      } else if (r >= 76u && r < 96u && !g_u.found_ice_cave) {
+                          uint16_t ice_id = (uint16_t)(3600 + (chash(s, x, z, 4) % 480));
+                          for (int dx = -1; dx <= 1; dx++)
+                              for (int dz = -1; dz <= 1; dz++)
+                                  g_u.world[x + dx][by][z + dz] = ice_id;
+                          g_u.found_ice_cave = 1;
+                          spawn_from_catalog((uint16_t)(3 + (s % 4) * 4), (float)x + 1.5f, (float)z + 1.5f);
                       }
                   }
               }
 
-              for (int i = 0; i < g_game.mob_count; i++) {
-                  const WorldMob* m = &g_game.mobs[i];
-                  if (!m->alive) continue;
-                  if (m->kind == MOB_VILLAGER) {
-                      draw_cube(m->x, m->y + 0.5f, m->z, 0.65f, 1.0f, 0.45f, 0.48f, 0.26f, 0.14f);
-                      draw_cube(m->x, m->y + 1.25f, m->z, 0.55f, 0.55f, 0.55f, 0.80f, 0.58f, 0.42f);
-                  } else if (m->kind == MOB_ZOMBIE) {
-                      draw_cube(m->x, m->y + 0.5f, m->z, 0.65f, 1.0f, 0.45f, 0.20f, 0.56f, 0.48f);
-                      draw_cube(m->x, m->y + 1.25f, m->z, 0.55f, 0.55f, 0.55f, 0.24f, 0.68f, 0.26f);
-                  } else {
-                      draw_cube(m->x, m->y + 0.5f, m->z, 0.55f, 1.0f, 0.35f, 0.78f, 0.78f, 0.80f);
-                      draw_cube(m->x, m->y + 1.25f, m->z, 0.52f, 0.52f, 0.52f, 0.88f, 0.88f, 0.90f);
+              if (!g_u.found_ice_cave) {
+                  uint16_t ice_id = 3610;
+                  int by = top_surface(20, 20);
+                  if (by > 4) by = 4;
+                  for (int dx = -1; dx <= 1; dx++)
+                      for (int dz = -1; dz <= 1; dz++)
+                          g_u.world[20 + dx][by][20 + dz] = ice_id;
+                  g_u.found_ice_cave = 1;
+                  spawn_from_catalog(3, 21.5f, 21.5f);
+              }
+              spawn_from_catalog(1, 18.0f, 14.0f);
+          }
+
+          static void generate_ultimate_world(uint32_t custom_seed) {
+              g_u.step++;
+              uint32_t now_s = (uint32_t)time(NULL);
+              uint32_t raw = (custom_seed == 0u)
+                  ? (now_s ^ (uint32_t)(g_u.step * 0x27d4eb2du))
+                  : (custom_seed ^ now_s ^ (uint32_t)(g_u.step * 0x165667b1u));
+              g_u.seed = h32(raw);
+
+              memset(g_u.world, 0, sizeof(g_u.world));
+              g_u.mob_cnt = 0;
+              g_u.ice_b_active = 0;
+              g_u.is_day = 1;
+              g_u.day_cycle = 0.0f;
+
+              g_u.swords[0] = "Wooden Sword";
+              g_u.swords[1] = "Stone Sword";
+              g_u.swords[2] = "Iron Sword";
+              g_u.swords[3] = "Diamond Sword";
+              g_u.swords[4] = "Netherite Sword";
+
+              uint32_t s = g_u.seed;
+              for (int x = 0; x < W; x++) {
+                  for (int z = 0; z < D; z++) {
+                      uint32_t hv = chash(s, x, z, 0x13579BDFu);
+                      double wave = sin((double)(x + (int)(s % 29u)) * 0.22) * cos((double)(z + (int)((s >> 5) % 29u)) * 0.22);
+                      int h = 2 + (int)(hv % 2u) + (int)((wave + 1.0) * 1.4);
+                      if (h < 1) h = 1;
+                      if (h > 5) h = 5;
+                      for (int y = 0; y < h; y++) {
+                          if (y == h - 1) g_u.world[x][y][z] = 1;
+                          else if (y == h - 2) g_u.world[x][y][z] = 2;
+                          else g_u.world[x][y][z] = 3;
+                      }
                   }
               }
 
-              /* رسم السيف المختار أمام الكاميرا */
-              float sx = g_game.px + sinf(yr) * 0.85f + cosf(yr) * 0.35f;
-              float sy = g_game.py - 0.28f - g_game.swing_anim * 0.25f;
-              float sz = g_game.pz - cosf(yr) * 0.85f + sinf(yr) * 0.35f;
-              float sr = 0.75f, sg = 0.78f, sb = 0.85f;
-              if (g_game.selected_sword == 0) { sr = 0.65f; sg = 0.44f; sb = 0.22f; }
-              else if (g_game.selected_sword == 3) { sr = 0.22f; sg = 0.82f; sb = 0.86f; }
-              else if (g_game.selected_sword == 4) { sr = 0.25f; sg = 0.18f; sb = 0.26f; }
-              draw_cube(sx, sy, sz, 0.12f, 0.12f, 0.65f, sr, sg, sb);
+              build_ultimate_structures(s);
+
+              g_u.px = 20.0f;
+              g_u.pz = 4.0f;
+              g_u.py = (float)top_surface(20, 4) + 3.5f;
+              g_u.yaw = 0.0f;
+              g_u.pitch = -15.0f;
+              sfx_play("sounds/ice_crack.wav");
+          }
+
+          static void respawn_night_zombies(void) {
+              for (int i = 0; i < g_u.mob_cnt; i++) {
+                  if (g_u.mobs[i].archetype == 1 && !g_u.mobs[i].alive) {
+                      g_u.mobs[i].alive = 1;
+                      g_u.mobs[i].hp = 20;
+                      g_u.mobs[i].sun_timer = 4.0f;
+                  }
+              }
+          }
+
+          static void tick_ultimate(float dt) {
+              static float t = 0.0f;
+              t += dt;
+              int prev_day = g_u.is_day;
+              g_u.day_cycle += dt;
+              if (g_u.day_cycle >= 25.0f) {
+                  g_u.day_cycle = 0.0f;
+                  g_u.is_day = !g_u.is_day;
+              }
+              if (prev_day && !g_u.is_day) {
+                  respawn_night_zombies();
+              }
+
+              for (int i = 0; i < g_u.mob_cnt; i++) {
+                  iNeoActiveMob* am = &g_u.mobs[i];
+                  if (!am->alive) continue;
+
+                  if (g_u.is_day && am->archetype == 1) {
+                      am->sun_timer -= dt;
+                      if (am->sun_timer <= 0.0f) {
+                          am->alive = 0;
+                          sfx_play("sounds/zombie.wav");
+                          continue;
+                      }
+                  }
+
+                  float nx = am->x + cosf(t * 1.1f + (float)i) * 0.02f;
+                  float nz = am->z + sinf(t * 1.1f + (float)i) * 0.02f;
+                  int ix = (int)nx, iz = (int)nz;
+                  if (ix >= 1 && ix < W - 1 && iz >= 1 && iz < D - 1) {
+                      am->x = nx;
+                      am->z = nz;
+                      am->y = (float)top_surface(ix, iz);
+                  }
+
+                  am->sound_cd -= dt;
+                  if (am->sound_cd <= 0.0f) {
+                      am->sound_cd = 6.0f + (float)i * 1.4f;
+                      float dx = am->x - g_u.px;
+                      float dz = am->z - g_u.pz;
+                      if (sqrtf(dx * dx + dz * dz) <= 20.0f) {
+                          if (am->archetype == 3) {
+                              sfx_play("sounds/frostbite.wav");
+                              g_u.ice_bx = am->x; g_u.ice_by = am->y + 1.0f; g_u.ice_bz = am->z;
+                              g_u.ice_b_active = 1;
+                          } else if (am->archetype == 1) {
+                              sfx_play("sounds/zombie.wav");
+                          } else if (am->archetype == 2) {
+                              sfx_play("sounds/skeleton.wav");
+                          } else {
+                              sfx_play("sounds/villager.wav");
+                          }
+                      }
+                  }
+              }
+
+              if (g_u.ice_b_active) {
+                  float dx = g_u.px - g_u.ice_bx;
+                  float dy = (g_u.py - 0.5f) - g_u.ice_by;
+                  float dz = g_u.pz - g_u.ice_bz;
+                  float dist = sqrtf(dx * dx + dy * dy + dz * dz);
+                  if (dist > 0.4f && dist < 24.0f) {
+                      g_u.ice_bx += (dx / dist) * 0.14f;
+                      g_u.ice_by += (dy / dist) * 0.14f;
+                      g_u.ice_bz += (dz / dist) * 0.14f;
+                  } else {
+                      g_u.ice_b_active = 0;
+                  }
+              }
+          }
+
+          static void target_block(int* bx, int* by, int* bz, int place) {
+              float yr = g_u.yaw * (float)(M_PI / 180.0);
+              float pr = g_u.pitch * (float)(M_PI / 180.0);
+              float dx = sinf(yr) * cosf(pr);
+              float dy = sinf(pr);
+              float dz = -cosf(yr) * cosf(pr);
+              float dist = place ? 2.5f : 3.5f;
+              *bx = (int)floorf(g_u.px + dx * dist);
+              *by = (int)floorf(g_u.py + dy * dist);
+              *bz = (int)floorf(g_u.pz + dz * dist);
+          }
+
+          static void break_block(int bx, int by, int bz) {
+              if (bx >= 0 && bx < W && by >= 1 && by < HMAX && bz >= 0 && bz < D) {
+                  if (g_u.world[bx][by][bz] != 0) {
+                      g_u.world[bx][by][bz] = 0;
+                      g_u.broken_cnt++;
+                      sfx_play("sounds/block_break.wav");
+                  }
+              }
+          }
+
+          static void place_block(int bx, int by, int bz) {
+              if (bx >= 0 && bx < W && by >= 0 && by < HMAX && bz >= 0 && bz < D) {
+                  if (g_u.world[bx][by][bz] == 0) {
+                      g_u.world[bx][by][bz] = 3610;
+                      g_u.placed_cnt++;
+                  }
+              }
+          }
+
+          static void attack_action(void) {
+              sfx_play("sounds/sword_hit.wav");
+              int dmg = 4 + g_u.sword_tier;
+              for (int i = 0; i < g_u.mob_cnt; i++) {
+                  iNeoActiveMob* am = &g_u.mobs[i];
+                  if (!am->alive || am->archetype == 0) continue;
+                  float dx = am->x - g_u.px;
+                  float dz = am->z - g_u.pz;
+                  if (sqrtf(dx * dx + dz * dz) <= 5.0f) {
+                      am->hp -= dmg;
+                      if (am->hp <= 0) {
+                          am->hp = 0;
+                          am->alive = 0;
+                          sfx_play("sounds/ice_crack.wav");
+                      }
+                  }
+              }
+          }
+
+          static void save_ultimate_world(void) {
+              char fname[128];
+              snprintf(fname, sizeof(fname), "ineocraft_26_4_ultimate_seed_%u.txt", g_u.seed);
+              FILE* f = fopen(fname, "w");
+              if (!f) return;
+              fprintf(f, "mode=Ultimate World\ngame=iNeoCraft 26.4\nseed=%u\ntime=%s\nsword=%s\nbroken=%d\nplaced=%d\n",
+                      g_u.seed, g_u.is_day ? "DAY" : "NIGHT", g_u.swords[g_u.sword_tier],
+                      g_u.broken_cnt, g_u.placed_cnt);
+              fclose(f);
+              MessageBoxA(NULL, "Saved Ultimate World!", "iNeoCraft 26.4 Ultimate", MB_OK | MB_ICONINFORMATION);
+          }
+
+          static void draw_box(float x, float y, float z, float sx, float sy, float sz, float r, float g, float b) {
+              float hx = sx * 0.5f, hy = sy * 0.5f, hz = sz * 0.5f;
+              glColor3f(r, g, b);
+              glBegin(GL_QUADS);
+              glVertex3f(x-hx,y+hy,z-hz); glVertex3f(x-hx,y+hy,z+hz); glVertex3f(x+hx,y+hy,z+hz); glVertex3f(x+hx,y+hy,z-hz);
+              glVertex3f(x-hx,y-hy,z-hz); glVertex3f(x+hx,y-hy,z-hz); glVertex3f(x+hx,y-hy,z+hz); glVertex3f(x-hx,y-hy,z+hz);
+              glColor3f(r*0.85f,g*0.85f,b*0.85f);
+              glVertex3f(x-hx,y-hy,z+hz); glVertex3f(x+hx,y-hy,z+hz); glVertex3f(x+hx,y+hy,z+hz); glVertex3f(x-hx,y+hy,z+hz);
+              glVertex3f(x-hx,y-hy,z-hz); glVertex3f(x-hx,y+hy,z-hz); glVertex3f(x+hx,y+hy,z-hz); glVertex3f(x+hx,y-hy,z-hz);
+              glColor3f(r*0.74f,g*0.74f,b*0.74f);
+              glVertex3f(x-hx,y-hy,z-hz); glVertex3f(x-hx,y-hy,z+hz); glVertex3f(x-hx,y+hy,z+hz); glVertex3f(x-hx,y+hy,z-hz);
+              glVertex3f(x+hx,y-hy,z-hz); glVertex3f(x+hx,y+hy,z-hz); glVertex3f(x+hx,y+hy,z+hz); glVertex3f(x+hx,y-hy,z+hz);
+              glEnd();
+          }
+
+          static void update_title(HWND hwnd) {
+              char t[360];
+              snprintf(t, sizeof(t),
+                       "iNeoCraft 26.4 ULTIMATE | %s | Seed:%u | %s | V:%d T:%d M:%d P:%d Ice:%d [N:Seed T:Day/Night F:Hit F5:Save]",
+                       g_u.is_day ? "DAY" : "NIGHT", g_u.seed, g_u.swords[g_u.sword_tier],
+                       g_u.found_village, g_u.found_tower, g_u.found_temple, g_u.found_portal, g_u.found_ice_cave);
+              SetWindowTextA(hwnd, t);
+          }
+
+          static void keys_poll(HWND hwnd) {
+              float sp = 0.25f;
+              float yr = g_u.yaw * (float)(M_PI / 180.0);
+              float fx = sinf(yr), fz = -cosf(yr), rx = cosf(yr), rz = sinf(yr);
+              if (GetAsyncKeyState('W') & 0x8000) { g_u.px += fx * sp; g_u.pz += fz * sp; }
+              if (GetAsyncKeyState('S') & 0x8000) { g_u.px -= fx * sp; g_u.pz -= fz * sp; }
+              if (GetAsyncKeyState('A') & 0x8000) { g_u.px -= rx * sp; g_u.pz -= rz * sp; }
+              if (GetAsyncKeyState('D') & 0x8000) { g_u.px += rx * sp; g_u.pz += rz * sp; }
+              if (GetAsyncKeyState(VK_SPACE) & 0x8000) g_u.py += 0.22f;
+              if (GetAsyncKeyState(VK_SHIFT) & 0x8000) g_u.py -= 0.22f;
+
+              for (int k = 0; k < 5; k++) {
+                  if (GetAsyncKeyState('1' + k) & 0x8000) {
+                      g_u.sword_tier = k;
+                      update_title(hwnd);
+                  }
+              }
+
+              static int pn = 0, pf = 0, pt = 0, ps = 0;
+              int nn = (GetAsyncKeyState('N') & 0x8000) ? 1 : 0;
+              int nf = (GetAsyncKeyState('F') & 0x8000) ? 1 : 0;
+              int nt = (GetAsyncKeyState('T') & 0x8000) ? 1 : 0;
+              int ns = (GetAsyncKeyState(VK_F5) & 0x8000) ? 1 : 0;
+
+              if (nn && !pn) { generate_ultimate_world(0u); update_title(hwnd); }
+              if (nf && !pf) { attack_action(); }
+              if (nt && !pt) {
+                  g_u.is_day = !g_u.is_day;
+                  if (!g_u.is_day) respawn_night_zombies();
+                  update_title(hwnd);
+              }
+              if (ns && !ps) { save_ultimate_world(); }
+
+              pn = nn; pf = nf; pt = nt; ps = ns;
+          }
+
+          static void render_scene(HWND hwnd) {
+              RECT rc;
+              GetClientRect(hwnd, &rc);
+              int w = rc.right > 1 ? rc.right : 1024;
+              int h = rc.bottom > 1 ? rc.bottom : 680;
+
+              glViewport(0, 0, w, h);
+              if (g_u.is_day) glClearColor(0.45f, 0.72f, 0.96f, 1.0f);
+              else glClearColor(0.05f, 0.08f, 0.18f, 1.0f);
+              glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+              glMatrixMode(GL_PROJECTION); glLoadIdentity();
+              gluPerspective(65.0, (double)w / (double)h, 0.1, 160.0);
+              glMatrixMode(GL_MODELVIEW); glLoadIdentity();
+
+              float yr = g_u.yaw * (float)(M_PI / 180.0);
+              float pr = g_u.pitch * (float)(M_PI / 180.0);
+              gluLookAt(g_u.px, g_u.py, g_u.pz,
+                        g_u.px + sinf(yr) * cosf(pr),
+                        g_u.py + sinf(pr),
+                        g_u.pz - cosf(yr) * cosf(pr), 0.0f, 1.0f, 0.0f);
+
+              float light = g_u.is_day ? 1.0f : 0.45f;
+              for (int x = 0; x < W; x++) {
+                  for (int z = 0; z < D; z++) {
+                      for (int y = 0; y < HMAX; y++) {
+                          uint16_t bid = g_u.world[x][y][z];
+                          if (bid == 0 || bid >= BLOCK_CATALOG_SIZE) continue;
+                          const iNeoBlockDef* bd = &g_u.block_db[bid];
+                          draw_box((float)x + 0.5f, (float)y + 0.5f, (float)z + 0.5f, 1.0f, 1.0f, 1.0f,
+                                   bd->r * light, bd->g * light, bd->b * light);
+                      }
+                  }
+              }
+
+              for (int i = 0; i < g_u.mob_cnt; i++) {
+                  const iNeoActiveMob* am = &g_u.mobs[i];
+                  if (!am->alive) continue;
+                  const iNeoMobDef* md = &g_u.mob_db[am->mob_id % MOB_CATALOG_SIZE];
+                  draw_box(am->x, am->y + 0.5f, am->z, 0.65f, 1.0f, 0.45f, md->r * light, md->g * light, md->b * light);
+                  draw_box(am->x, am->y + 1.25f, am->z, 0.55f, 0.55f, 0.55f, md->r * 1.1f * light, md->g * 1.1f * light, md->b * 1.1f * light);
+              }
+
+              if (g_u.ice_b_active) {
+                  draw_box(g_u.ice_bx, g_u.ice_by, g_u.ice_bz, 0.32f, 0.32f, 0.32f, 0.35f, 0.92f, 1.00f);
+              }
 
               SwapBuffers(g_hdc);
           }
 
-          static void enable_gl(HWND hwnd) {
-              PIXELFORMATDESCRIPTOR pfd = {0};
-              pfd.nSize = sizeof(pfd);
-              pfd.nVersion = 1;
-              pfd.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER;
-              pfd.iPixelType = PFD_TYPE_RGBA;
-              pfd.cColorBits = 24;
-              pfd.cDepthBits = 16;
-              pfd.iLayerType = PFD_MAIN_PLANE;
+          LRESULT CALLBACK UltimateProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+              if (msg == WM_CREATE) {
+                  PIXELFORMATDESCRIPTOR pfd = {sizeof(pfd),1,PFD_DRAW_TO_WINDOW|PFD_SUPPORT_OPENGL|PFD_DOUBLEBUFFER,PFD_TYPE_RGBA,24,0,0,0,0,0,0,0,0,0,0,0,0,16,0,0,PFD_MAIN_PLANE,0,0,0,0};
+                  g_hdc = GetDC(hwnd);
+                  SetPixelFormat(g_hdc, ChoosePixelFormat(g_hdc, &pfd), &pfd);
+                  g_hrc = wglCreateContext(g_hdc);
+                  wglMakeCurrent(g_hdc, g_hrc);
+                  glEnable(GL_DEPTH_TEST);
 
-              g_hdc = GetDC(hwnd);
-              int pf = ChoosePixelFormat(g_hdc, &pfd);
-              SetPixelFormat(g_hdc, pf, &pfd);
-              g_hrc = wglCreateContext(g_hdc);
-              wglMakeCurrent(g_hdc, g_hrc);
-              glEnable(GL_DEPTH_TEST);
-          }
-
-          LRESULT CALLBACK GameMainProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
-              switch (msg) {
-                  case WM_CREATE:
-                      enable_gl(hwnd);
-                      refresh_window_title(hwnd);
-                      break;
-                  case WM_LBUTTONDOWN: {
-                      int bx, by, bz;
-                      target_block_coords(&bx, &by, &bz, 0);
-                      iNeo_BreakBlockAt(&g_game, bx, by, bz);
-                      break;
+                  init_ultimate_registries();
+                  generate_ultimate_world(0u);
+                  update_title(hwnd);
+              } else if (msg == WM_LBUTTONDOWN) {
+                  int bx, by, bz;
+                  target_block(&bx, &by, &bz, 0);
+                  break_block(bx, by, bz);
+              } else if (msg == WM_RBUTTONDOWN) {
+                  int bx, by, bz;
+                  target_block(&bx, &by, &bz, 1);
+                  place_block(bx, by, bz);
+              } else if (msg == WM_MOUSEMOVE) {
+                  int mx = LOWORD(lp), my = HIWORD(lp);
+                  if (g_has_prev && (wp & MK_LBUTTON)) {
+                      g_u.yaw += (mx - g_prev.x) * 0.35f;
+                      g_u.pitch -= (my - g_prev.y) * 0.35f;
+                      if (g_u.pitch > 85.0f) g_u.pitch = 85.0f;
+                      if (g_u.pitch < -85.0f) g_u.pitch = -85.0f;
                   }
-                  case WM_RBUTTONDOWN: {
-                      int bx, by, bz;
-                      target_block_coords(&bx, &by, &bz, 1);
-                      iNeo_PlaceBlockAt(&g_game, bx, by, bz, BLK_WOOD);
-                      break;
-                  }
-                  case WM_MOUSEMOVE: {
-                      int mx = LOWORD(lParam), my = HIWORD(lParam);
-                      if (g_pt_ready && (wParam & MK_LBUTTON)) {
-                          g_game.yaw += (float)(mx - g_prev_pt.x) * 0.35f;
-                          g_game.pitch -= (float)(my - g_prev_pt.y) * 0.35f;
-                          if (g_game.pitch > 85.0f) g_game.pitch = 85.0f;
-                          if (g_game.pitch < -85.0f) g_game.pitch = -85.0f;
-                      }
-                      g_prev_pt.x = mx;
-                      g_prev_pt.y = my;
-                      g_pt_ready = 1;
-                      break;
-                  }
-                  case WM_DESTROY:
-                      g_running = 0;
-                      if (g_hrc) {
-                          wglMakeCurrent(NULL, NULL);
-                          wglDeleteContext(g_hrc);
-                      }
-                      if (g_hdc) ReleaseDC(hwnd, g_hdc);
-                      PostQuitMessage(0);
-                      break;
-                  default:
-                      return DefWindowProcA(hwnd, msg, wParam, lParam);
+                  g_prev.x = mx; g_prev.y = my; g_has_prev = 1;
+              } else if (msg == WM_DESTROY) {
+                  g_run = 0;
+                  if (g_hrc) { wglMakeCurrent(NULL, NULL); wglDeleteContext(g_hrc); }
+                  if (g_hdc) ReleaseDC(hwnd, g_hdc);
+                  PostQuitMessage(0);
+              } else {
+                  return DefWindowProcA(hwnd, msg, wp, lp);
               }
               return 0;
           }
 
-          int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine, int nCmdShow) {
-              (void)hPrevInstance;
-              (void)lpCmdLine;
-              memset(&g_game, 0, sizeof(g_game));
-              iNeo_GenerateWorld(&g_game, 0u);
-
+          int WINAPI WinMain(HINSTANCE hi, HINSTANCE hp, LPSTR cl, int ns) {
+              (void)hi; (void)hp; (void)cl;
+              memset(&g_u, 0, sizeof(g_u));
               WNDCLASSA wc = {0};
-              wc.lpfnWndProc = GameMainProc;
-              wc.hInstance = hInstance;
-              wc.lpszClassName = "iNeoCraftCompleteGameClass";
+              wc.lpfnWndProc = UltimateProc;
+              wc.hInstance = hi;
+              wc.lpszClassName = "iNeoCraftUltimate264";
               wc.hCursor = LoadCursorA(NULL, IDC_ARROW);
               RegisterClassA(&wc);
 
-              HWND hwnd = CreateWindowExA(0, wc.lpszClassName, INEOCRAFT_TITLE,
+              HWND hwnd = CreateWindowExA(0, wc.lpszClassName, "iNeoCraft 26.4 ULTIMATE",
                                           WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-                                          CW_USEDEFAULT, CW_USEDEFAULT, 980, 640,
-                                          NULL, NULL, hInstance, NULL);
-              ShowWindow(hwnd, nCmdShow);
+                                          CW_USEDEFAULT, CW_USEDEFAULT, 1024, 680,
+                                          NULL, NULL, hi, NULL);
+              ShowWindow(hwnd, ns);
 
-              MSG msg;
-              while (g_running) {
-                  while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) {
-                      if (msg.message == WM_QUIT) g_running = 0;
-                      TranslateMessage(&msg);
-                      DispatchMessageA(&msg);
+              MSG m;
+              while (g_run) {
+                  while (PeekMessageA(&m, NULL, 0, 0, PM_REMOVE)) {
+                      if (m.message == WM_QUIT) g_run = 0;
+                      TranslateMessage(&m);
+                      DispatchMessageA(&m);
                   }
-                  poll_controls(hwnd);
-                  iNeo_UpdateWorld(&g_game, 0.016f);
-                  render_frame(hwnd);
+                  keys_poll(hwnd);
+                  tick_ultimate(0.016f);
+                  render_scene(hwnd);
                   Sleep(16);
               }
               return 0;
           }
           '@
-          Set-Content -Path "src/main_complete.c" -Value $mainSrc -Encoding UTF8
+          Set-Content -Path "src/ultimate_26_4.c" -Value $gameSrc -Encoding UTF8
 
-      - name: Install MinGW-w64
+      - name: Compile WAV sounds and standalone iNeoCraft_26_4_Ultimate.exe
         run: |
           choco install mingw --no-progress -y
           echo "C:\ProgramData\mingw64\bin" >> $GITHUB_PATH
-
-      - name: Compile standalone iNeoCraft_26_3.exe
-        run: |
-          gcc -O2 -mwindows -Isrc src/ineocraft_game.c src/main_complete.c -o iNeoCraft_26_3.exe -static -lopengl32 -lglu32 -lgdi32 -luser32
+          gcc -O2 src/gen_sounds.c -o gen_sounds.exe -lm
+          .\gen_sounds.exe
+          gcc -O2 -mwindows src/ultimate_26_4.c -o iNeoCraft_26_4_Ultimate.exe -static -lopengl32 -lglu32 -lgdi32 -luser32 -lwinmm
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: iNeoCraft-26.3-Complete-EXE
-          path: iNeoCraft_26_3.exe
+          name: iNeoCraft-26.4-Ultimate-EXE
+          path: |
+            iNeoCraft_26_4_Ultimate.exe
+            sounds
