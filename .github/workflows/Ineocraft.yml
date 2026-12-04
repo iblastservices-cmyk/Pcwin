@@ -1,4 +1,4 @@
-name: Build Standalone iNeoCraft EXE
+name: Build Complete iNeoCraft 26.3 Game EXE
 
 on:
   push:
@@ -8,285 +8,677 @@ on:
   workflow_dispatch:
 
 jobs:
-  build-single-exe:
+  build-complete-game:
     runs-on: windows-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Create standalone iNeoCraft C sources
+      - name: Write complete iNeoCraft 26.3 C game sources
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path "src" | Out-Null
 
           $header = @'
-          #ifndef INEOCRAFT_EXT_H
-          #define INEOCRAFT_EXT_H
+          #ifndef INEOCRAFT_GAME_H
+          #define INEOCRAFT_GAME_H
 
           #include <stdint.h>
 
-          #define INEOCRAFT_TITLE "iNeoCraft 26.3 Standalone"
+          #define INEOCRAFT_TITLE "iNeoCraft 26.3 - Complete"
           #define INEOCRAFT_VERSION "26.3"
-          #define INEOCRAFT_MAX_ENTITIES 64
-          #define INEOCRAFT_MAX_SWORDS 16
-          #define INEOCRAFT_MAX_WORLDS 16
+          #define INEOCRAFT_VRAM_MB 64
+          #define INEOCRAFT_LAN_PORT 25565
+          #define GAME_W 32
+          #define GAME_D 32
+          #define GAME_MAX_H 8
+          #define MAX_MOBS 8
 
           typedef enum {
-              ENTITY_VILLAGER = 1,
-              ENTITY_ZOMBIE = 2,
-              ENTITY_SKELETON = 3,
-              ENTITY_IRON_GOLEM = 4
-          } iNeoEntityType;
+              BLK_AIR = 0,
+              BLK_GRASS = 1,
+              BLK_DIRT = 2,
+              BLK_STONE = 3,
+              BLK_WOOD = 4,
+              BLK_ROOF = 5,
+              BLK_SANDSTONE = 6,
+              BLK_OBSIDIAN = 7,
+              BLK_PORTAL = 8
+          } BlockType;
 
           typedef enum {
-              DIM_OVERWORLD = 0,
-              DIM_NETHER = 1,
-              DIM_END = 2
-          } iNeoDimension;
+              STRUCT_NONE = 0,
+              STRUCT_VILLAGE = 1,
+              STRUCT_OUTPOST_TOWER = 2,
+              STRUCT_TEMPLE = 3,
+              STRUCT_RUINED_PORTAL = 4
+          } StructType;
+
+          typedef enum {
+              MOB_VILLAGER = 0,
+              MOB_ZOMBIE = 1,
+              MOB_SKELETON = 2
+          } MobKind;
 
           typedef struct {
-              int id;
               const char* name;
               int damage;
-              int durability;
-          } iNeoSword;
+          } SwordItem;
 
           typedef struct {
-              int id;
-              iNeoEntityType type;
+              MobKind kind;
               const char* name;
+              float x, y, z;
               int hp;
-              float x;
-              float y;
-              float z;
-              int active;
-          } iNeoEntity;
+              int alive;
+          } WorldMob;
 
           typedef struct {
-              char name[48];
               uint32_t seed;
-              iNeoDimension dimension;
-              int has_village;
-          } iNeoWorld;
+              int world_step;
+              uint8_t blocks[GAME_W][GAME_MAX_H][GAME_D];
+              uint8_t struct_grid[GAME_W][GAME_D];
+              int found_village;
+              int found_tower;
+              int found_temple;
+              int found_portal;
+              WorldMob mobs[MAX_MOBS];
+              int mob_count;
+              SwordItem swords[5];
+              int selected_sword;
+              int player_hp;
+              float px, py, pz;
+              float yaw, pitch;
+              float swing_anim;
+              int placed_count;
+              int broken_count;
+          } iNeoCompleteGame;
 
-          typedef struct {
-              char title[64];
-              char version[16];
-              int vram_mb;
-              int lan_port;
-              int max_lan_players;
-              uint32_t last_seed;
-              int sword_count;
-              int entity_count;
-              int world_count;
-              iNeoSword swords[INEOCRAFT_MAX_SWORDS];
-              iNeoEntity entities[INEOCRAFT_MAX_ENTITIES];
-              iNeoWorld worlds[INEOCRAFT_MAX_WORLDS];
-          } iNeoState;
-
-          void iNeo_Init(iNeoState* st);
-          uint32_t iNeo_NextSeed(uint32_t input_seed);
-          int iNeo_AddSword(iNeoState* st, const char* name, int damage, int durability);
-          int iNeo_SpawnEntity(iNeoState* st, iNeoEntityType type, const char* name, int hp, float x, float y, float z);
-          int iNeo_CreateWorld(iNeoState* st, const char* name, uint32_t input_seed, iNeoDimension dim, int has_village);
-          void iNeo_SaveWorldFile(const iNeoState* st, int world_index, const char* path);
+          uint32_t iNeo_NextSeed(uint32_t input_seed, int step);
+          void iNeo_GenerateWorld(iNeoCompleteGame* g, uint32_t input_seed);
+          void iNeo_UpdateWorld(iNeoCompleteGame* g, float dt);
+          void iNeo_BreakBlockAt(iNeoCompleteGame* g, int bx, int by, int bz);
+          void iNeo_PlaceBlockAt(iNeoCompleteGame* g, int bx, int by, int bz, BlockType btype);
+          void iNeo_AttackNearbyMob(iNeoCompleteGame* g);
+          void iNeo_SaveWorld(const iNeoCompleteGame* g, const char* path);
 
           #endif
           '@
-          Set-Content -Path "src/ineocraft_ext.h" -Value $header -Encoding UTF8
+          Set-Content -Path "src/ineocraft_game.h" -Value $header -Encoding UTF8
 
-          $extSrc = @'
-          #include "ineocraft_ext.h"
+          $logic = @'
+          #include "ineocraft_game.h"
           #include <stdio.h>
           #include <string.h>
           #include <time.h>
+          #include <math.h>
 
-          static uint32_t splitmix32(uint32_t x) {
+          static uint32_t mix32(uint32_t x) {
               x += 0x9e3779b9u;
               x = (x ^ (x >> 16)) * 0x85ebca6bu;
               x = (x ^ (x >> 13)) * 0xc2b2ae35u;
               return x ^ (x >> 16);
           }
 
-          uint32_t iNeo_NextSeed(uint32_t input_seed) {
-              static uint32_t seq = 1u;
-              seq++;
-              uint32_t t = (uint32_t)time(NULL);
-              uint32_t mixed = (input_seed == 0u)
-                  ? (t ^ (seq * 0x27d4eb2du))
-                  : (input_seed ^ t ^ (seq * 0x165667b1u));
-              return splitmix32(mixed);
+          static uint32_t pos_hash(uint32_t seed, int x, int z, uint32_t salt) {
+              return mix32(seed ^ (uint32_t)(x * 374761393u) ^ (uint32_t)(z * 668265263u) ^ salt);
           }
 
-          int iNeo_AddSword(iNeoState* st, const char* name, int damage, int durability) {
-              if (!st || st->sword_count >= INEOCRAFT_MAX_SWORDS) return -1;
-              int idx = st->sword_count++;
-              st->swords[idx].id = idx + 1;
-              st->swords[idx].name = name;
-              st->swords[idx].damage = damage;
-              st->swords[idx].durability = durability;
-              return idx;
+          uint32_t iNeo_NextSeed(uint32_t input_seed, int step) {
+              uint32_t now_s = (uint32_t)time(NULL);
+              uint32_t s = (uint32_t)(step <= 0 ? 1 : step);
+              uint32_t raw = (input_seed == 0u)
+                  ? (now_s ^ (s * 0x27d4eb2du))
+                  : (input_seed ^ now_s ^ (s * 0x165667b1u));
+              return mix32(raw);
           }
 
-          int iNeo_SpawnEntity(iNeoState* st, iNeoEntityType type, const char* name, int hp, float x, float y, float z) {
-              if (!st || st->entity_count >= INEOCRAFT_MAX_ENTITIES) return -1;
-              int idx = st->entity_count++;
-              st->entities[idx].id = idx + 1;
-              st->entities[idx].type = type;
-              st->entities[idx].name = name;
-              st->entities[idx].hp = hp;
-              st->entities[idx].x = x;
-              st->entities[idx].y = y;
-              st->entities[idx].z = z;
-              st->entities[idx].active = 1;
-              return idx;
+          static int surface_y_at(const iNeoCompleteGame* g, int x, int z) {
+              if (x < 0 || x >= GAME_W || z < 0 || z >= GAME_D) return 1;
+              for (int y = GAME_MAX_H - 1; y >= 0; y--) {
+                  if (g->blocks[x][y][z] != BLK_AIR) return y + 1;
+              }
+              return 1;
           }
 
-          int iNeo_CreateWorld(iNeoState* st, const char* name, uint32_t input_seed, iNeoDimension dim, int has_village) {
-              if (!st || st->world_count >= INEOCRAFT_MAX_WORLDS) return -1;
-              int idx = st->world_count++;
-              snprintf(st->worlds[idx].name, sizeof(st->worlds[idx].name), "%s", (name && name[0]) ? name : "iNeoWorld");
-              st->worlds[idx].seed = iNeo_NextSeed(input_seed);
-              st->worlds[idx].dimension = dim;
-              st->worlds[idx].has_village = has_village;
-              st->last_seed = st->worlds[idx].seed;
-              return idx;
+          static void add_mob(iNeoCompleteGame* g, MobKind kind, const char* name, float x, float z, int hp) {
+              if (g->mob_count >= MAX_MOBS) return;
+              int ix = (int)x, iz = (int)z;
+              if (ix < 1) ix = 1;
+              if (ix >= GAME_W - 1) ix = GAME_W - 2;
+              if (iz < 1) iz = 1;
+              if (iz >= GAME_D - 1) iz = GAME_D - 2;
+              float sy = (float)surface_y_at(g, ix, iz);
+              WorldMob* m = &g->mobs[g->mob_count++];
+              m->kind = kind;
+              m->name = name;
+              m->x = (float)ix + 0.5f;
+              m->y = sy;
+              m->z = (float)iz + 0.5f;
+              m->hp = hp;
+              m->alive = 1;
           }
 
-          void iNeo_Init(iNeoState* st) {
-              if (!st) return;
-              memset(st, 0, sizeof(*st));
-              snprintf(st->title, sizeof(st->title), "%s", INEOCRAFT_TITLE);
-              snprintf(st->version, sizeof(st->version), "%s", INEOCRAFT_VERSION);
-              st->vram_mb = 64;
-              st->lan_port = 25565;
-              st->max_lan_players = 8;
-
-              iNeo_AddSword(st, "Wooden Sword", 4, 59);
-              iNeo_AddSword(st, "Stone Sword", 5, 131);
-              iNeo_AddSword(st, "Iron Sword", 6, 250);
-              iNeo_AddSword(st, "Diamond Sword", 7, 1561);
-              iNeo_AddSword(st, "Netherite Sword", 8, 2031);
-
-              iNeo_SpawnEntity(st, ENTITY_VILLAGER, "Villager", 20, 12.0f, 64.0f, 12.0f);
-              iNeo_SpawnEntity(st, ENTITY_ZOMBIE, "Zombie", 20, 26.0f, 64.0f, 20.0f);
-              iNeo_SpawnEntity(st, ENTITY_SKELETON, "Skeleton", 20, 30.0f, 64.0f, 15.0f);
-              iNeo_SpawnEntity(st, ENTITY_IRON_GOLEM, "Iron Golem", 100, 16.0f, 64.0f, 16.0f);
-
-              iNeo_CreateWorld(st, "Overworld", 0u, DIM_OVERWORLD, 1);
-              iNeo_CreateWorld(st, "Nether", 0u, DIM_NETHER, 0);
-              iNeo_CreateWorld(st, "TheEnd", 0u, DIM_END, 0);
+          static void build_village(iNeoCompleteGame* g, int cx, int cz) {
+              int base_y = surface_y_at(g, cx, cz);
+              if (base_y > 4) base_y = 4;
+              for (int dx = -1; dx <= 1; dx++) {
+                  for (int dz = -1; dz <= 1; dz++) {
+                      int x = cx + dx, z = cz + dz;
+                      if (x > 1 && x < GAME_W - 2 && z > 1 && z < GAME_D - 2) {
+                          for (int y = 0; y < base_y; y++) {
+                              g->blocks[x][y][z] = (y == base_y - 1) ? BLK_GRASS : BLK_DIRT;
+                          }
+                          for (int y = base_y; y < GAME_MAX_H; y++) g->blocks[x][y][z] = BLK_AIR;
+                          g->blocks[x][base_y][z] = BLK_WOOD;
+                          g->blocks[x][base_y + 1][z] = BLK_ROOF;
+                          g->struct_grid[x][z] = (uint8_t)STRUCT_VILLAGE;
+                      }
+                  }
+              }
+              g->found_village = 1;
+              add_mob(g, MOB_VILLAGER, "Villager", (float)cx + 2.0f, (float)cz + 2.0f, 20);
           }
 
-          void iNeo_SaveWorldFile(const iNeoState* st, int world_index, const char* path) {
-              if (!st || !path || world_index < 0 || world_index >= st->world_count) return;
+          static void build_outpost_tower(iNeoCompleteGame* g, int cx, int cz) {
+              int base_y = surface_y_at(g, cx, cz);
+              if (base_y > 3) base_y = 3;
+              for (int dx = 0; dx < 2; dx++) {
+                  for (int dz = 0; dz < 2; dz++) {
+                      int x = cx + dx, z = cz + dz;
+                      if (x > 1 && x < GAME_W - 2 && z > 1 && z < GAME_D - 2) {
+                          for (int y = base_y; y < base_y + 3 && y < GAME_MAX_H; y++) {
+                              g->blocks[x][y][z] = BLK_STONE;
+                          }
+                          if (base_y + 3 < GAME_MAX_H) g->blocks[x][base_y + 3][z] = BLK_ROOF;
+                          g->struct_grid[x][z] = (uint8_t)STRUCT_OUTPOST_TOWER;
+                      }
+                  }
+              }
+              g->found_tower = 1;
+              add_mob(g, MOB_SKELETON, "Skeleton", (float)cx + 2.2f, (float)cz + 1.0f, 20);
+          }
+
+          static void build_temple(iNeoCompleteGame* g, int cx, int cz) {
+              int base_y = surface_y_at(g, cx, cz);
+              if (base_y > 4) base_y = 4;
+              for (int dx = -1; dx <= 1; dx++) {
+                  for (int dz = -1; dz <= 1; dz++) {
+                      int x = cx + dx, z = cz + dz;
+                      if (x > 1 && x < GAME_W - 2 && z > 1 && z < GAME_D - 2) {
+                          g->blocks[x][base_y][z] = BLK_SANDSTONE;
+                          g->blocks[x][base_y + 1][z] = BLK_SANDSTONE;
+                          g->struct_grid[x][z] = (uint8_t)STRUCT_TEMPLE;
+                      }
+                  }
+              }
+              g->found_temple = 1;
+          }
+
+          static void build_ruined_portal(iNeoCompleteGame* g, int cx, int cz) {
+              int base_y = surface_y_at(g, cx, cz);
+              if (base_y > 4) base_y = 4;
+              for (int dx = 0; dx < 2; dx++) {
+                  int x = cx + dx;
+                  if (x > 1 && x < GAME_W - 2 && cz > 1 && cz < GAME_D - 2) {
+                      g->blocks[x][base_y][cz] = BLK_OBSIDIAN;
+                      g->blocks[x][base_y + 1][cz] = BLK_PORTAL;
+                      g->struct_grid[x][cz] = (uint8_t)STRUCT_RUINED_PORTAL;
+                  }
+              }
+              g->found_portal = 1;
+              add_mob(g, MOB_ZOMBIE, "Zombie", (float)cx + 1.5f, (float)cz + 2.0f, 20);
+          }
+
+          void iNeo_GenerateWorld(iNeoCompleteGame* g, uint32_t input_seed) {
+              if (!g) return;
+              g->world_step++;
+              g->seed = iNeo_NextSeed(input_seed, g->world_step);
+              memset(g->blocks, 0, sizeof(g->blocks));
+              memset(g->struct_grid, 0, sizeof(g->struct_grid));
+              g->mob_count = 0;
+              g->found_village = 0;
+              g->found_tower = 0;
+              g->found_temple = 0;
+              g->found_portal = 0;
+              g->player_hp = 20;
+              g->swing_anim = 0.0f;
+
+              g->swords[0].name = "Wooden Sword";    g->swords[0].damage = 4;
+              g->swords[1].name = "Stone Sword";     g->swords[1].damage = 5;
+              g->swords[2].name = "Iron Sword";      g->swords[2].damage = 6;
+              g->swords[3].name = "Diamond Sword";   g->swords[3].damage = 7;
+              g->swords[4].name = "Netherite Sword"; g->swords[4].damage = 8;
+              if (g->selected_sword < 0 || g->selected_sword >= 5) g->selected_sword = 2;
+
+              uint32_t s = g->seed;
+              for (int x = 0; x < GAME_W; x++) {
+                  for (int z = 0; z < GAME_D; z++) {
+                      uint32_t h_hash = pos_hash(s, x, z, 0x12345678u);
+                      double wave = sin((double)(x + (int)(s % 23u)) * 0.25) * cos((double)(z + (int)((s >> 5) % 23u)) * 0.25);
+                      int h = 2 + (int)(h_hash % 2u) + (int)((wave + 1.0) * 1.2);
+                      if (h < 1) h = 1;
+                      if (h > 5) h = 5;
+                      for (int y = 0; y < h; y++) {
+                          if (y == h - 1) g->blocks[x][y][z] = BLK_GRASS;
+                          else if (y >= h - 2) g->blocks[x][y][z] = BLK_DIRT;
+                          else g->blocks[x][y][z] = BLK_STONE;
+                      }
+                  }
+              }
+
+              for (int x = 5; x < GAME_W - 5; x += 6) {
+                  for (int z = 5; z < GAME_D - 5; z += 6) {
+                      uint32_t r = pos_hash(s, x, z, 0x99887766u) % 100u;
+                      if (r < 24u && !g->found_village) build_village(g, x, z);
+                      else if (r >= 24u && r < 44u && !g->found_tower) build_outpost_tower(g, x, z);
+                      else if (r >= 44u && r < 62u && !g->found_temple) build_temple(g, x, z);
+                      else if (r >= 62u && r < 80u && !g->found_portal) build_ruined_portal(g, x, z);
+                  }
+              }
+
+              if (g->mob_count == 0) {
+                  add_mob(g, MOB_VILLAGER, "Villager", 14.0f, 14.0f, 20);
+                  add_mob(g, MOB_ZOMBIE, "Zombie", 18.0f, 16.0f, 20);
+              }
+
+              g->px = 16.0f;
+              g->pz = 4.0f;
+              g->py = (float)surface_y_at(g, 16, 4) + 2.2f;
+              g->yaw = 0.0f;
+              g->pitch = -12.0f;
+          }
+
+          void iNeo_UpdateWorld(iNeoCompleteGame* g, float dt) {
+              if (!g) return;
+              if (g->swing_anim > 0.0f) {
+                  g->swing_anim -= dt * 4.5f;
+                  if (g->swing_anim < 0.0f) g->swing_anim = 0.0f;
+              }
+              static float t = 0.0f;
+              t += dt;
+              for (int i = 0; i < g->mob_count; i++) {
+                  WorldMob* m = &g->mobs[i];
+                  if (!m->alive) continue;
+                  float nx = m->x + cosf(t * 1.1f + (float)i) * 0.015f;
+                  float nz = m->z + sinf(t * 1.1f + (float)i) * 0.015f;
+                  int ix = (int)nx, iz = (int)nz;
+                  if (ix >= 1 && ix < GAME_W - 1 && iz >= 1 && iz < GAME_D - 1) {
+                      m->x = nx;
+                      m->z = nz;
+                      m->y = (float)surface_y_at(g, ix, iz);
+                  }
+              }
+          }
+
+          void iNeo_BreakBlockAt(iNeoCompleteGame* g, int bx, int by, int bz) {
+              if (!g) return;
+              if (bx >= 0 && bx < GAME_W && by >= 1 && by < GAME_MAX_H && bz >= 0 && bz < GAME_D) {
+                  if (g->blocks[bx][by][bz] != BLK_AIR) {
+                      g->blocks[bx][by][bz] = BLK_AIR;
+                      g->broken_count++;
+                  }
+              }
+          }
+
+          void iNeo_PlaceBlockAt(iNeoCompleteGame* g, int bx, int by, int bz, BlockType btype) {
+              if (!g) return;
+              if (bx >= 0 && bx < GAME_W && by >= 0 && by < GAME_MAX_H && bz >= 0 && bz < GAME_D) {
+                  if (g->blocks[bx][by][bz] == BLK_AIR) {
+                      g->blocks[bx][by][bz] = (uint8_t)btype;
+                      g->placed_count++;
+                  }
+              }
+          }
+
+          void iNeo_AttackNearbyMob(iNeoCompleteGame* g) {
+              if (!g) return;
+              g->swing_anim = 1.0f;
+              int dmg = g->swords[g->selected_sword].damage;
+              for (int i = 0; i < g->mob_count; i++) {
+                  WorldMob* m = &g->mobs[i];
+                  if (!m->alive) continue;
+                  float dx = m->x - g->px;
+                  float dz = m->z - g->pz;
+                  float dist = sqrtf(dx * dx + dz * dz);
+                  if (dist <= 4.5f && m->kind != MOB_VILLAGER) {
+                      m->hp -= dmg;
+                      if (m->hp <= 0) {
+                          m->hp = 0;
+                          m->alive = 0;
+                      }
+                  }
+              }
+          }
+
+          void iNeo_SaveWorld(const iNeoCompleteGame* g, const char* path) {
+              if (!g || !path) return;
               FILE* fp = fopen(path, "w");
               if (!fp) return;
-              const iNeoWorld* w = &st->worlds[world_index];
-              fprintf(fp, "engine=%s\nversion=%s\nvram_mb=%d\nlan_port=%d\nworld=%s\ndim=%d\nvillage=%d\nseed=%u\n",
-                      st->title, st->version, st->vram_mb, st->lan_port,
-                      w->name, (int)w->dimension, w->has_village, w->seed);
+              fprintf(fp,
+                      "game=%s\nversion=%s\nvram_mb=%d\nlan_port=%d\nseed=%u\n"
+                      "sword=%s\nbroken=%d\nplaced=%d\nvillage=%d\ntower=%d\ntemple=%d\nportal=%d\n",
+                      INEOCRAFT_TITLE, INEOCRAFT_VERSION, INEOCRAFT_VRAM_MB, INEOCRAFT_LAN_PORT,
+                      g->seed, g->swords[g->selected_sword].name, g->broken_count, g->placed_count,
+                      g->found_village, g->found_tower, g->found_temple, g->found_portal);
               fclose(fp);
           }
           '@
-          Set-Content -Path "src/ineocraft_ext.c" -Value $extSrc -Encoding UTF8
+          Set-Content -Path "src/ineocraft_game.c" -Value $logic -Encoding UTF8
 
           $mainSrc = @'
-          #include "ineocraft_ext.h"
+          #include "ineocraft_game.h"
+          #include <windows.h>
+          #include <gl/gl.h>
+          #include <gl/glu.h>
           #include <stdio.h>
           #include <string.h>
+          #include <math.h>
 
-          static const char* dim_name(iNeoDimension d) {
-              if (d == DIM_NETHER) return "Nether";
-              if (d == DIM_END) return "The End";
-              return "Overworld";
+          #ifndef M_PI
+          #define M_PI 3.14159265358979323846
+          #endif
+
+          static iNeoCompleteGame g_game;
+          static HDC g_hdc = NULL;
+          static HGLRC g_hrc = NULL;
+          static int g_running = 1;
+          static POINT g_prev_pt = {0, 0};
+          static int g_pt_ready = 0;
+
+          static void draw_cube(float x, float y, float z, float sx, float sy, float sz, float r, float g, float b) {
+              float hx = sx * 0.5f, hy = sy * 0.5f, hz = sz * 0.5f;
+              glColor3f(r, g, b);
+              glBegin(GL_QUADS);
+              glVertex3f(x - hx, y + hy, z - hz);
+              glVertex3f(x - hx, y + hy, z + hz);
+              glVertex3f(x + hx, y + hy, z + hz);
+              glVertex3f(x + hx, y + hy, z - hz);
+
+              glVertex3f(x - hx, y - hy, z - hz);
+              glVertex3f(x + hx, y - hy, z - hz);
+              glVertex3f(x + hx, y - hy, z + hz);
+              glVertex3f(x - hx, y - hy, z + hz);
+
+              glColor3f(r * 0.85f, g * 0.85f, b * 0.85f);
+              glVertex3f(x - hx, y - hy, z + hz);
+              glVertex3f(x + hx, y - hy, z + hz);
+              glVertex3f(x + hx, y + hy, z + hz);
+              glVertex3f(x - hx, y + hy, z + hz);
+
+              glVertex3f(x - hx, y - hy, z - hz);
+              glVertex3f(x - hx, y + hy, z - hz);
+              glVertex3f(x + hx, y + hy, z - hz);
+              glVertex3f(x + hx, y - hy, z - hz);
+
+              glColor3f(r * 0.74f, g * 0.74f, b * 0.74f);
+              glVertex3f(x - hx, y - hy, z - hz);
+              glVertex3f(x - hx, y - hy, z + hz);
+              glVertex3f(x - hx, y + hy, z + hz);
+              glVertex3f(x - hx, y + hy, z - hz);
+
+              glVertex3f(x + hx, y - hy, z - hz);
+              glVertex3f(x + hx, y + hy, z - hz);
+              glVertex3f(x + hx, y + hy, z + hz);
+              glVertex3f(x + hx, y - hy, z + hz);
+              glEnd();
           }
 
-          int main(void) {
-              iNeoState st;
-              iNeo_Init(&st);
+          static void block_color(uint8_t b, float* r, float* g, float* bl) {
+              switch (b) {
+                  case BLK_GRASS:     *r = 0.26f; *g = 0.72f; *bl = 0.25f; break;
+                  case BLK_DIRT:      *r = 0.50f; *g = 0.34f; *bl = 0.21f; break;
+                  case BLK_STONE:     *r = 0.54f; *g = 0.54f; *bl = 0.58f; break;
+                  case BLK_WOOD:      *r = 0.72f; *g = 0.52f; *bl = 0.28f; break;
+                  case BLK_ROOF:      *r = 0.62f; *g = 0.24f; *bl = 0.18f; break;
+                  case BLK_SANDSTONE: *r = 0.85f; *g = 0.74f; *bl = 0.42f; break;
+                  case BLK_OBSIDIAN:  *r = 0.16f; *g = 0.12f; *bl = 0.24f; break;
+                  case BLK_PORTAL:    *r = 0.60f; *g = 0.18f; *bl = 0.88f; break;
+                  default:            *r = 1.0f;  *g = 1.0f;  *bl = 1.0f;  break;
+              }
+          }
 
-              char line[128];
-              while (1) {
-                  printf("\n=== %s (v%s) | VRAM: %dMB | LAN Port: %d ===\n",
-                         st.title, st.version, st.vram_mb, st.lan_port);
-                  printf("1. Create new world with seed (type 0 or 12 for fresh seed each time)\n");
-                  printf("2. List worlds, swords, villagers & mobs\n");
-                  printf("3. Save current world file\n");
-                  printf("4. Exit\n");
-                  printf("Choose: ");
+          static void refresh_window_title(HWND hwnd) {
+              char title[300];
+              snprintf(title, sizeof(title),
+                       "%s | Seed:%u | %s | V:%d T:%d M:%d P:%d | [N:New Seed F:Hit F5:Save]",
+                       INEOCRAFT_TITLE, g_game.seed, g_game.swords[g_game.selected_sword].name,
+                       g_game.found_village, g_game.found_tower, g_game.found_temple, g_game.found_portal);
+              SetWindowTextA(hwnd, title);
+          }
 
-                  if (!fgets(line, sizeof(line), stdin)) break;
-                  int choice = 0;
-                  if (sscanf(line, "%d", &choice) != 1) continue;
+          static void target_block_coords(int* tx, int* ty, int* tz, int place_mode) {
+              float yr = g_game.yaw * (float)(M_PI / 180.0);
+              float pr = g_game.pitch * (float)(M_PI / 180.0);
+              float dx = sinf(yr) * cosf(pr);
+              float dy = sinf(pr);
+              float dz = -cosf(yr) * cosf(pr);
 
-                  if (choice == 1) {
-                      char wname[48];
-                      uint32_t s_in = 0u;
-                      int dim_in = 0, village_in = 1;
-                      printf("World name: ");
-                      if (!fgets(wname, sizeof(wname), stdin)) continue;
-                      wname[strcspn(wname, "\r\n")] = 0;
+              float dist = place_mode ? 2.5f : 3.5f;
+              *tx = (int)floorf(g_game.px + dx * dist);
+              *ty = (int)floorf(g_game.py + dy * dist);
+              *tz = (int)floorf(g_game.pz + dz * dist);
+          }
 
-                      printf("Seed input (e.g. 0 or 12): ");
-                      if (!fgets(line, sizeof(line), stdin)) continue;
-                      sscanf(line, "%u", &s_in);
+          static void poll_controls(HWND hwnd) {
+              float spd = 0.25f;
+              float yr = g_game.yaw * (float)(M_PI / 180.0);
+              float fx = sinf(yr), fz = -cosf(yr);
+              float rx = cosf(yr), rz = sinf(yr);
 
-                      printf("Dimension (0=Overworld, 1=Nether, 2=End): ");
-                      if (!fgets(line, sizeof(line), stdin)) continue;
-                      sscanf(line, "%d", &dim_in);
+              if (GetAsyncKeyState('W') & 0x8000) { g_game.px += fx * spd; g_game.pz += fz * spd; }
+              if (GetAsyncKeyState('S') & 0x8000) { g_game.px -= fx * spd; g_game.pz -= fz * spd; }
+              if (GetAsyncKeyState('A') & 0x8000) { g_game.px -= rx * spd; g_game.pz -= rz * spd; }
+              if (GetAsyncKeyState('D') & 0x8000) { g_game.px += rx * spd; g_game.pz += rz * spd; }
+              if (GetAsyncKeyState(VK_SPACE) & 0x8000) { g_game.py += 0.24f; }
+              if (GetAsyncKeyState(VK_SHIFT) & 0x8000) { g_game.py -= 0.24f; }
 
-                      printf("Village (1=Yes, 0=No): ");
-                      if (!fgets(line, sizeof(line), stdin)) continue;
-                      sscanf(line, "%d", &village_in);
+              for (int k = 0; k < 5; k++) {
+                  if (GetAsyncKeyState('1' + k) & 0x8000) {
+                      g_game.selected_sword = k;
+                      refresh_window_title(hwnd);
+                  }
+              }
 
-                      int idx = iNeo_CreateWorld(&st, wname, s_in, (iNeoDimension)dim_in, village_in);
-                      if (idx >= 0) {
-                          printf("Created '%s' [%s] with generated seed: %u\n",
-                                 st.worlds[idx].name, dim_name(st.worlds[idx].dimension), st.worlds[idx].seed);
+              static int prev_n = 0, prev_f = 0, prev_s = 0;
+              int now_n = (GetAsyncKeyState('N') & 0x8000) ? 1 : 0;
+              int now_f = (GetAsyncKeyState('F') & 0x8000) ? 1 : 0;
+              int now_s = (GetAsyncKeyState(VK_F5) & 0x8000) ? 1 : 0;
+
+              if (now_n && !prev_n) {
+                  iNeo_GenerateWorld(&g_game, 0u);
+                  refresh_window_title(hwnd);
+              }
+              if (now_f && !prev_f) {
+                  iNeo_AttackNearbyMob(&g_game);
+              }
+              if (now_s && !prev_s) {
+                  char fname[96];
+                  snprintf(fname, sizeof(fname), "ineocraft_seed_%u.ineo", g_game.seed);
+                  iNeo_SaveWorld(&g_game, fname);
+                  MessageBoxA(hwnd, "World saved successfully!", "iNeoCraft 26.3", MB_OK | MB_ICONINFORMATION);
+              }
+              prev_n = now_n;
+              prev_f = now_f;
+              prev_s = now_s;
+          }
+
+          static void render_frame(HWND hwnd) {
+              RECT rc;
+              GetClientRect(hwnd, &rc);
+              int w = rc.right > 1 ? rc.right : 960;
+              int h = rc.bottom > 1 ? rc.bottom : 640;
+
+              glViewport(0, 0, w, h);
+              glClearColor(0.42f, 0.70f, 0.96f, 1.0f);
+              glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+              glMatrixMode(GL_PROJECTION);
+              glLoadIdentity();
+              gluPerspective(65.0, (double)w / (double)h, 0.1, 140.0);
+
+              glMatrixMode(GL_MODELVIEW);
+              glLoadIdentity();
+
+              float yr = g_game.yaw * (float)(M_PI / 180.0);
+              float pr = g_game.pitch * (float)(M_PI / 180.0);
+              float lx = g_game.px + sinf(yr) * cosf(pr);
+              float ly = g_game.py + sinf(pr);
+              float lz = g_game.pz - cosf(yr) * cosf(pr);
+
+              gluLookAt(g_game.px, g_game.py, g_game.pz, lx, ly, lz, 0.0f, 1.0f, 0.0f);
+
+              for (int x = 0; x < GAME_W; x++) {
+                  for (int z = 0; z < GAME_D; z++) {
+                      for (int y = 0; y < GAME_MAX_H; y++) {
+                          uint8_t b = g_game.blocks[x][y][z];
+                          if (b == BLK_AIR) continue;
+                          float r, g, bl;
+                          block_color(b, &r, &g, &bl);
+                          draw_cube((float)x + 0.5f, (float)y + 0.5f, (float)z + 0.5f, 1.0f, 1.0f, 1.0f, r, g, bl);
                       }
-                  } else if (choice == 2) {
-                      printf("\n-- Worlds (%d) --\n", st.world_count);
-                      for (int i = 0; i < st.world_count; i++) {
-                          printf("[%d] %s | %s | Village=%s | Seed=%u\n",
-                                 i, st.worlds[i].name, dim_name(st.worlds[i].dimension),
-                                 st.worlds[i].has_village ? "Yes" : "No", st.worlds[i].seed);
-                      }
-                      printf("\n-- Swords (%d) --\n", st.sword_count);
-                      for (int i = 0; i < st.sword_count; i++) {
-                          printf("- %s (DMG: %d, DUR: %d)\n", st.swords[i].name, st.swords[i].damage, st.swords[i].durability);
-                      }
-                      printf("\n-- Villagers & Mobs (%d) --\n", st.entity_count);
-                      for (int i = 0; i < st.entity_count; i++) {
-                          printf("- %s (HP: %d) at (%.1f, %.1f, %.1f)\n",
-                                 st.entities[i].name, st.entities[i].hp, st.entities[i].x, st.entities[i].y, st.entities[i].z);
-                      }
-                  } else if (choice == 3 && st.world_count > 0) {
-                      int idx = st.world_count - 1;
-                      char fname[96];
-                      snprintf(fname, sizeof(fname), "%s_world.ineo", st.worlds[idx].name);
-                      iNeo_SaveWorldFile(&st, idx, fname);
-                      printf("Saved world to %s\n", fname);
-                  } else if (choice == 4) {
+                  }
+              }
+
+              for (int i = 0; i < g_game.mob_count; i++) {
+                  const WorldMob* m = &g_game.mobs[i];
+                  if (!m->alive) continue;
+                  if (m->kind == MOB_VILLAGER) {
+                      draw_cube(m->x, m->y + 0.5f, m->z, 0.65f, 1.0f, 0.45f, 0.48f, 0.26f, 0.14f);
+                      draw_cube(m->x, m->y + 1.25f, m->z, 0.55f, 0.55f, 0.55f, 0.80f, 0.58f, 0.42f);
+                  } else if (m->kind == MOB_ZOMBIE) {
+                      draw_cube(m->x, m->y + 0.5f, m->z, 0.65f, 1.0f, 0.45f, 0.20f, 0.56f, 0.48f);
+                      draw_cube(m->x, m->y + 1.25f, m->z, 0.55f, 0.55f, 0.55f, 0.24f, 0.68f, 0.26f);
+                  } else {
+                      draw_cube(m->x, m->y + 0.5f, m->z, 0.55f, 1.0f, 0.35f, 0.78f, 0.78f, 0.80f);
+                      draw_cube(m->x, m->y + 1.25f, m->z, 0.52f, 0.52f, 0.52f, 0.88f, 0.88f, 0.90f);
+                  }
+              }
+
+              /* رسم السيف المختار أمام الكاميرا */
+              float sx = g_game.px + sinf(yr) * 0.85f + cosf(yr) * 0.35f;
+              float sy = g_game.py - 0.28f - g_game.swing_anim * 0.25f;
+              float sz = g_game.pz - cosf(yr) * 0.85f + sinf(yr) * 0.35f;
+              float sr = 0.75f, sg = 0.78f, sb = 0.85f;
+              if (g_game.selected_sword == 0) { sr = 0.65f; sg = 0.44f; sb = 0.22f; }
+              else if (g_game.selected_sword == 3) { sr = 0.22f; sg = 0.82f; sb = 0.86f; }
+              else if (g_game.selected_sword == 4) { sr = 0.25f; sg = 0.18f; sb = 0.26f; }
+              draw_cube(sx, sy, sz, 0.12f, 0.12f, 0.65f, sr, sg, sb);
+
+              SwapBuffers(g_hdc);
+          }
+
+          static void enable_gl(HWND hwnd) {
+              PIXELFORMATDESCRIPTOR pfd = {0};
+              pfd.nSize = sizeof(pfd);
+              pfd.nVersion = 1;
+              pfd.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER;
+              pfd.iPixelType = PFD_TYPE_RGBA;
+              pfd.cColorBits = 24;
+              pfd.cDepthBits = 16;
+              pfd.iLayerType = PFD_MAIN_PLANE;
+
+              g_hdc = GetDC(hwnd);
+              int pf = ChoosePixelFormat(g_hdc, &pfd);
+              SetPixelFormat(g_hdc, pf, &pfd);
+              g_hrc = wglCreateContext(g_hdc);
+              wglMakeCurrent(g_hdc, g_hrc);
+              glEnable(GL_DEPTH_TEST);
+          }
+
+          LRESULT CALLBACK GameMainProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+              switch (msg) {
+                  case WM_CREATE:
+                      enable_gl(hwnd);
+                      refresh_window_title(hwnd);
+                      break;
+                  case WM_LBUTTONDOWN: {
+                      int bx, by, bz;
+                      target_block_coords(&bx, &by, &bz, 0);
+                      iNeo_BreakBlockAt(&g_game, bx, by, bz);
                       break;
                   }
+                  case WM_RBUTTONDOWN: {
+                      int bx, by, bz;
+                      target_block_coords(&bx, &by, &bz, 1);
+                      iNeo_PlaceBlockAt(&g_game, bx, by, bz, BLK_WOOD);
+                      break;
+                  }
+                  case WM_MOUSEMOVE: {
+                      int mx = LOWORD(lParam), my = HIWORD(lParam);
+                      if (g_pt_ready && (wParam & MK_LBUTTON)) {
+                          g_game.yaw += (float)(mx - g_prev_pt.x) * 0.35f;
+                          g_game.pitch -= (float)(my - g_prev_pt.y) * 0.35f;
+                          if (g_game.pitch > 85.0f) g_game.pitch = 85.0f;
+                          if (g_game.pitch < -85.0f) g_game.pitch = -85.0f;
+                      }
+                      g_prev_pt.x = mx;
+                      g_prev_pt.y = my;
+                      g_pt_ready = 1;
+                      break;
+                  }
+                  case WM_DESTROY:
+                      g_running = 0;
+                      if (g_hrc) {
+                          wglMakeCurrent(NULL, NULL);
+                          wglDeleteContext(g_hrc);
+                      }
+                      if (g_hdc) ReleaseDC(hwnd, g_hdc);
+                      PostQuitMessage(0);
+                      break;
+                  default:
+                      return DefWindowProcA(hwnd, msg, wParam, lParam);
+              }
+              return 0;
+          }
+
+          int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine, int nCmdShow) {
+              (void)hPrevInstance;
+              (void)lpCmdLine;
+              memset(&g_game, 0, sizeof(g_game));
+              iNeo_GenerateWorld(&g_game, 0u);
+
+              WNDCLASSA wc = {0};
+              wc.lpfnWndProc = GameMainProc;
+              wc.hInstance = hInstance;
+              wc.lpszClassName = "iNeoCraftCompleteGameClass";
+              wc.hCursor = LoadCursorA(NULL, IDC_ARROW);
+              RegisterClassA(&wc);
+
+              HWND hwnd = CreateWindowExA(0, wc.lpszClassName, INEOCRAFT_TITLE,
+                                          WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                                          CW_USEDEFAULT, CW_USEDEFAULT, 980, 640,
+                                          NULL, NULL, hInstance, NULL);
+              ShowWindow(hwnd, nCmdShow);
+
+              MSG msg;
+              while (g_running) {
+                  while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) {
+                      if (msg.message == WM_QUIT) g_running = 0;
+                      TranslateMessage(&msg);
+                      DispatchMessageA(&msg);
+                  }
+                  poll_controls(hwnd);
+                  iNeo_UpdateWorld(&g_game, 0.016f);
+                  render_frame(hwnd);
+                  Sleep(16);
               }
               return 0;
           }
           '@
-          Set-Content -Path "src/main.c" -Value $mainSrc -Encoding UTF8
+          Set-Content -Path "src/main_complete.c" -Value $mainSrc -Encoding UTF8
 
       - name: Install MinGW-w64
         run: |
           choco install mingw --no-progress -y
           echo "C:\ProgramData\mingw64\bin" >> $GITHUB_PATH
 
-      - name: Compile single standalone iNeoCraft_26_3.exe
+      - name: Compile standalone iNeoCraft_26_3.exe
         run: |
-          gcc -O2 -Isrc src/ineocraft_ext.c src/main.c -o iNeoCraft_26_3.exe -static -lws2_32
+          gcc -O2 -mwindows -Isrc src/ineocraft_game.c src/main_complete.c -o iNeoCraft_26_3.exe -static -lopengl32 -lglu32 -lgdi32 -luser32
 
-      - name: Upload single EXE artifact
+      - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: iNeoCraft-26.3-Single-EXE
+          name: iNeoCraft-26.3-Complete-EXE
           path: iNeoCraft_26_3.exe
