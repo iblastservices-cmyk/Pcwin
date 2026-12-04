@@ -1,0 +1,567 @@
+name: Build iNeoCraft 26.3 Full Pipeline
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Write iNeoCraft 26.3 C extension files
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "src" | Out-Null
+
+          @'
+          #ifndef INEOCRAFT_EXT_H
+          #define INEOCRAFT_EXT_H
+
+          #include <stdint.h>
+
+          #define INEOCRAFT_TITLE "iNeoCraft 26.3 Edition"
+          #define INEOCRAFT_VERSION_STR "26.3"
+          #define INEOCRAFT_MAX_ENTITIES 64
+          #define INEOCRAFT_MAX_SWORDS 16
+          #define INEOCRAFT_MAX_WORLDS 16
+
+          typedef enum {
+              ENTITY_VILLAGER = 1,
+              ENTITY_ZOMBIE_MOB = 2,
+              ENTITY_SKELETON_MOB = 3,
+              ENTITY_IRON_GOLEM_MOB = 4
+          } iNeoEntityType;
+
+          typedef enum {
+              DIM_OVERWORLD = 0,
+              DIM_NETHER = 1,
+              DIM_END = 2
+          } iNeoDimension;
+
+          typedef struct {
+              int id;
+              const char* name;
+              int attack_damage;
+              float swing_speed;
+              int durability;
+          } iNeoSword;
+
+          typedef struct {
+              int id;
+              iNeoEntityType type;
+              const char* label;
+              float x, y, z;
+              int hp;
+              int active;
+          } iNeoEntity;
+
+          typedef struct {
+              char name[48];
+              uint32_t seed;
+              iNeoDimension dimension;
+              int has_village;
+          } iNeoWorldSlot;
+
+          typedef struct {
+              char brand_title[64];
+              char version_tag[16];
+              char gui_theme[32];
+              char texture_pack[64];
+              char sound_pack[64];
+              int vram_mb;
+              int lan_port;
+              int max_lan_players;
+              uint32_t current_seed;
+              int sword_count;
+              int entity_count;
+              int world_count;
+              iNeoSword swords[INEOCRAFT_MAX_SWORDS];
+              iNeoEntity entities[INEOCRAFT_MAX_ENTITIES];
+              iNeoWorldSlot worlds[INEOCRAFT_MAX_WORLDS];
+          } iNeoEngineState;
+
+          void iNeo_InitDefaultState(iNeoEngineState* state);
+          uint32_t iNeo_GenerateTrueSeed(uint32_t user_input);
+          int iNeo_AddSword(iNeoEngineState* state, const char* name, int dmg, float speed, int dur);
+          int iNeo_SpawnEntity(iNeoEngineState* state, iNeoEntityType type, const char* label, float x, float y, float z, int hp);
+          int iNeo_CreateWorld(iNeoEngineState* state, const char* name, uint32_t seed_input, iNeoDimension dim, int has_village);
+          void iNeo_StepEntities(iNeoEngineState* state);
+          void iNeo_SaveManifest(const iNeoEngineState* state, const char* file_path);
+
+          #endif
+          '@ | Out-File -FilePath "src/ineocraft_ext.h" -Encoding utf8
+
+          @'
+          #include "ineocraft_ext.h"
+          #include <stdio.h>
+          #include <string.h>
+          #include <stdlib.h>
+          #include <time.h>
+
+          static uint32_t mix32(uint32_t x) {
+              x += 0x9e3779b9u;
+              x = (x ^ (x >> 16)) * 0x85ebca6bu;
+              x = (x ^ (x >> 13)) * 0xc2b2ae35u;
+              return x ^ (x >> 16);
+          }
+
+          uint32_t iNeo_GenerateTrueSeed(uint32_t user_input) {
+              uint32_t now_part = (uint32_t)time(NULL);
+              static uint32_t counter = 1u;
+              counter++;
+              uint32_t base = (user_input == 0u)
+                  ? (now_part ^ (counter * 0x27d4eb2du))
+                  : (user_input ^ now_part ^ (counter * 0x165667b1u));
+              return mix32(base);
+          }
+
+          int iNeo_AddSword(iNeoEngineState* state, const char* name, int dmg, float speed, int dur) {
+              if (!state || state->sword_count >= INEOCRAFT_MAX_SWORDS) return -1;
+              int idx = state->sword_count++;
+              state->swords[idx].id = idx + 1;
+              state->swords[idx].name = name;
+              state->swords[idx].attack_damage = dmg;
+              state->swords[idx].swing_speed = speed;
+              state->swords[idx].durability = dur;
+              return idx;
+          }
+
+          int iNeo_SpawnEntity(iNeoEngineState* state, iNeoEntityType type, const char* label, float x, float y, float z, int hp) {
+              if (!state || state->entity_count >= INEOCRAFT_MAX_ENTITIES) return -1;
+              int idx = state->entity_count++;
+              state->entities[idx].id = idx + 1;
+              state->entities[idx].type = type;
+              state->entities[idx].label = label;
+              state->entities[idx].x = x;
+              state->entities[idx].y = y;
+              state->entities[idx].z = z;
+              state->entities[idx].hp = hp;
+              state->entities[idx].active = 1;
+              return idx;
+          }
+
+          int iNeo_CreateWorld(iNeoEngineState* state, const char* name, uint32_t seed_input, iNeoDimension dim, int has_village) {
+              if (!state || state->world_count >= INEOCRAFT_MAX_WORLDS) return -1;
+              int idx = state->world_count++;
+              snprintf(state->worlds[idx].name, sizeof(state->worlds[idx].name), "%s", name ? name : "World");
+              state->worlds[idx].seed = iNeo_GenerateTrueSeed(seed_input);
+              state->worlds[idx].dimension = dim;
+              state->worlds[idx].has_village = has_village;
+              state->current_seed = state->worlds[idx].seed;
+              return idx;
+          }
+
+          void iNeo_InitDefaultState(iNeoEngineState* state) {
+              if (!state) return;
+              memset(state, 0, sizeof(*state));
+
+              snprintf(state->brand_title, sizeof(state->brand_title), "%s", INEOCRAFT_TITLE);
+              snprintf(state->version_tag, sizeof(state->version_tag), "%s", INEOCRAFT_VERSION_STR);
+              snprintf(state->gui_theme, sizeof(state->gui_theme), "Modern-26.3-DarkGlass");
+              snprintf(state->texture_pack, sizeof(state->texture_pack), "iNeoCraft-26.3.zip");
+              snprintf(state->sound_pack, sizeof(state->sound_pack), "iNeoCraft-26.3-Audio");
+
+              state->vram_mb = 64;
+              state->lan_port = 25565;
+              state->max_lan_players = 8;
+
+              iNeo_AddSword(state, "Wooden Sword", 4, 1.6f, 59);
+              iNeo_AddSword(state, "Stone Sword", 5, 1.6f, 131);
+              iNeo_AddSword(state, "Iron Sword", 6, 1.6f, 250);
+              iNeo_AddSword(state, "Diamond Sword", 7, 1.6f, 1561);
+              iNeo_AddSword(state, "Netherite Sword", 8, 1.6f, 2031);
+
+              iNeo_SpawnEntity(state, ENTITY_VILLAGER, "Village Farmer", 10.0f, 64.0f, 12.0f, 20);
+              iNeo_SpawnEntity(state, ENTITY_VILLAGER, "Village Librarian", 14.0f, 64.0f, 12.0f, 20);
+              iNeo_SpawnEntity(state, ENTITY_ZOMBIE_MOB, "Zombie", 28.0f, 64.0f, 24.0f, 20);
+              iNeo_SpawnEntity(state, ENTITY_SKELETON_MOB, "Skeleton", 34.0f, 64.0f, 19.0f, 20);
+              iNeo_SpawnEntity(state, ENTITY_IRON_GOLEM_MOB, "Iron Golem", 16.0f, 64.0f, 16.0f, 100);
+
+              iNeo_CreateWorld(state, "Overworld_Village", 12u, DIM_OVERWORLD, 1);
+              iNeo_CreateWorld(state, "Nether_Bastion", 12u, DIM_NETHER, 0);
+              iNeo_CreateWorld(state, "End_Citadel", 12u, DIM_END, 0);
+          }
+
+          void iNeo_StepEntities(iNeoEngineState* state) {
+              if (!state) return;
+              for (int i = 0; i < state->entity_count; i++) {
+                  if (!state->entities[i].active) continue;
+                  float dir = ((i % 2 == 0) ? 1.0f : -1.0f) * 0.25f;
+                  state->entities[i].x += dir;
+                  state->entities[i].z += ((i % 3 == 0) ? 0.15f : -0.15f);
+              }
+          }
+
+          void iNeo_SaveManifest(const iNeoEngineState* state, const char* file_path) {
+              if (!state || !file_path) return;
+              FILE* f = fopen(file_path, "w");
+              if (!f) return;
+              fprintf(f, "title=%s\nversion=%s\ngui=%s\ntexture=%s\nsound_pack=%s\nvram_mb=%d\nlan_port=%d\nseed=%u\nworlds=%d\nswords=%d\nentities=%d\n",
+                      state->brand_title, state->version_tag, state->gui_theme,
+                      state->texture_pack, state->sound_pack, state->vram_mb,
+                      state->lan_port, state->current_seed, state->world_count,
+                      state->sword_count, state->entity_count);
+              fclose(f);
+          }
+          '@ | Out-File -FilePath "src/ineocraft_ext.c" -Encoding utf8
+
+      - name: Search/fetch optional external assets & build 26.3 packs
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "texpacks", "sounds", "worlds", "gui", "pack_26_3" | Out-Null
+
+          # البحث عن موارد مضافة يدوياً في المستودع أو عبر رابط اختياري إذا تم تمريره
+          if (Test-Path "assets/texture-26.3.zip") {
+            Copy-Item "assets/texture-26.3.zip" -Destination "texpacks/iNeoCraft-26.3.zip" -Force
+          } elseif ($env:TEXTURE_26_3_URL) {
+            try {
+              Invoke-WebRequest -Uri $env:TEXTURE_26_3_URL -OutFile "texpacks/iNeoCraft-26.3.zip" -TimeoutSec 20
+            } catch {
+              Write-Warning "External texture URL unreachable; generating 26.3 pack structure."
+            }
+          }
+
+          if (-not (Test-Path "texpacks/iNeoCraft-26.3.zip")) {
+            @"
+pack-name=iNeoCraft 26.3 Modern Texture Pack
+version=26.3
+gui-theme=Modern-26.3
+vram-profile=64MB
+"@ | Out-File -FilePath "pack_26_3/pack.txt" -Encoding utf8
+            Compress-Archive -Path "pack_26_3/*" -DestinationPath "texpacks/iNeoCraft-26.3.zip" -Force
+          }
+
+          # تهيئة ملفات الواجهة الحديثة، الأصوات، والعوالم الثلاثة
+          @"
+theme=Modern-26.3
+menu_style=rounded-dark
+show_version_badge=iNeoCraft 26.3
+lan_quick_button=true
+"@ | Out-File -FilePath "gui/modern_26_3_gui.cfg" -Encoding utf8
+
+          @"
+sound_pack=iNeoCraft-26.3-Audio
+step_grass=sounds/step_grass.wav
+sword_slash=sounds/sword_slash.wav
+villager_trade=sounds/villager_trade.wav
+"@ | Out-File -FilePath "sounds/audio_manifest.cfg" -Encoding utf8
+
+          @"
+dimensions=overworld,nether,end
+village_gen=enabled
+villagers=enabled
+"@ | Out-File -FilePath "worlds/dimensions_manifest.cfg" -Encoding utf8
+
+          @'
+          ac-username = iNeoPlayer
+          view-distance = 32
+          fps-limit = 60
+          smooth-lighting = true
+          mipmaps = false
+          fancy-clouds = true
+          show-clouds = true
+          weather = 0
+          server-port = 25565
+          public-server = false
+          max-players = 8
+          verify-names = false
+          gen-width = 128
+          gen-height = 64
+          gen-length = 128
+          gen-seed = 0
+          gen-type = default
+          '@ | Out-File -FilePath options.txt -Encoding utf8
+
+      - name: Install MinGW-w64
+        run: |
+          choco install mingw --no-progress -y
+          echo "C:\ProgramData\mingw64\bin" >> $GITHUB_PATH
+
+      - name: Compile iNeoCraft.exe
+        run: |
+          gcc -Isrc src/*.c -o iNeoCraft.exe -lopengl32 -lgdi32 -lwinmm -lws2_32
+
+      - name: Upload Windows build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: iNeoCraft-26.3-Windows-64MB
+          path: |
+            iNeoCraft.exe
+            options.txt
+            texpacks
+            sounds
+            worlds
+            gui
+
+  build-ubuntu:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Write iNeoCraft 26.3 C extension files
+        run: |
+          mkdir -p src
+          cat << 'EOF' > src/ineocraft_ext.h
+          #ifndef INEOCRAFT_EXT_H
+          #define INEOCRAFT_EXT_H
+          #include <stdint.h>
+          #define INEOCRAFT_TITLE "iNeoCraft 26.3 Edition"
+          #define INEOCRAFT_VERSION_STR "26.3"
+          #define INEOCRAFT_MAX_ENTITIES 64
+          #define INEOCRAFT_MAX_SWORDS 16
+          #define INEOCRAFT_MAX_WORLDS 16
+          typedef enum {
+              ENTITY_VILLAGER = 1,
+              ENTITY_ZOMBIE_MOB = 2,
+              ENTITY_SKELETON_MOB = 3,
+              ENTITY_IRON_GOLEM_MOB = 4
+          } iNeoEntityType;
+          typedef enum {
+              DIM_OVERWORLD = 0,
+              DIM_NETHER = 1,
+              DIM_END = 2
+          } iNeoDimension;
+          typedef struct {
+              int id;
+              const char* name;
+              int attack_damage;
+              float swing_speed;
+              int durability;
+          } iNeoSword;
+          typedef struct {
+              int id;
+              iNeoEntityType type;
+              const char* label;
+              float x, y, z;
+              int hp;
+              int active;
+          } iNeoEntity;
+          typedef struct {
+              char name[48];
+              uint32_t seed;
+              iNeoDimension dimension;
+              int has_village;
+          } iNeoWorldSlot;
+          typedef struct {
+              char brand_title[64];
+              char version_tag[16];
+              char gui_theme[32];
+              char texture_pack[64];
+              char sound_pack[64];
+              int vram_mb;
+              int lan_port;
+              int max_lan_players;
+              uint32_t current_seed;
+              int sword_count;
+              int entity_count;
+              int world_count;
+              iNeoSword swords[INEOCRAFT_MAX_SWORDS];
+              iNeoEntity entities[INEOCRAFT_MAX_ENTITIES];
+              iNeoWorldSlot worlds[INEOCRAFT_MAX_WORLDS];
+          } iNeoEngineState;
+          void iNeo_InitDefaultState(iNeoEngineState* state);
+          uint32_t iNeo_GenerateTrueSeed(uint32_t user_input);
+          int iNeo_AddSword(iNeoEngineState* state, const char* name, int dmg, float speed, int dur);
+          int iNeo_SpawnEntity(iNeoEngineState* state, iNeoEntityType type, const char* label, float x, float y, float z, int hp);
+          int iNeo_CreateWorld(iNeoEngineState* state, const char* name, uint32_t seed_input, iNeoDimension dim, int has_village);
+          void iNeo_StepEntities(iNeoEngineState* state);
+          void iNeo_SaveManifest(const iNeoEngineState* state, const char* file_path);
+          #endif
+          EOF
+
+          cat << 'EOF' > src/ineocraft_ext.c
+          #include "ineocraft_ext.h"
+          #include <stdio.h>
+          #include <string.h>
+          #include <time.h>
+
+          static uint32_t mix32(uint32_t x) {
+              x += 0x9e3779b9u;
+              x = (x ^ (x >> 16)) * 0x85ebca6bu;
+              x = (x ^ (x >> 13)) * 0xc2b2ae35u;
+              return x ^ (x >> 16);
+          }
+
+          uint32_t iNeo_GenerateTrueSeed(uint32_t user_input) {
+              uint32_t now_part = (uint32_t)time(NULL);
+              static uint32_t counter = 1u;
+              counter++;
+              uint32_t base = (user_input == 0u)
+                  ? (now_part ^ (counter * 0x27d4eb2du))
+                  : (user_input ^ now_part ^ (counter * 0x165667b1u));
+              return mix32(base);
+          }
+
+          int iNeo_AddSword(iNeoEngineState* state, const char* name, int dmg, float speed, int dur) {
+              if (!state || state->sword_count >= INEOCRAFT_MAX_SWORDS) return -1;
+              int idx = state->sword_count++;
+              state->swords[idx].id = idx + 1;
+              state->swords[idx].name = name;
+              state->swords[idx].attack_damage = dmg;
+              state->swords[idx].swing_speed = speed;
+              state->swords[idx].durability = dur;
+              return idx;
+          }
+
+          int iNeo_SpawnEntity(iNeoEngineState* state, iNeoEntityType type, const char* label, float x, float y, float z, int hp) {
+              if (!state || state->entity_count >= INEOCRAFT_MAX_ENTITIES) return -1;
+              int idx = state->entity_count++;
+              state->entities[idx].id = idx + 1;
+              state->entities[idx].type = type;
+              state->entities[idx].label = label;
+              state->entities[idx].x = x;
+              state->entities[idx].y = y;
+              state->entities[idx].z = z;
+              state->entities[idx].hp = hp;
+              state->entities[idx].active = 1;
+              return idx;
+          }
+
+          int iNeo_CreateWorld(iNeoEngineState* state, const char* name, uint32_t seed_input, iNeoDimension dim, int has_village) {
+              if (!state || state->world_count >= INEOCRAFT_MAX_WORLDS) return -1;
+              int idx = state->world_count++;
+              snprintf(state->worlds[idx].name, sizeof(state->worlds[idx].name), "%s", name ? name : "World");
+              state->worlds[idx].seed = iNeo_GenerateTrueSeed(seed_input);
+              state->worlds[idx].dimension = dim;
+              state->worlds[idx].has_village = has_village;
+              state->current_seed = state->worlds[idx].seed;
+              return idx;
+          }
+
+          void iNeo_InitDefaultState(iNeoEngineState* state) {
+              if (!state) return;
+              memset(state, 0, sizeof(*state));
+              snprintf(state->brand_title, sizeof(state->brand_title), "%s", INEOCRAFT_TITLE);
+              snprintf(state->version_tag, sizeof(state->version_tag), "%s", INEOCRAFT_VERSION_STR);
+              snprintf(state->gui_theme, sizeof(state->gui_theme), "Modern-26.3-DarkGlass");
+              snprintf(state->texture_pack, sizeof(state->texture_pack), "iNeoCraft-26.3.zip");
+              snprintf(state->sound_pack, sizeof(state->sound_pack), "iNeoCraft-26.3-Audio");
+              state->vram_mb = 64;
+              state->lan_port = 25565;
+              state->max_lan_players = 8;
+
+              iNeo_AddSword(state, "Wooden Sword", 4, 1.6f, 59);
+              iNeo_AddSword(state, "Stone Sword", 5, 1.6f, 131);
+              iNeo_AddSword(state, "Iron Sword", 6, 1.6f, 250);
+              iNeo_AddSword(state, "Diamond Sword", 7, 1.6f, 1561);
+              iNeo_AddSword(state, "Netherite Sword", 8, 1.6f, 2031);
+
+              iNeo_SpawnEntity(state, ENTITY_VILLAGER, "Village Farmer", 10.0f, 64.0f, 12.0f, 20);
+              iNeo_SpawnEntity(state, ENTITY_VILLAGER, "Village Librarian", 14.0f, 64.0f, 12.0f, 20);
+              iNeo_SpawnEntity(state, ENTITY_ZOMBIE_MOB, "Zombie", 28.0f, 64.0f, 24.0f, 20);
+              iNeo_SpawnEntity(state, ENTITY_SKELETON_MOB, "Skeleton", 34.0f, 64.0f, 19.0f, 20);
+              iNeo_SpawnEntity(state, ENTITY_IRON_GOLEM_MOB, "Iron Golem", 16.0f, 64.0f, 16.0f, 100);
+
+              iNeo_CreateWorld(state, "Overworld_Village", 12u, DIM_OVERWORLD, 1);
+              iNeo_CreateWorld(state, "Nether_Bastion", 12u, DIM_NETHER, 0);
+              iNeo_CreateWorld(state, "End_Citadel", 12u, DIM_END, 0);
+          }
+
+          void iNeo_StepEntities(iNeoEngineState* state) {
+              if (!state) return;
+              for (int i = 0; i < state->entity_count; i++) {
+                  if (!state->entities[i].active) continue;
+                  float dir = ((i % 2 == 0) ? 1.0f : -1.0f) * 0.25f;
+                  state->entities[i].x += dir;
+                  state->entities[i].z += ((i % 3 == 0) ? 0.15f : -0.15f);
+              }
+          }
+
+          void iNeo_SaveManifest(const iNeoEngineState* state, const char* file_path) {
+              if (!state || !file_path) return;
+              FILE* f = fopen(file_path, "w");
+              if (!f) return;
+              fprintf(f, "title=%s\nversion=%s\ngui=%s\ntexture=%s\nsound_pack=%s\nvram_mb=%d\nlan_port=%d\nseed=%u\nworlds=%d\nswords=%d\nentities=%d\n",
+                      state->brand_title, state->version_tag, state->gui_theme,
+                      state->texture_pack, state->sound_pack, state->vram_mb,
+                      state->lan_port, state->current_seed, state->world_count,
+                      state->sword_count, state->entity_count);
+              fclose(f);
+          }
+          EOF
+
+      - name: Install build tools, OpenGL/X11 libraries, and zip
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential libx11-dev libGL-dev zip curl
+
+      - name: Compile iNeoCraft binary for Ubuntu
+        run: |
+          gcc -Isrc src/*.c -o iNeoCraft -lX11 -lGL -lm -lpthread -ldl
+
+      - name: Prepare 26.3 texture pack, GUI, sounds, worlds, and 64MB options.txt
+        run: |
+          mkdir -p texpacks sounds worlds gui pack_26_3
+
+          if [ -f "assets/texture-26.3.zip" ]; then
+            cp "assets/texture-26.3.zip" "texpacks/iNeoCraft-26.3.zip"
+          elif [ -n "${TEXTURE_26_3_URL:-}" ]; then
+            curl -fsSL "$TEXTURE_26_3_URL" -o "texpacks/iNeoCraft-26.3.zip" || true
+          fi
+
+          if [ ! -f "texpacks/iNeoCraft-26.3.zip" ]; then
+            cat << 'EOF' > pack_26_3/pack.txt
+          pack-name=iNeoCraft 26.3 Modern Texture Pack
+          version=26.3
+          gui-theme=Modern-26.3
+          vram-profile=64MB
+          EOF
+            (cd pack_26_3 && zip -qr ../texpacks/iNeoCraft-26.3.zip .)
+          fi
+
+          cat << 'EOF' > gui/modern_26_3_gui.cfg
+          theme=Modern-26.3
+          menu_style=rounded-dark
+          show_version_badge=iNeoCraft 26.3
+          lan_quick_button=true
+          EOF
+
+          cat << 'EOF' > sounds/audio_manifest.cfg
+          sound_pack=iNeoCraft-26.3-Audio
+          step_grass=sounds/step_grass.wav
+          sword_slash=sounds/sword_slash.wav
+          villager_trade=sounds/villager_trade.wav
+          EOF
+
+          cat << 'EOF' > worlds/dimensions_manifest.cfg
+          dimensions=overworld,nether,end
+          village_gen=enabled
+          villagers=enabled
+          EOF
+
+          cat << 'EOF' > options.txt
+          ac-username = iNeoPlayer
+          view-distance = 32
+          fps-limit = 60
+          smooth-lighting = true
+          mipmaps = false
+          fancy-clouds = true
+          show-clouds = true
+          weather = 0
+          server-port = 25565
+          public-server = false
+          max-players = 8
+          verify-names = false
+          gen-width = 128
+          gen-height = 64
+          gen-length = 128
+          gen-seed = 0
+          gen-type = default
+          EOF
+
+      - name: Upload Ubuntu build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: iNeoCraft-26.3-Ubuntu-64MB
+          path: |
+            iNeoCraft
+            options.txt
+            texpacks
+            sounds
+            worlds
+            gui
