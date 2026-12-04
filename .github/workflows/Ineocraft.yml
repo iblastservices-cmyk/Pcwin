@@ -1,4 +1,4 @@
-name: Build iNeoCraft All-Eras Single EXE
+name: Build iNeoCraft All-In-One Pure C EXE
 
 on:
   push:
@@ -12,37 +12,56 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Generate C Source and Controls Guide
+      - name: Download GUI, Texture, and Audio Packs
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "assets_packs" | Out-Null
+
+          $packs = @(
+            @{ Name = "gui_26_2.zip"; Url = "https://cdn.modrinth.com/data/dp0LEXmz/versions/nYrx3ZYq/GUI.zip?mr_download_reason=standalone&mr_game_version=26.2&mr_loader=minecraft" },
+            @{ Name = "faithful_32x_26_3.zip"; Url = "https://database.faithfulpack.net/packs/32x-Java/September%202026/Faithful%2032x%20-%2026.3.zip" },
+            @{ Name = "enhanced_audio_r7_26_3.zip"; Url = "https://cdn.modrinth.com/data/UinPYBF7/versions/6qVu8iKs/Enhanced%20Audio%20r7.zip?mr_download_reason=standalone&mr_game_version=26.3&mr_loader=minecraft" }
+          )
+
+          foreach ($p in $packs) {
+            $outPath = Join-Path "assets_packs" $p.Name
+            try {
+              Invoke-WebRequest -Uri $p.Url -OutFile $outPath -TimeoutSec 30
+              Write-Host "Downloaded $($p.Name)"
+            } catch {
+              Write-Host "Skipped $($p.Name) (offline or unreachable); fallback active."
+            }
+          }
+
+      - name: Generate Pure C Engine Source
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path "src" | Out-Null
 
           $guideText = @'
           ========================================================
-          iNeoCraft All-Eras (1.0 -> 26.4) - Pure C Single EXE Guide
+          iNeoCraft Pure C Single EXE Guide
           ========================================================
-          - ملف EXE واحد مستقل مكتوب بلغة C ويضم: اللعبة + Texture + اصوات WAV + واجهة GUI.
-          - يمثل تحديثات ماينكرافت عبر مراحل واضحة في الكود:
-            Era 0: 1.0 - 1.6 (End, Dragon, Wither, Brewing, Horses)
-            Era 1: 1.8 - 1.16 (Biomes, Oceans, Tridents, Netherite)
-            Era 2: 1.17 - 1.21 (Caves & Cliffs, Pale Garden, Mace, Copper)
-            Era 3: 26.1 - 26.4 (Tiny Takeover, Chaos Cubed, Wilderness Bound, Deep Freeze)
-          - لا يوجد انشاء عالم جديد بالـ Seed اثناء اللعب داخل العالم.
-          - لا يوجد زر T او زر R او اي غش.
-          - حدود العالم: 320 x 312 (~100,000 بلوك) مع منع الخروج عن الحدود.
+          - Single standalone .exe in pure C: 3D Engine + Procedural Texture + WAV Audio + GUI.
+          - Packs fetched during build if reachable:
+            * GUI pack: https://cdn.modrinth.com/data/dp0LEXmz/versions/nYrx3ZYq/GUI.zip?mr_download_reason=standalone&mr_game_version=26.2&mr_loader=minecraft
+            * Texture pack: https://database.faithfulpack.net/packs/32x-Java/September%202026/Faithful%2032x%20-%2026.3.zip
+            * Audio pack: https://cdn.modrinth.com/data/UinPYBF7/versions/6qVu8iKs/Enhanced%20Audio%20r7.zip?mr_download_reason=standalone&mr_game_version=26.3&mr_loader=minecraft
+          - World size: 320 x 312 (~100,000 blocks) with strict boundary clamp.
+          - No in-world seed generator, no T/R keys, no cheats.
 
-          [الازرار]
-          - W / A / S / D : تحريك اللاعب.
-          - Left Shift   : جري سريع (Sprint).
-          - Space        : قفز.
-          - C            : نزول.
-          - Mouse Drag   : تحريك الكاميرا.
-          - Left Click   : تكسير بلوك.
-          - Right Click  : وضع بلوك.
-          - 1 - 5        : تبديل السيوف.
-          - F            : هجوم بالسيف.
-          - F5           : حفظ حالة العالم.
-          - H            : عرض نافذة الارشادات داخل اللعبة.
+          [Controls]
+          - W / A / S / D : Move
+          - Left Shift   : Sprint
+          - Space        : Jump
+          - C            : Descend
+          - Mouse Drag   : Look around
+          - Left Click   : Break block (or select GUI card)
+          - Right Click  : Place block
+          - 1 - 5        : Switch sword tier
+          - F            : Attack
+          - F5           : Save world state
+          - H            : Show controls help
           '@
           Set-Content -Path "CONTROLS_README.txt" -Value $guideText -Encoding UTF8
 
@@ -141,9 +160,9 @@ jobs:
 
               GLuint tex_id;
               int tex_ready;
-          } iNeoAllErasGame;
+          } iNeoGameState;
 
-          static iNeoAllErasGame g_u;
+          static iNeoGameState g_u;
           static HDC g_hdc = NULL;
           static HGLRC g_hrc = NULL;
           static int g_run = 1;
@@ -261,15 +280,15 @@ jobs:
 
           static void show_controls_help(HWND hwnd) {
               const char* msg =
-                  "iNeoCraft All-Eras (1.0 -> 26.4) Controls:\n\n"
+                  "iNeoCraft Controls:\n\n"
                   "GUI: Press 1-4 or click Left Card to pick Era group,\n"
                   "     Press ENTER or click Right Card to PLAY.\n\n"
                   "In-Game:\n"
                   "WASD : Move | Left Shift : Sprint | Space : Jump | C : Descend\n"
                   "Mouse Drag : Look | Left Click : Break | Right Click : Place\n"
                   "1 - 5 : Swords | F : Attack | F5 : Save | H : Help\n\n"
-                  "World: 320 x 312 (~100,000 blocks). No in-world new-seed generator, no T/R keys, no cheats.";
-              MessageBoxA(hwnd, msg, "iNeoCraft All-Eras Guide", MB_OK | MB_ICONINFORMATION);
+                  "World: 320 x 312 (~100,000 blocks). No in-world seed generator, no T/R keys, no cheats.";
+              MessageBoxA(hwnd, msg, "iNeoCraft Guide", MB_OK | MB_ICONINFORMATION);
           }
 
           static uint32_t h32(uint32_t x) {
@@ -602,14 +621,14 @@ jobs:
 
           static void save_world_state(void) {
               char fname[128];
-              snprintf(fname, sizeof(fname), "ineocraft_alleras_seed_%u.txt", g_u.seed);
+              snprintf(fname, sizeof(fname), "ineocraft_seed_%u.txt", g_u.seed);
               FILE* f = fopen(fname, "w");
               if (!f) return;
-              fprintf(f, "game=iNeoCraft All-Eras 1.0-26.4\nworld_scale=%dx%d (~%d blocks)\nseed=%u\ntime=%s\nsword=%s\nbroken=%d\nplaced=%d\nborder_hits=%d\n",
+              fprintf(f, "game=iNeoCraft\nworld_scale=%dx%d (~%d blocks)\nseed=%u\ntime=%s\nsword=%s\nbroken=%d\nplaced=%d\nborder_hits=%d\n",
                       WORLD_W, WORLD_D, WORLD_TOTAL_BLOCKS, g_u.seed, g_u.is_day ? "DAY" : "NIGHT",
                       g_u.swords[g_u.sword_tier], g_u.broken_cnt, g_u.placed_cnt, g_u.border_hits);
               fclose(f);
-              MessageBoxA(NULL, "Saved World!", "iNeoCraft All-Eras", MB_OK | MB_ICONINFORMATION);
+              MessageBoxA(NULL, "Saved World!", "iNeoCraft", MB_OK | MB_ICONINFORMATION);
           }
 
           static void draw_box(float x, float y, float z, float sx, float sy, float sz, float r, float g, float b) {
@@ -665,7 +684,7 @@ jobs:
           static void update_title(HWND hwnd, int sprinting) {
               char t[460];
               if (g_u.in_gui) {
-                  snprintf(t, sizeof(t), "iNeoCraft All-Eras GUI | %s | Click PLAY or Press ENTER [H:Controls]",
+                  snprintf(t, sizeof(t), "iNeoCraft GUI | %s | Click PLAY or Press ENTER [H:Controls]",
                            era_label((UpdateEra)g_u.gui_selected_era));
               } else {
                   snprintf(t, sizeof(t),
@@ -891,11 +910,11 @@ jobs:
               WNDCLASSA wc = {0};
               wc.lpfnWndProc = AllErasProc;
               wc.hInstance = hi;
-              wc.lpszClassName = "iNeoCraftAllErasPureC";
+              wc.lpszClassName = "iNeoCraftPureC";
               wc.hCursor = LoadCursorA(NULL, IDC_ARROW);
               RegisterClassA(&wc);
 
-              HWND hwnd = CreateWindowExA(0, wc.lpszClassName, "iNeoCraft All-Eras (1.0 - 26.4)",
+              HWND hwnd = CreateWindowExA(0, wc.lpszClassName, "iNeoCraft",
                                           WS_OVERLAPPEDWINDOW | WS_VISIBLE,
                                           CW_USEDEFAULT, CW_USEDEFAULT, 1024, 680,
                                           NULL, NULL, hi, NULL);
@@ -916,15 +935,17 @@ jobs:
               return 0;
           }
           '@
-          Set-Content -Path "src/ineocraft_all_eras.c" -Value $cCode -Encoding UTF8
+          Set-Content -Path "src/ineocraft.c" -Value $cCode -Encoding UTF8
 
-      - name: Compile All-Eras Pure-C Single EXE
+      - name: Compile Pure C Single EXE
         run: |
-          gcc -O2 -mwindows src/ineocraft_all_eras.c -o iNeoCraft_AllEras.exe -static -lopengl32 -lglu32 -lgdi32 -luser32 -lwinmm
+          gcc -O2 -mwindows src/ineocraft.c -o iNeoCraft.exe -static -lopengl32 -lglu32 -lgdi32 -luser32 -lwinmm
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: iNeoCraft-AllEras-PureC-Single-EXE
+          name: iNeoCraft-PureC-Single-EXE
           path: |
-            iNeoCraft_AllEras.exe
+            iNeoCraft.exe
+            CONTROLS_README.txt
+            assets_packs/*
