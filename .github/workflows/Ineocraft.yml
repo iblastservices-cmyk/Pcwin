@@ -1,951 +1,609 @@
-name: Build iNeoCraft All-In-One Pure C EXE
+name: Build Ineocraft Complete Universal APK
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [ main ]
   workflow_dispatch:
 
 jobs:
-  build-ineocraft-exe:
-    runs-on: windows-latest
+  build-ineocraft-apk:
+    runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - name: Setup Java 17 & Android SDK/NDK
+        uses: android-actions/setup-android@v3
 
-      - name: Download GUI, Texture, and Audio Packs
-        shell: pwsh
+      - name: Install NDK and Build Tools
         run: |
-          New-Item -ItemType Directory -Force -Path "assets_packs" | Out-Null
+          sdkmanager "ndk;26.3.11579264" "build-tools;34.0.0" "platforms;android-34"
 
-          $packs = @(
-            @{ Name = "gui_26_2.zip"; Url = "https://cdn.modrinth.com/data/dp0LEXmz/versions/nYrx3ZYq/GUI.zip?mr_download_reason=standalone&mr_game_version=26.2&mr_loader=minecraft" },
-            @{ Name = "faithful_32x_26_3.zip"; Url = "https://database.faithfulpack.net/packs/32x-Java/September%202026/Faithful%2032x%20-%2026.3.zip" },
-            @{ Name = "enhanced_audio_r7_26_3.zip"; Url = "https://cdn.modrinth.com/data/UinPYBF7/versions/6qVu8iKs/Enhanced%20Audio%20r7.zip?mr_download_reason=standalone&mr_game_version=26.3&mr_loader=minecraft" }
-          )
-
-          foreach ($p in $packs) {
-            $outPath = Join-Path "assets_packs" $p.Name
-            try {
-              Invoke-WebRequest -Uri $p.Url -OutFile $outPath -TimeoutSec 30
-              Write-Host "Downloaded $($p.Name)"
-            } catch {
-              Write-Host "Skipped $($p.Name) (offline or unreachable); fallback active."
-            }
-          }
-
-      - name: Generate Pure C Engine Source
-        shell: pwsh
+      - name: Generate Custom App Icon (icon.png)
         run: |
-          New-Item -ItemType Directory -Force -Path "src" | Out-Null
+          mkdir -p apk_build/res/drawable
+          python3 -c '
+          import zlib, struct
+          w, h = 128, 128
+          raw = bytearray()
+          for y in range(h):
+              raw.append(0)
+              for x in range(w):
+                  if y < 38:
+                      r, g, b = (90, 200, 255) if (x + y) % 16 < 8 else (140, 225, 255)
+                  elif y < 50:
+                      r, g, b = (40, 140, 220)
+                  else:
+                      r, g, b = (25, 55, 110) if ((x // 16) + (y // 16)) % 2 == 0 else (35, 75, 140)
+                  raw.extend([r, g, b, 255])
+          def chunk(tag, data):
+              return struct.pack("!I", len(data)) + tag + data + struct.pack("!I", zlib.crc32(tag + data) & 0xffffffff)
+          png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack("!IIBBBBB", w, h, 8, 6, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(bytes(raw))) + chunk(b"IEND", b"")
+          open("apk_build/res/drawable/icon.png", "wb").write(png)
+          '
 
-          $guideText = @'
-          ========================================================
-          iNeoCraft Pure C Single EXE Guide
-          ========================================================
-          - Single standalone .exe in pure C: 3D Engine + Procedural Texture + WAV Audio + GUI.
-          - Packs fetched during build if reachable:
-            * GUI pack: https://cdn.modrinth.com/data/dp0LEXmz/versions/nYrx3ZYq/GUI.zip?mr_download_reason=standalone&mr_game_version=26.2&mr_loader=minecraft
-            * Texture pack: https://database.faithfulpack.net/packs/32x-Java/September%202026/Faithful%2032x%20-%2026.3.zip
-            * Audio pack: https://cdn.modrinth.com/data/UinPYBF7/versions/6qVu8iKs/Enhanced%20Audio%20r7.zip?mr_download_reason=standalone&mr_game_version=26.3&mr_loader=minecraft
-          - World size: 320 x 312 (~100,000 blocks) with strict boundary clamp.
-          - No in-world seed generator, no T/R keys, no cheats.
-
-          [Controls]
-          - W / A / S / D : Move
-          - Left Shift   : Sprint
-          - Space        : Jump
-          - C            : Descend
-          - Mouse Drag   : Look around
-          - Left Click   : Break block (or select GUI card)
-          - Right Click  : Place block
-          - 1 - 5        : Switch sword tier
-          - F            : Attack
-          - F5           : Save world state
-          - H            : Show controls help
-          '@
-          Set-Content -Path "CONTROLS_README.txt" -Value $guideText -Encoding UTF8
-
-          $cCode = @'
-          #include <windows.h>
-          #include <mmsystem.h>
-          #include <gl/gl.h>
-          #include <gl/glu.h>
-          #include <stdio.h>
-          #include <stdint.h>
-          #include <string.h>
+      - name: Generate Complete Ineocraft C Source Code
+        run: |
+          cat << 'EOF' > main.c
+          #include "raylib.h"
+          #include "raymath.h"
           #include <stdlib.h>
-          #include <time.h>
+          #include <stdbool.h>
           #include <math.h>
 
-          #ifndef M_PI
-          #define M_PI 3.14159265358979323846
-          #endif
-
-          #define WORLD_W 320
-          #define WORLD_D 312
-          #define WORLD_TOTAL_BLOCKS 100000
-          #define HMAX 10
-          #define VIEW_RADIUS 24
-
-          #define BLOCK_CATALOG_SIZE 4096
-          #define MOB_CATALOG_SIZE 4096
-          #define ACTIVE_MOBS_MAX 64
+          #define CHUNK_X 24
+          #define CHUNK_Y 20
+          #define CHUNK_Z 24
+          #define GRAVITY -22.0f
+          #define JUMP_FORCE 8.5f
 
           typedef enum {
-              ERA_1_0_TO_1_6 = 0,
-              ERA_1_8_TO_1_16 = 1,
-              ERA_1_17_TO_1_21 = 2,
-              ERA_26_1_TO_26_4 = 3
-          } UpdateEra;
+              STATE_MENU = 0,
+              STATE_PLAYING,
+              STATE_PAUSED
+          } GameState;
+
+          typedef enum {
+              BIOME_DEEP_FREEZE = 0,
+              BIOME_SURFACE_HILLS,
+              BIOME_SKY_ISLANDS
+          } BiomeType;
+
+          typedef enum {
+              BLK_AIR = 0,
+              BLK_GRASS,
+              BLK_STONE,
+              BLK_PACKED_ICE,
+              BLK_BRITTLE_ICE,
+              BLK_ICICLE,
+              BLK_ICE_CRYSTAL
+          } BlockID;
 
           typedef struct {
-              uint16_t id;
-              float r, g, b;
-              uint8_t feature_tag;
-          } iNeoBlockDef;
+              BlockID id;
+              float stateTimer;
+          } Block;
 
           typedef struct {
-              uint16_t id;
-              uint8_t archetype;
-              float r, g, b;
-          } iNeoMobDef;
+              Vector3 pos;
+              Vector3 vel;
+              bool active;
+              float shootCooldown;
+          } Entity;
 
-          typedef struct {
-              uint16_t mob_id;
-              uint8_t archetype;
-              float x, y, z;
-              int hp;
-              float sound_cd;
-              float sun_timer;
-              int alive;
-          } iNeoActiveMob;
+          Block world[CHUNK_X][CHUNK_Y][CHUNK_Z];
+          Entity frostbite = { { 18.0f, 3.0f, 18.0f }, { 0 }, true, 2.0f };
+          Entity iceBall   = { { 0 }, { 0 }, false, 0.0f };
+          BiomeType currentBiome = BIOME_DEEP_FREEZE;
 
-          typedef struct {
-              int in_gui;
-              int gui_selected_era;
-              uint32_t seed;
-              int is_day;
-              float day_cycle;
-              UpdateEra era;
-
-              int mod_count;
-              int mod_x[2048];
-              int mod_y[2048];
-              int mod_z[2048];
-              uint16_t mod_id[2048];
-
-              iNeoBlockDef block_db[BLOCK_CATALOG_SIZE];
-              iNeoMobDef mob_db[MOB_CATALOG_SIZE];
-              iNeoActiveMob mobs[ACTIVE_MOBS_MAX];
-              int mob_cnt;
-
-              const char* swords[5];
-              int sword_tier;
-              int hp;
-              float px, py, pz, vy, yaw, pitch;
-              int grounded;
-              float ice_bx, ice_by, ice_bz;
-              int ice_b_active;
-              int broken_cnt;
-              int placed_cnt;
-              int border_hits;
-
-              uint8_t* wav_step;    uint32_t wav_step_len;
-              uint8_t* wav_break;   uint32_t wav_break_len;
-              uint8_t* wav_hit;     uint32_t wav_hit_len;
-              uint8_t* wav_zombie;  uint32_t wav_zombie_len;
-              uint8_t* wav_skel;    uint32_t wav_skel_len;
-              uint8_t* wav_vill;    uint32_t wav_vill_len;
-              uint8_t* wav_frost;   uint32_t wav_frost_len;
-
-              GLuint tex_id;
-              int tex_ready;
-          } iNeoGameState;
-
-          static iNeoGameState g_u;
-          static HDC g_hdc = NULL;
-          static HGLRC g_hrc = NULL;
-          static int g_run = 1;
-          static POINT g_prev = {0, 0};
-          static int g_has_prev = 0;
-
-          static void write_le16(uint8_t* p, uint16_t v) {
-              p[0] = (uint8_t)(v & 0xFFu);
-              p[1] = (uint8_t)((v >> 8) & 0xFFu);
-          }
-
-          static void write_le32(uint8_t* p, uint32_t v) {
-              p[0] = (uint8_t)(v & 0xFFu);
-              p[1] = (uint8_t)((v >> 8) & 0xFFu);
-              p[2] = (uint8_t)((v >> 16) & 0xFFu);
-              p[3] = (uint8_t)((v >> 24) & 0xFFu);
-          }
-
-          static uint8_t* build_c_wav(double f0, double f1, double dur_s, double vol, uint32_t* out_len) {
-              const uint32_t sr = 11025u;
-              uint32_t n = (uint32_t)(sr * dur_s);
-              if (n < 64u) n = 64u;
-              uint32_t data_sz = n * 2u;
-              uint32_t total_sz = 44u + data_sz;
-              uint8_t* buf = (uint8_t*)malloc(total_sz);
-              if (!buf) { *out_len = 0; return NULL; }
-
-              memcpy(buf, "RIFF", 4);
-              write_le32(buf + 4, 36u + data_sz);
-              memcpy(buf + 8, "WAVEfmt ", 8);
-              write_le32(buf + 16, 16u);
-              write_le16(buf + 20, 1u);
-              write_le16(buf + 22, 1u);
-              write_le32(buf + 24, sr);
-              write_le32(buf + 28, sr * 2u);
-              write_le16(buf + 32, 2u);
-              write_le16(buf + 34, 16u);
-              memcpy(buf + 36, "data", 4);
-              write_le32(buf + 40, data_sz);
-
-              for (uint32_t i = 0; i < n; i++) {
-                  double t = (double)i / (double)sr;
-                  double frac = (n > 1u) ? ((double)i / (double)(n - 1u)) : 0.0;
-                  double freq = f0 + (f1 - f0) * frac;
-                  double fade = (double)(n - i) / (double)(sr * 0.03);
-                  if (fade > 1.0) fade = 1.0;
-                  double s = sin(2.0 * M_PI * freq * t) * fade * vol;
-                  int16_t pcm = (int16_t)(s * 32767.0);
-                  write_le16(buf + 44u + i * 2u, (uint16_t)pcm);
+          Sound CreateBeepSound(float freq, float duration) {
+              int sampleRate = 22050;
+              int sampleCount = (int)(sampleRate * duration);
+              short *data = (short *)MemAlloc(sampleCount * sizeof(short));
+              for (int i = 0; i < sampleCount; i++) {
+                  float t = (float)i / sampleRate;
+                  float env = 1.0f - ((float)i / sampleCount);
+                  data[i] = (short)(sinf(2.0f * PI * freq * t) * 12000.0f * env);
               }
-
-              *out_len = total_sz;
-              return buf;
+              Wave wave = { sampleCount, sampleRate, 16, 1, data };
+              Sound snd = LoadSoundFromWave(wave);
+              UnloadWave(wave);
+              return snd;
           }
 
-          static void init_pure_c_wavs_and_texture(void) {
-              g_u.wav_step   = build_c_wav(160.0, 115.0, 0.08, 0.14, &g_u.wav_step_len);
-              g_u.wav_break  = build_c_wav(135.0,  70.0, 0.12, 0.18, &g_u.wav_break_len);
-              g_u.wav_hit    = build_c_wav(320.0, 150.0, 0.09, 0.16, &g_u.wav_hit_len);
-              g_u.wav_zombie = build_c_wav(110.0,  82.0, 0.22, 0.15, &g_u.wav_zombie_len);
-              g_u.wav_skel   = build_c_wav(240.0, 190.0, 0.14, 0.14, &g_u.wav_skel_len);
-              g_u.wav_vill   = build_c_wav(195.0, 225.0, 0.16, 0.13, &g_u.wav_vill_len);
-              g_u.wav_frost  = build_c_wav(520.0, 780.0, 0.18, 0.15, &g_u.wav_frost_len);
-
-              const int bw = 64, bh = 64;
-              uint8_t* rgb = (uint8_t*)malloc((size_t)(bw * bh * 3));
-              if (rgb) {
-                  for (int y = 0; y < bh; y++) {
-                      for (int x = 0; x < bw; x++) {
-                          int idx = (y * bw + x) * 3;
-                          int border = ((x % 8) == 0 || (y % 8) == 0);
-                          int alt = (((x / 8) + (y / 8)) % 2) == 0;
-                          if (border) {
-                              rgb[idx + 0] = 60; rgb[idx + 1] = 72; rgb[idx + 2] = 84;
-                          } else if (alt) {
-                              rgb[idx + 0] = 192; rgb[idx + 1] = 202; rgb[idx + 2] = 212;
-                          } else {
-                              rgb[idx + 0] = 158; rgb[idx + 1] = 172; rgb[idx + 2] = 186;
-                          }
-                      }
-                  }
-                  glGenTextures(1, &g_u.tex_id);
-                  glBindTexture(GL_TEXTURE_2D, g_u.tex_id);
-                  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-                  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-                  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, bw, bh, 0, GL_RGB, GL_UNSIGNED_BYTE, rgb);
-                  free(rgb);
-                  g_u.tex_ready = 1;
-              }
+          bool IsSolid(int x, int y, int z) {
+              if (x < 0 || x >= CHUNK_X || y < 0 || y >= CHUNK_Y || z < 0 || z >= CHUNK_Z) return false;
+              BlockID id = world[x][y][z].id;
+              return (id != BLK_AIR && id != BLK_ICICLE && id != BLK_ICE_CRYSTAL);
           }
 
-          static void free_pure_c_wavs(void) {
-              free(g_u.wav_step);
-              free(g_u.wav_break);
-              free(g_u.wav_hit);
-              free(g_u.wav_zombie);
-              free(g_u.wav_skel);
-              free(g_u.wav_vill);
-              free(g_u.wav_frost);
-          }
+          void GenerateWorld(BiomeType biome) {
+              for (int x = 0; x < CHUNK_X; x++) {
+                  for (int z = 0; z < CHUNK_Z; z++) {
+                      int surfaceY = 14 + (int)(sinf(x * 0.3f) * 2.0f + cosf(z * 0.3f) * 2.0f);
+                      for (int y = 0; y < CHUNK_Y; y++) {
+                          world[x][y][z].stateTimer = 0.0f;
+                          world[x][y][z].id = BLK_AIR;
 
-          static void sfx_kind(int kind) {
-              uint8_t* p = NULL;
-              if (kind == 1) p = g_u.wav_step;
-              else if (kind == 2) p = g_u.wav_break;
-              else if (kind == 3) p = g_u.wav_hit;
-              else if (kind == 4) p = g_u.wav_zombie;
-              else if (kind == 5) p = g_u.wav_skel;
-              else if (kind == 6) p = g_u.wav_vill;
-              else if (kind == 7) p = g_u.wav_frost;
-              if (p) {
-                  PlaySoundA((LPCSTR)p, NULL, SND_MEMORY | SND_ASYNC | SND_NODEFAULT);
-              }
-          }
-
-          static void show_controls_help(HWND hwnd) {
-              const char* msg =
-                  "iNeoCraft Controls:\n\n"
-                  "GUI: Press 1-4 or click Left Card to pick Era group,\n"
-                  "     Press ENTER or click Right Card to PLAY.\n\n"
-                  "In-Game:\n"
-                  "WASD : Move | Left Shift : Sprint | Space : Jump | C : Descend\n"
-                  "Mouse Drag : Look | Left Click : Break | Right Click : Place\n"
-                  "1 - 5 : Swords | F : Attack | F5 : Save | H : Help\n\n"
-                  "World: 320 x 312 (~100,000 blocks). No in-world seed generator, no T/R keys, no cheats.";
-              MessageBoxA(hwnd, msg, "iNeoCraft Guide", MB_OK | MB_ICONINFORMATION);
-          }
-
-          static uint32_t h32(uint32_t x) {
-              x += 0x9e3779b9u;
-              x = (x ^ (x >> 16)) * 0x85ebca6bu;
-              x = (x ^ (x >> 13)) * 0xc2b2ae35u;
-              return x ^ (x >> 16);
-          }
-
-          static uint32_t chash(uint32_t seed, int x, int z, uint32_t salt) {
-              return h32(seed ^ (uint32_t)(x * 374761393u) ^ (uint32_t)(z * 668265263u) ^ salt);
-          }
-
-          static int in_world_bounds(int x, int y, int z) {
-              return (x >= 0 && x < WORLD_W && z >= 0 && z < WORLD_D && y >= 0 && y < HMAX);
-          }
-
-          static void clamp_player_to_bounds(void) {
-              int hit = 0;
-              float min_x = 1.0f;
-              float max_x = (float)WORLD_W - 1.0f;
-              float min_z = 1.0f;
-              float max_z = (float)WORLD_D - 1.0f;
-              float min_y = 1.5f;
-              float max_y = (float)HMAX + 12.0f;
-
-              if (g_u.px < min_x) { g_u.px = min_x; hit = 1; }
-              if (g_u.px > max_x) { g_u.px = max_x; hit = 1; }
-              if (g_u.pz < min_z) { g_u.pz = min_z; hit = 1; }
-              if (g_u.pz > max_z) { g_u.pz = max_z; hit = 1; }
-              if (g_u.py < min_y) { g_u.py = min_y; hit = 1; }
-              if (g_u.py > max_y) { g_u.py = max_y; hit = 1; }
-
-              if (hit) g_u.border_hits++;
-          }
-
-          static int base_terrain_height(int x, int z) {
-              uint32_t hv = chash(g_u.seed, x, z, 0x13579BDFu);
-              double wave = sin((double)(x + (int)(g_u.seed % 61u)) * 0.14) * cos((double)(z + (int)((g_u.seed >> 5) % 61u)) * 0.14);
-              int h = 2 + (int)(hv % 2u) + (int)((wave + 1.0) * 1.4);
-              if (h < 1) h = 1;
-              if (h > 5) h = 5;
-              return h;
-          }
-
-          static uint16_t get_world_block(int x, int y, int z) {
-              if (!in_world_bounds(x, y, z)) return 0;
-
-              for (int i = g_u.mod_count - 1; i >= 0; i--) {
-                  if (g_u.mod_x[i] == x && g_u.mod_y[i] == y && g_u.mod_z[i] == z) {
-                      return g_u.mod_id[i];
-                  }
-              }
-
-              int h = base_terrain_height(x, z);
-              if (y >= h) {
-                  uint32_t r = chash(g_u.seed, (x / 16) * 16, (z / 16) * 16, 0x99AABBCCu) % 100u;
-                  int cx = ((x / 16) * 16) + 8;
-                  int cz = ((z / 16) * 16) + 8;
-                  int dx = x - cx, dz = z - cz;
-                  if (dx >= -1 && dx <= 1 && dz >= -1 && dz <= 1 && y == h) {
-                      if (g_u.era == ERA_1_0_TO_1_6 && r < 30u) return 401;
-                      if (g_u.era == ERA_1_8_TO_1_16 && r < 35u) return 1205;
-                      if (g_u.era == ERA_1_17_TO_1_21 && r < 40u) return 2405;
-                      if (r >= 70u) return 3610;
-                  }
-                  return 0;
-              }
-
-              if (y == h - 1) return 1;
-              if (y == h - 2) return 2;
-              return 3;
-          }
-
-          static void set_world_block(int x, int y, int z, uint16_t bid) {
-              if (!in_world_bounds(x, y, z)) return;
-              if (g_u.mod_count >= 2048) return;
-              g_u.mod_x[g_u.mod_count] = x;
-              g_u.mod_y[g_u.mod_count] = y;
-              g_u.mod_z[g_u.mod_count] = z;
-              g_u.mod_id[g_u.mod_count] = bid;
-              g_u.mod_count++;
-          }
-
-          static int top_surface(int x, int z) {
-              if (x < 0) x = 0; if (x >= WORLD_W) x = WORLD_W - 1;
-              if (z < 0) z = 0; if (z >= WORLD_D) z = WORLD_D - 1;
-              for (int y = HMAX - 1; y >= 0; y--) {
-                  if (get_world_block(x, y, z) != 0) return y + 1;
-              }
-              return 1;
-          }
-
-          static void init_registries(void) {
-              g_u.block_db[0].id = 0;
-              for (int i = 1; i < BLOCK_CATALOG_SIZE; i++) {
-                  uint32_t v = h32((uint32_t)i * 0x45d9f3bu);
-                  g_u.block_db[i].id = (uint16_t)i;
-                  if (i == 1) { g_u.block_db[i].r = 0.24f; g_u.block_db[i].g = 0.72f; g_u.block_db[i].b = 0.26f; g_u.block_db[i].feature_tag = 1; }
-                  else if (i == 2) { g_u.block_db[i].r = 0.50f; g_u.block_db[i].g = 0.34f; g_u.block_db[i].b = 0.21f; g_u.block_db[i].feature_tag = 1; }
-                  else if (i == 3) { g_u.block_db[i].r = 0.54f; g_u.block_db[i].g = 0.54f; g_u.block_db[i].b = 0.58f; g_u.block_db[i].feature_tag = 1; }
-                  else if (i == 401) { g_u.block_db[i].r = 0.78f; g_u.block_db[i].g = 0.72f; g_u.block_db[i].b = 0.92f; g_u.block_db[i].feature_tag = 1; }
-                  else if (i == 1205) { g_u.block_db[i].r = 0.65f; g_u.block_db[i].g = 0.18f; g_u.block_db[i].b = 0.18f; g_u.block_db[i].feature_tag = 2; }
-                  else if (i == 2405) { g_u.block_db[i].r = 0.22f; g_u.block_db[i].g = 0.76f; g_u.block_db[i].b = 0.62f; g_u.block_db[i].feature_tag = 3; }
-                  else if (i >= 3600) {
-                      g_u.block_db[i].r = 0.55f + ((v & 0x1Fu) / 100.0f);
-                      g_u.block_db[i].g = 0.85f + (((v >> 5) & 0x0Fu) / 120.0f);
-                      g_u.block_db[i].b = 0.98f;
-                      g_u.block_db[i].feature_tag = 4;
-                  } else {
-                      g_u.block_db[i].r = 0.22f + ((v & 0x3Fu) / 105.0f);
-                      g_u.block_db[i].g = 0.22f + (((v >> 6) & 0x3Fu) / 105.0f);
-                      g_u.block_db[i].b = 0.22f + (((v >> 12) & 0x3Fu) / 105.0f);
-                      g_u.block_db[i].feature_tag = 2;
-                  }
-              }
-
-              for (int m = 0; m < MOB_CATALOG_SIZE; m++) {
-                  uint32_t mv = h32((uint32_t)(m + 1) * 0x27d4eb2du);
-                  g_u.mob_db[m].id = (uint16_t)(m + 1);
-                  g_u.mob_db[m].archetype = (uint8_t)(m % 4);
-                  g_u.mob_db[m].r = 0.28f + ((mv & 0x3Fu) / 100.0f);
-                  g_u.mob_db[m].g = 0.28f + (((mv >> 6) & 0x3Fu) / 100.0f);
-                  g_u.mob_db[m].b = 0.28f + (((mv >> 12) & 0x3Fu) / 100.0f);
-              }
-          }
-
-          static void spawn_from_catalog(uint16_t mob_id, float x, float z) {
-              if (g_u.mob_cnt >= ACTIVE_MOBS_MAX) return;
-              const iNeoMobDef* md = &g_u.mob_db[mob_id % MOB_CATALOG_SIZE];
-              int ix = (int)x, iz = (int)z;
-              if (ix < 2) ix = 2; if (ix >= WORLD_W - 2) ix = WORLD_W - 3;
-              if (iz < 2) iz = 2; if (iz >= WORLD_D - 2) iz = WORLD_D - 3;
-              iNeoActiveMob* am = &g_u.mobs[g_u.mob_cnt++];
-              am->mob_id = md->id;
-              am->archetype = md->archetype;
-              am->x = (float)ix + 0.5f;
-              am->z = (float)iz + 0.5f;
-              am->y = (float)top_surface(ix, iz);
-              am->hp = (md->archetype == 3) ? 24 : 20;
-              am->sound_cd = 1.1f + (float)(g_u.mob_cnt % 12) * 0.7f;
-              am->sun_timer = 4.0f;
-              am->alive = 1;
-          }
-
-          static void populate_world_once(uint32_t s) {
-              for (int k = 0; k < 28; k++) {
-                  uint32_t pick = h32(s ^ (uint32_t)(k * 0x9e3779b9u));
-                  uint16_t mid = (uint16_t)(pick % MOB_CATALOG_SIZE);
-                  float sx = g_u.px - 18.0f + (float)(pick % 36u);
-                  float sz = g_u.pz - 18.0f + (float)((pick >> 8) % 36u);
-                  spawn_from_catalog(mid, sx, sz);
-              }
-          }
-
-          static void start_game_from_gui(int selected_era) {
-              uint32_t now_s = (uint32_t)time(NULL);
-              g_u.era = (UpdateEra)(selected_era % 4);
-              g_u.seed = h32(now_s ^ (uint32_t)(g_u.era * 0x45d9f3bu));
-              g_u.mod_count = 0;
-              g_u.mob_cnt = 0;
-              g_u.ice_b_active = 0;
-              g_u.is_day = 1;
-              g_u.day_cycle = 0.0f;
-              g_u.hp = 20;
-
-              g_u.swords[0] = "Wooden Sword";
-              g_u.swords[1] = "Stone Sword";
-              g_u.swords[2] = "Iron Sword";
-              g_u.swords[3] = "Diamond Sword";
-              g_u.swords[4] = "Netherite Sword";
-
-              g_u.px = (float)(WORLD_W / 2);
-              g_u.pz = (float)(WORLD_D / 2);
-              g_u.py = (float)top_surface((int)g_u.px, (int)g_u.pz) + 3.5f;
-              g_u.vy = 0.0f;
-              g_u.grounded = 0;
-              g_u.yaw = 0.0f;
-              g_u.pitch = -15.0f;
-              clamp_player_to_bounds();
-
-              populate_world_once(g_u.seed);
-              g_u.in_gui = 0;
-              sfx_kind(1);
-          }
-
-          static void respawn_night_zombies(void) {
-              for (int i = 0; i < g_u.mob_cnt; i++) {
-                  if (g_u.mobs[i].archetype == 1 && !g_u.mobs[i].alive) {
-                      g_u.mobs[i].alive = 1;
-                      g_u.mobs[i].hp = 20;
-                      g_u.mobs[i].sun_timer = 4.0f;
-                  }
-              }
-          }
-
-          static void tick_world(float dt) {
-              if (g_u.in_gui) return;
-              static float t = 0.0f;
-              t += dt;
-              int prev_day = g_u.is_day;
-              g_u.day_cycle += dt;
-              if (g_u.day_cycle >= 25.0f) {
-                  g_u.day_cycle = 0.0f;
-                  g_u.is_day = !g_u.is_day;
-              }
-              if (prev_day && !g_u.is_day) respawn_night_zombies();
-
-              float surf = (float)top_surface((int)g_u.px, (int)g_u.pz) + 1.8f;
-              g_u.vy -= 0.018f;
-              g_u.py += g_u.vy;
-              if (g_u.py <= surf) {
-                  g_u.py = surf;
-                  g_u.vy = 0.0f;
-                  g_u.grounded = 1;
-              } else {
-                  g_u.grounded = 0;
-              }
-              clamp_player_to_bounds();
-
-              for (int i = 0; i < g_u.mob_cnt; i++) {
-                  iNeoActiveMob* am = &g_u.mobs[i];
-                  if (!am->alive) continue;
-
-                  if (g_u.is_day && am->archetype == 1) {
-                      am->sun_timer -= dt;
-                      if (am->sun_timer <= 0.0f) {
-                          am->alive = 0;
-                          sfx_kind(4);
-                          continue;
-                      }
-                  }
-
-                  float nx = am->x + cosf(t * 1.15f + (float)i) * 0.022f;
-                  float nz = am->z + sinf(t * 1.15f + (float)i) * 0.022f;
-                  if (nx < 1.5f) nx = 1.5f;
-                  if (nx > (float)WORLD_W - 1.5f) nx = (float)WORLD_W - 1.5f;
-                  if (nz < 1.5f) nz = 1.5f;
-                  if (nz > (float)WORLD_D - 1.5f) nz = (float)WORLD_D - 1.5f;
-
-                  am->x = nx;
-                  am->z = nz;
-                  am->y = (float)top_surface((int)nx, (int)nz);
-
-                  am->sound_cd -= dt;
-                  if (am->sound_cd <= 0.0f) {
-                      am->sound_cd = 6.0f + (float)(i % 5) * 1.1f;
-                      float dx = am->x - g_u.px;
-                      float dz = am->z - g_u.pz;
-                      if (sqrtf(dx * dx + dz * dz) <= 22.0f) {
-                          if (am->archetype == 3) {
-                              sfx_kind(7);
-                              g_u.ice_bx = am->x; g_u.ice_by = am->y + 1.0f; g_u.ice_bz = am->z;
-                              g_u.ice_b_active = 1;
-                          } else if (am->archetype == 1) {
-                              sfx_kind(4);
-                          } else if (am->archetype == 2) {
-                              sfx_kind(5);
-                          } else {
-                              sfx_kind(6);
+                          if (biome == BIOME_DEEP_FREEZE) {
+                              if (y == 0) world[x][y][z].id = BLK_PACKED_ICE;
+                              else if (y == 1 && (x + z) % 4 == 0) world[x][y][z].id = BLK_BRITTLE_ICE;
+                              else if (y > 1 && y < 7 && x > 1 && x < CHUNK_X - 2 && z > 1 && z < CHUNK_Z - 2) {
+                                  if (y == 6 && (x * z) % 9 == 1) world[x][y][z].id = BLK_ICICLE;
+                                  else if (y == 1 && (x * z) % 11 == 2) world[x][y][z].id = BLK_ICE_CRYSTAL;
+                              } else if (y < surfaceY) {
+                                  world[x][y][z].id = (y < 9) ? BLK_PACKED_ICE : BLK_STONE;
+                              } else if (y == surfaceY) {
+                                  world[x][y][z].id = BLK_GRASS;
+                              }
+                          } else if (biome == BIOME_SURFACE_HILLS) {
+                              int hillY = 6 + (int)(sinf(x * 0.25f) * 3.0f + cosf(z * 0.25f) * 3.0f);
+                              if (y < hillY - 1) world[x][y][z].id = BLK_STONE;
+                              else if (y == hillY - 1) world[x][y][z].id = BLK_GRASS;
+                          } else if (biome == BIOME_SKY_ISLANDS) {
+                              float distCenter = Vector2Distance((Vector2){(float)x, (float)z}, (Vector2){12.0f, 12.0f});
+                              if (distCenter < 8.5f && y >= 6 && y <= 8) {
+                                  world[x][y][z].id = (y == 8) ? BLK_GRASS : ((y == 7) ? BLK_BRITTLE_ICE : BLK_PACKED_ICE);
+                              }
                           }
                       }
                   }
               }
+              frostbite.pos = (Vector3){ 18.0f, (biome == BIOME_DEEP_FREEZE) ? 3.0f : 10.0f, 18.0f };
+              frostbite.active = (biome == BIOME_DEEP_FREEZE);
+              iceBall.active = false;
+          }
 
-              if (g_u.ice_b_active) {
-                  float dx = g_u.px - g_u.ice_bx;
-                  float dy = (g_u.py - 0.5f) - g_u.ice_by;
-                  float dz = g_u.pz - g_u.ice_bz;
-                  float dist = sqrtf(dx * dx + dy * dy + dz * dz);
-                  if (dist > 0.4f && dist < 24.0f) {
-                      g_u.ice_bx += (dx / dist) * 0.14f;
-                      g_u.ice_by += (dy / dist) * 0.14f;
-                      g_u.ice_bz += (dz / dist) * 0.14f;
+          Color GetBlockColor(BlockID id, float timer) {
+              switch (id) {
+                  case BLK_GRASS:       return DARKGREEN;
+                  case BLK_STONE:       return GRAY;
+                  case BLK_PACKED_ICE:  return BLUE;
+                  case BLK_BRITTLE_ICE: return (timer > 0.0f) ? WHITE : SKYBLUE;
+                  case BLK_ICE_CRYSTAL: return RAYWHITE;
+                  default:              return BLANK;
+              }
+          }
+
+          const char* GetBlockName(BlockID id) {
+              switch (id) {
+                  case BLK_GRASS:       return "Grass";
+                  case BLK_STONE:       return "Stone";
+                  case BLK_PACKED_ICE:  return "Packed Ice";
+                  case BLK_BRITTLE_ICE: return "Brittle Ice";
+                  case BLK_ICE_CRYSTAL: return "Crystal";
+                  default:              return "";
+              }
+          }
+
+          bool CheckPlayerCollision(Vector3 pos) {
+              for (int x = (int)floorf(pos.x - 0.3f); x <= (int)floorf(pos.x + 0.3f); x++) {
+                  for (int y = (int)floorf(pos.y - 1.6f); y <= (int)floorf(pos.y + 0.2f); y++) {
+                      for (int z = (int)floorf(pos.z - 0.3f); z <= (int)floorf(pos.z + 0.3f); z++) {
+                          if (IsSolid(x, y, z)) return true;
+                      }
+                  }
+              }
+              return false;
+          }
+
+          bool GuiButton(Rectangle rect, const char* text, Color baseColor, int fontSize) {
+              bool clicked = false;
+              int touchCount = GetTouchPointCount();
+              bool hovered = false;
+
+              for (int i = 0; i < touchCount; i++) {
+                  if (CheckCollisionPointRec(GetTouchPosition(i), rect)) {
+                      hovered = true;
+                      if (IsGestureDetected(GESTURE_TAP)) clicked = true;
+                  }
+              }
+              if (CheckCollisionPointRec(GetMousePosition(), rect)) {
+                  hovered = true;
+                  if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) clicked = true;
+              }
+
+              DrawRectangleRec(rect, hovered ? ColorBrightness(baseColor, 0.25f) : baseColor);
+              DrawRectangleLinesEx(rect, 3, WHITE);
+              int textW = MeasureText(text, fontSize);
+              DrawText(text, (int)(rect.x + (rect.width - textW) / 2), (int)(rect.y + (rect.height - fontSize) / 2), fontSize, WHITE);
+              return clicked;
+          }
+
+          void RenderWorld3D(Camera3D cam) {
+              BeginMode3D(cam);
+              for (int x = 0; x < CHUNK_X; x++) {
+                  for (int y = 0; y < CHUNK_Y; y++) {
+                      for (int z = 0; z < CHUNK_Z; z++) {
+                          Block b = world[x][y][z];
+                          if (b.id == BLK_AIR) continue;
+                          Vector3 center = { x + 0.5f, y + 0.5f, z + 0.5f };
+
+                          if (b.id == BLK_ICICLE) {
+                              DrawCylinderEx((Vector3){ center.x, y + 1.0f, center.z }, (Vector3){ center.x, y + 0.1f, center.z }, 0.22f, 0.0f, 5, SKYBLUE);
+                              continue;
+                          }
+                          if (b.id == BLK_ICE_CRYSTAL) {
+                              DrawCube(center, 0.15f, 0.8f, 0.5f, WHITE);
+                              DrawCube(center, 0.5f, 0.8f, 0.15f, SKYBLUE);
+                              continue;
+                          }
+                          if (IsSolid(x+1,y,z) && IsSolid(x-1,y,z) && IsSolid(x,y+1,z) && IsSolid(x,y-1,z) && IsSolid(x,y,z+1) && IsSolid(x,y,z-1)) continue;
+
+                          DrawCube(center, 1.0f, 1.0f, 1.0f, GetBlockColor(b.id, b.stateTimer));
+                          DrawCubeWires(center, 1.0f, 1.0f, 1.0f, (Color){ 0, 0, 0, 60 });
+                      }
+                  }
+              }
+              if (frostbite.active) {
+                  DrawCube(Vector3Add(frostbite.pos, (Vector3){0, 0.9f, 0}), 0.7f, 1.8f, 0.7f, DARKBLUE);
+                  DrawCube(Vector3Add(frostbite.pos, (Vector3){0, 1.6f, 0}), 0.5f, 0.5f, 0.5f, SKYBLUE);
+              }
+              if (iceBall.active) DrawSphere(iceBall.pos, 0.25f, WHITE);
+              EndMode3D();
+          }
+
+          int main(void) {
+              InitWindow(0, 0, "Ineocraft");
+              InitAudioDevice();
+              SetTargetFPS(60);
+
+              Sound sndBreak = CreateBeepSound(190.0f, 0.09f);
+              Sound sndPlace = CreateBeepSound(440.0f, 0.07f);
+              Sound sndJump  = CreateBeepSound(310.0f, 0.08f);
+
+              GenerateWorld(currentBiome);
+              GameState state = STATE_MENU;
+
+              Camera3D cam = { 0 };
+              cam.position = (Vector3){ 5.0f, 4.0f, 5.0f };
+              cam.target   = (Vector3){ 8.0f, 4.0f, 8.0f };
+              cam.up       = (Vector3){ 0.0f, 1.0f, 0.0f };
+              cam.fovy     = 70.0f;
+              cam.projection = CAMERA_PERSPECTIVE;
+
+              Vector3 playerVel = { 0 };
+              bool grounded = false;
+              Vector2 lastLookTouch = { -1, -1 };
+              float menuOrbitAngle = 0.0f;
+
+              BlockID hotbar[5] = { BLK_GRASS, BLK_STONE, BLK_PACKED_ICE, BLK_BRITTLE_ICE, BLK_ICE_CRYSTAL };
+              int selectedSlot = 2;
+
+              while (!WindowShouldClose()) {
+                  float dt = GetFrameTime();
+                  int sw = GetScreenWidth();
+                  int sh = GetScreenHeight();
+
+                  if (state == STATE_MENU) {
+                      menuOrbitAngle += dt * 0.4f;
+                      Camera3D menuCam = { 0 };
+                      menuCam.position = (Vector3){ 12.0f + cosf(menuOrbitAngle) * 16.0f, 19.0f, 12.0f + sinf(menuOrbitAngle) * 16.0f };
+                      menuCam.target   = (Vector3){ 12.0f, 10.0f, 12.0f };
+                      menuCam.up       = (Vector3){ 0.0f, 1.0f, 0.0f };
+                      menuCam.fovy     = 65.0f;
+                      menuCam.projection = CAMERA_PERSPECTIVE;
+
+                      BeginDrawing();
+                      ClearBackground((Color){ 12, 18, 30, 255 });
+                      RenderWorld3D(menuCam);
+                      DrawRectangle(0, 0, sw, sh, Fade(BLACK, 0.45f));
+
+                      const char* title = "INEOCRAFT";
+                      DrawText(title, (sw - MeasureText(title, 64)) / 2, sh / 8, 64, SKYBLUE);
+
+                      const char* sub = "26.4 Deep Freeze Edition - v1.0";
+                      DrawText(sub, (sw - MeasureText(sub, 24)) / 2, sh / 8 + 72, 24, RAYWHITE);
+
+                      const char* biomeLabel = (currentBiome == BIOME_DEEP_FREEZE) ? "BIOME: ICE CAVE" :
+                                               (currentBiome == BIOME_SURFACE_HILLS) ? "BIOME: HILLS" : "BIOME: SKY ISLAND";
+
+                      if (GuiButton((Rectangle){ sw / 2.0f - 170, sh / 2.0f - 45, 340, 70 }, "PLAY WORLD", DARKBLUE, 28)) {
+                          PlaySound(sndPlace);
+                          cam.position = (currentBiome == BIOME_DEEP_FREEZE) ? (Vector3){ 5.0f, 4.0f, 5.0f } : (Vector3){ 12.0f, 13.0f, 12.0f };
+                          cam.target   = Vector3Add(cam.position, (Vector3){ 1.0f, 0.0f, 1.0f });
+                          playerVel    = (Vector3){ 0 };
+                          state = STATE_PLAYING;
+                      }
+                      if (GuiButton((Rectangle){ sw / 2.0f - 170, sh / 2.0f + 40, 340, 65 }, biomeLabel, (Color){ 35, 65, 95, 255 }, 24)) {
+                          PlaySound(sndJump);
+                          currentBiome = (BiomeType)((currentBiome + 1) % 3);
+                          GenerateWorld(currentBiome);
+                      }
+                      EndDrawing();
+                      continue;
+                  }
+
+                  if (state == STATE_PAUSED) {
+                      BeginDrawing();
+                      ClearBackground((Color){ 14, 20, 32, 255 });
+                      RenderWorld3D(cam);
+                      DrawRectangle(0, 0, sw, sh, Fade(BLACK, 0.65f));
+
+                      const char* pTitle = "GAME PAUSED";
+                      DrawText(pTitle, (sw - MeasureText(pTitle, 48)) / 2, sh / 5, 48, WHITE);
+
+                      if (GuiButton((Rectangle){ sw / 2.0f - 160, sh / 2.0f - 60, 320, 70 }, "RESUME", DARKGREEN, 28)) {
+                          state = STATE_PLAYING;
+                      }
+                      if (GuiButton((Rectangle){ sw / 2.0f - 160, sh / 2.0f + 25, 320, 70 }, "RESET WORLD", DARKBLUE, 28)) {
+                          GenerateWorld(currentBiome);
+                          cam.position = (currentBiome == BIOME_DEEP_FREEZE) ? (Vector3){ 5.0f, 4.0f, 5.0f } : (Vector3){ 12.0f, 13.0f, 12.0f };
+                          state = STATE_PLAYING;
+                      }
+                      if (GuiButton((Rectangle){ sw / 2.0f - 160, sh / 2.0f + 110, 320, 70 }, "MAIN MENU", MAROON, 28)) {
+                          state = STATE_MENU;
+                      }
+                      EndDrawing();
+                      continue;
+                  }
+
+                  // STATE_PLAYING
+                  Rectangle btnPause = { sw - 95, 20, 75, 65 };
+                  Rectangle btnJump  = { sw - 155, sh - 135, 130, 105 };
+                  Rectangle btnBreak = { sw - 155, sh - 255, 130, 105 };
+                  Rectangle btnPlace = { sw - 300, sh - 135, 130, 105 };
+                  Vector2 joyCenter  = { 145, sh - 145 };
+
+                  if (GuiButton(btnPause, "||", (Color){ 30, 30, 40, 200 }, 28)) {
+                      state = STATE_PAUSED;
+                  }
+
+                  Vector3 forward = Vector3Normalize(Vector3Subtract(cam.target, cam.position));
+                  Vector3 right   = Vector3Normalize(Vector3CrossProduct(forward, cam.up));
+                  Vector3 moveDir = { 0 };
+
+                  bool doJump = false, doBreak = false, doPlace = false;
+                  bool lookTouching = false;
+
+                  int touchCount = GetTouchPointCount();
+                  for (int i = 0; i < touchCount; i++) {
+                      Vector2 tp = GetTouchPosition(i);
+                      if (CheckCollisionPointRec(tp, btnPause)) continue;
+
+                      bool hitHotbar = false;
+                      float hbStartX = sw / 2.0f - (5 * 72) / 2.0f;
+                      for (int s = 0; s < 5; s++) {
+                          Rectangle slotRect = { hbStartX + s * 72, sh - 85, 66, 66 };
+                          if (CheckCollisionPointRec(tp, slotRect)) {
+                              selectedSlot = s;
+                              hitHotbar = true;
+                          }
+                      }
+                      if (hitHotbar) continue;
+
+                      if (CheckCollisionPointRec(tp, btnJump)) {
+                          doJump = true;
+                      } else if (CheckCollisionPointRec(tp, btnBreak)) {
+                          doBreak = true;
+                      } else if (CheckCollisionPointRec(tp, btnPlace)) {
+                          doPlace = true;
+                      } else if (tp.x < sw * 0.35f) {
+                          Vector2 delta = Vector2Subtract(tp, joyCenter);
+                          if (Vector2Length(delta) > 10.0f) {
+                              delta = Vector2Normalize(delta);
+                              Vector3 flatFwd = Vector3Normalize((Vector3){ forward.x, 0, forward.z });
+                              moveDir = Vector3Add(moveDir, Vector3Scale(flatFwd, -delta.y));
+                              moveDir = Vector3Add(moveDir, Vector3Scale(right, delta.x));
+                          }
+                      } else {
+                          lookTouching = true;
+                          if (lastLookTouch.x >= 0) {
+                              Vector2 lookDelta = Vector2Subtract(tp, lastLookTouch);
+                              forward = Vector3RotateByAxisAngle(forward, cam.up, -lookDelta.x * 0.004f);
+                              forward = Vector3RotateByAxisAngle(forward, right, -lookDelta.y * 0.004f);
+                          }
+                          lastLookTouch = tp;
+                      }
+                  }
+                  if (!lookTouching) lastLookTouch = (Vector2){ -1, -1 };
+
+                  if (Vector3Length(moveDir) > 0) moveDir = Vector3Normalize(moveDir);
+                  Vector3 nextPos = cam.position;
+                  nextPos.x += moveDir.x * 5.5f * dt;
+                  if (!CheckPlayerCollision(nextPos)) cam.position.x = nextPos.x;
+
+                  nextPos = cam.position;
+                  nextPos.z += moveDir.z * 5.5f * dt;
+                  if (!CheckPlayerCollision(nextPos)) cam.position.z = nextPos.z;
+
+                  if (grounded && doJump) {
+                      PlaySound(sndJump);
+                      playerVel.y = JUMP_FORCE;
+                      grounded = false;
+                  }
+                  playerVel.y += GRAVITY * dt;
+                  nextPos = cam.position;
+                  nextPos.y += playerVel.y * dt;
+
+                  if (!CheckPlayerCollision(nextPos)) {
+                      cam.position.y = nextPos.y;
+                      grounded = false;
                   } else {
-                      g_u.ice_b_active = 0;
+                      if (playerVel.y < 0) grounded = true;
+                      playerVel.y = 0;
                   }
-              }
-          }
+                  cam.target = Vector3Add(cam.position, forward);
 
-          static void target_block(int* bx, int* by, int* bz, int place) {
-              float yr = g_u.yaw * (float)(M_PI / 180.0);
-              float pr = g_u.pitch * (float)(M_PI / 180.0);
-              float dx = sinf(yr) * cosf(pr);
-              float dy = sinf(pr);
-              float dz = -cosf(yr) * cosf(pr);
-              float dist = place ? 2.5f : 3.5f;
-              *bx = (int)floorf(g_u.px + dx * dist);
-              *by = (int)floorf(g_u.py + dy * dist);
-              *bz = (int)floorf(g_u.pz + dz * dist);
-          }
-
-          static void break_block(int bx, int by, int bz) {
-              if (in_world_bounds(bx, by, bz) && by >= 1) {
-                  if (get_world_block(bx, by, bz) != 0) {
-                      set_world_block(bx, by, bz, 0);
-                      g_u.broken_cnt++;
-                      sfx_kind(2);
+                  if (cam.position.y < -10.0f) {
+                      cam.position = (Vector3){ 12.0f, 14.0f, 12.0f };
+                      playerVel = (Vector3){ 0 };
                   }
-              }
-          }
 
-          static void place_block(int bx, int by, int bz) {
-              if (in_world_bounds(bx, by, bz)) {
-                  if (get_world_block(bx, by, bz) == 0) {
-                      set_world_block(bx, by, bz, 3610);
-                      g_u.placed_cnt++;
-                  }
-              }
-          }
-
-          static void attack_action(void) {
-              sfx_kind(3);
-              int dmg = 4 + g_u.sword_tier;
-              for (int i = 0; i < g_u.mob_cnt; i++) {
-                  iNeoActiveMob* am = &g_u.mobs[i];
-                  if (!am->alive || am->archetype == 0) continue;
-                  float dx = am->x - g_u.px;
-                  float dz = am->z - g_u.pz;
-                  if (sqrtf(dx * dx + dz * dz) <= 5.0f) {
-                      am->hp -= dmg;
-                      if (am->hp <= 0) {
-                          am->hp = 0;
-                          am->alive = 0;
-                          sfx_kind(2);
+                  int bx = (int)floorf(cam.position.x);
+                  int by = (int)floorf(cam.position.y - 1.7f);
+                  int bz = (int)floorf(cam.position.z);
+                  if (bx >= 0 && bx < CHUNK_X && by >= 0 && by < CHUNK_Y && bz >= 0 && bz < CHUNK_Z) {
+                      if (world[bx][by][bz].id == BLK_BRITTLE_ICE) {
+                          world[bx][by][bz].stateTimer += dt;
+                          if (world[bx][by][bz].stateTimer > 0.7f) {
+                              PlaySound(sndBreak);
+                              world[bx][by][bz].id = BLK_AIR;
+                          }
                       }
                   }
-              }
-          }
 
-          static void save_world_state(void) {
-              char fname[128];
-              snprintf(fname, sizeof(fname), "ineocraft_seed_%u.txt", g_u.seed);
-              FILE* f = fopen(fname, "w");
-              if (!f) return;
-              fprintf(f, "game=iNeoCraft\nworld_scale=%dx%d (~%d blocks)\nseed=%u\ntime=%s\nsword=%s\nbroken=%d\nplaced=%d\nborder_hits=%d\n",
-                      WORLD_W, WORLD_D, WORLD_TOTAL_BLOCKS, g_u.seed, g_u.is_day ? "DAY" : "NIGHT",
-                      g_u.swords[g_u.sword_tier], g_u.broken_cnt, g_u.placed_cnt, g_u.border_hits);
-              fclose(f);
-              MessageBoxA(NULL, "Saved World!", "iNeoCraft", MB_OK | MB_ICONINFORMATION);
-          }
-
-          static void draw_box(float x, float y, float z, float sx, float sy, float sz, float r, float g, float b) {
-              float hx = sx * 0.5f, hy = sy * 0.5f, hz = sz * 0.5f;
-              if (g_u.tex_ready) {
-                  glEnable(GL_TEXTURE_2D);
-                  glBindTexture(GL_TEXTURE_2D, g_u.tex_id);
-              }
-              glColor3f(r, g, b);
-              glBegin(GL_QUADS);
-              glTexCoord2f(0.0f, 1.0f); glVertex3f(x-hx,y+hy,z-hz);
-              glTexCoord2f(0.0f, 0.0f); glVertex3f(x-hx,y+hy,z+hz);
-              glTexCoord2f(1.0f, 0.0f); glVertex3f(x+hx,y+hy,z+hz);
-              glTexCoord2f(1.0f, 1.0f); glVertex3f(x+hx,y+hy,z-hz);
-
-              glTexCoord2f(0.0f, 1.0f); glVertex3f(x-hx,y-hy,z-hz);
-              glTexCoord2f(1.0f, 1.0f); glVertex3f(x+hx,y-hy,z-hz);
-              glTexCoord2f(1.0f, 0.0f); glVertex3f(x+hx,y-hy,z+hz);
-              glTexCoord2f(0.0f, 0.0f); glVertex3f(x-hx,y-hy,z+hz);
-
-              glColor3f(r*0.85f,g*0.85f,b*0.85f);
-              glTexCoord2f(0.0f, 0.0f); glVertex3f(x-hx,y-hy,z+hz);
-              glTexCoord2f(1.0f, 0.0f); glVertex3f(x+hx,y-hy,z+hz);
-              glTexCoord2f(1.0f, 1.0f); glVertex3f(x+hx,y+hy,z+hz);
-              glTexCoord2f(0.0f, 1.0f); glVertex3f(x-hx,y+hy,z+hz);
-
-              glTexCoord2f(1.0f, 0.0f); glVertex3f(x-hx,y-hy,z-hz);
-              glTexCoord2f(1.0f, 1.0f); glVertex3f(x-hx,y+hy,z-hz);
-              glTexCoord2f(0.0f, 1.0f); glVertex3f(x+hx,y+hy,z-hz);
-              glTexCoord2f(0.0f, 0.0f); glVertex3f(x+hx,y-hy,z-hz);
-
-              glColor3f(r*0.74f,g*0.74f,b*0.74f);
-              glTexCoord2f(0.0f, 0.0f); glVertex3f(x-hx,y-hy,z-hz);
-              glTexCoord2f(1.0f, 0.0f); glVertex3f(x-hx,y-hy,z+hz);
-              glTexCoord2f(1.0f, 1.0f); glVertex3f(x-hx,y+hy,z+hz);
-              glTexCoord2f(0.0f, 1.0f); glVertex3f(x-hx,y+hy,z-hz);
-
-              glTexCoord2f(1.0f, 0.0f); glVertex3f(x+hx,y-hy,z-hz);
-              glTexCoord2f(1.0f, 1.0f); glVertex3f(x+hx,y+hy,z-hz);
-              glTexCoord2f(0.0f, 1.0f); glVertex3f(x+hx,y+hy,z+hz);
-              glTexCoord2f(0.0f, 0.0f); glVertex3f(x+hx,y-hy,z+hz);
-              glEnd();
-              if (g_u.tex_ready) glDisable(GL_TEXTURE_2D);
-          }
-
-          static const char* era_label(UpdateEra e) {
-              if (e == ERA_1_0_TO_1_6) return "1.0-1.6 (End/Wither)";
-              if (e == ERA_1_8_TO_1_16) return "1.8-1.16 (Oceans/Nether)";
-              if (e == ERA_1_17_TO_1_21) return "1.17-1.21 (Caves/Mace/Copper)";
-              return "26.1-26.4 (Tiny/Chaos/Wild/Freeze)";
-          }
-
-          static void update_title(HWND hwnd, int sprinting) {
-              char t[460];
-              if (g_u.in_gui) {
-                  snprintf(t, sizeof(t), "iNeoCraft GUI | %s | Click PLAY or Press ENTER [H:Controls]",
-                           era_label((UpdateEra)g_u.gui_selected_era));
-              } else {
-                  snprintf(t, sizeof(t),
-                           "iNeoCraft | %s | Pos:(%.0f,%.0f) [0..%d,0..%d] | %s | %s [H:Help F:Hit F5:Save]",
-                           sprinting ? "SPRINT" : "WALK", g_u.px, g_u.pz, WORLD_W, WORLD_D,
-                           g_u.is_day ? "DAY" : "NIGHT", era_label(g_u.era));
-              }
-              SetWindowTextA(hwnd, t);
-          }
-
-          static void keys_poll(HWND hwnd) {
-              static int ph = 0, pen = 0;
-              int nh = (GetAsyncKeyState('H') & 0x8000) ? 1 : 0;
-              int nen = (GetAsyncKeyState(VK_RETURN) & 0x8000) ? 1 : 0;
-              if (nh && !ph) show_controls_help(hwnd);
-              ph = nh;
-
-              if (g_u.in_gui) {
-                  for (int k = 0; k < 4; k++) {
-                      if (GetAsyncKeyState('1' + k) & 0x8000) {
-                          g_u.gui_selected_era = k;
-                          update_title(hwnd, 0);
+                  if (doBreak || doPlace) {
+                      for (float d = 0.5f; d < 5.0f; d += 0.15f) {
+                          Vector3 p = Vector3Add(cam.position, Vector3Scale(forward, d));
+                          int hx = (int)floorf(p.x), hy = (int)floorf(p.y), hz = (int)floorf(p.z);
+                          if (hx >= 0 && hx < CHUNK_X && hy >= 0 && hy < CHUNK_Y && hz >= 0 && hz < CHUNK_Z && world[hx][hy][hz].id != BLK_AIR) {
+                              if (doBreak) {
+                                  PlaySound(sndBreak);
+                                  world[hx][hy][hz].id = BLK_AIR;
+                              } else {
+                                  Vector3 prev = Vector3Add(cam.position, Vector3Scale(forward, d - 0.2f));
+                                  int px = (int)floorf(prev.x), py = (int)floorf(prev.y), pz = (int)floorf(prev.z);
+                                  if (px >= 0 && px < CHUNK_X && py >= 0 && py < CHUNK_Y && pz >= 0 && pz < CHUNK_Z && world[px][py][pz].id == BLK_AIR) {
+                                      PlaySound(sndPlace);
+                                      world[px][py][pz].id = hotbar[selectedSlot];
+                                  }
+                              }
+                              break;
+                          }
                       }
                   }
-                  if (nen && !pen) {
-                      start_game_from_gui(g_u.gui_selected_era);
-                      update_title(hwnd, 0);
-                  }
-                  pen = nen;
-                  return;
-              }
-              pen = nen;
 
-              int sprinting = (GetAsyncKeyState(VK_SHIFT) & 0x8000) ? 1 : 0;
-              float sp = sprinting ? 0.58f : 0.28f;
-              float yr = g_u.yaw * (float)(M_PI / 180.0);
-              float fx = sinf(yr), fz = -cosf(yr), rx = cosf(yr), rz = sinf(yr);
-
-              if (GetAsyncKeyState('W') & 0x8000) { g_u.px += fx * sp; g_u.pz += fz * sp; }
-              if (GetAsyncKeyState('S') & 0x8000) { g_u.px -= fx * sp; g_u.pz -= fz * sp; }
-              if (GetAsyncKeyState('A') & 0x8000) { g_u.px -= rx * sp; g_u.pz -= rz * sp; }
-              if (GetAsyncKeyState('D') & 0x8000) { g_u.px += rx * sp; g_u.pz += rz * sp; }
-
-              if ((GetAsyncKeyState(VK_SPACE) & 0x8000) && g_u.grounded) {
-                  g_u.vy = 0.28f;
-                  g_u.grounded = 0;
-                  sfx_kind(1);
-              }
-              if (GetAsyncKeyState('C') & 0x8000) {
-                  g_u.py -= 0.22f;
-              }
-
-              clamp_player_to_bounds();
-              update_title(hwnd, sprinting);
-
-              for (int k = 0; k < 5; k++) {
-                  if (GetAsyncKeyState('1' + k) & 0x8000) g_u.sword_tier = k;
-              }
-
-              static int pf = 0, ps = 0;
-              int nf = (GetAsyncKeyState('F') & 0x8000) ? 1 : 0;
-              int ns = (GetAsyncKeyState(VK_F5) & 0x8000) ? 1 : 0;
-              if (nf && !pf) attack_action();
-              if (ns && !ps) save_world_state();
-              pf = nf; ps = ns;
-          }
-
-          static void render_gui(int w, int h) {
-              glViewport(0, 0, w, h);
-              glClearColor(0.10f, 0.14f, 0.22f, 1.0f);
-              glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-              glMatrixMode(GL_PROJECTION); glLoadIdentity();
-              gluPerspective(60.0, (double)w / (double)h, 0.1, 80.0);
-              glMatrixMode(GL_MODELVIEW); glLoadIdentity();
-              gluLookAt(0.0, 2.2, 6.5, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0);
-
-              float er = 0.78f, eg = 0.72f, eb = 0.92f;
-              if (g_u.gui_selected_era == 1) { er = 0.65f; eg = 0.22f; eb = 0.22f; }
-              else if (g_u.gui_selected_era == 2) { er = 0.22f; eg = 0.76f; eb = 0.62f; }
-              else if (g_u.gui_selected_era == 3) { er = 0.55f; eg = 0.88f; eb = 0.98f; }
-              draw_box(-1.6f, 1.2f, 0.0f, 1.3f, 1.3f, 1.3f, er, eg, eb);
-
-              draw_box(1.2f, 1.2f, 0.0f, 2.2f, 0.9f, 0.5f, 0.22f, 0.78f, 0.36f);
-              SwapBuffers(g_hdc);
-          }
-
-          static void render_scene(HWND hwnd) {
-              RECT rc;
-              GetClientRect(hwnd, &rc);
-              int w = rc.right > 1 ? rc.right : 1024;
-              int h = rc.bottom > 1 ? rc.bottom : 680;
-
-              if (g_u.in_gui) {
-                  render_gui(w, h);
-                  return;
-              }
-
-              glViewport(0, 0, w, h);
-              if (g_u.is_day) glClearColor(0.45f, 0.72f, 0.96f, 1.0f);
-              else glClearColor(0.05f, 0.08f, 0.18f, 1.0f);
-              glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-              glMatrixMode(GL_PROJECTION); glLoadIdentity();
-              gluPerspective(65.0, (double)w / (double)h, 0.1, 160.0);
-              glMatrixMode(GL_MODELVIEW); glLoadIdentity();
-
-              float yr = g_u.yaw * (float)(M_PI / 180.0);
-              float pr = g_u.pitch * (float)(M_PI / 180.0);
-              gluLookAt(g_u.px, g_u.py, g_u.pz,
-                        g_u.px + sinf(yr) * cosf(pr),
-                        g_u.py + sinf(pr),
-                        g_u.pz - cosf(yr) * cosf(pr), 0.0f, 1.0f, 0.0f);
-
-              float light = g_u.is_day ? 1.0f : 0.45f;
-              int cx = (int)g_u.px;
-              int cz = (int)g_u.pz;
-              int x0 = cx - VIEW_RADIUS; if (x0 < 0) x0 = 0;
-              int x1 = cx + VIEW_RADIUS; if (x1 >= WORLD_W) x1 = WORLD_W - 1;
-              int z0 = cz - VIEW_RADIUS; if (z0 < 0) z0 = 0;
-              int z1 = cz + VIEW_RADIUS; if (z1 >= WORLD_D) z1 = WORLD_D - 1;
-
-              for (int x = x0; x <= x1; x++) {
-                  for (int z = z0; z <= z1; z++) {
-                      for (int y = 0; y < HMAX; y++) {
-                          uint16_t bid = get_world_block(x, y, z);
-                          if (bid == 0 || bid >= BLOCK_CATALOG_SIZE) continue;
-                          const iNeoBlockDef* bd = &g_u.block_db[bid];
-                          draw_box((float)x + 0.5f, (float)y + 0.5f, (float)z + 0.5f, 1.0f, 1.0f, 1.0f,
-                                   bd->r * light, bd->g * light, bd->b * light);
+                  if (frostbite.active && Vector3Distance(frostbite.pos, cam.position) < 14.0f) {
+                      frostbite.shootCooldown -= dt;
+                      if (frostbite.shootCooldown <= 0.0f && !iceBall.active) {
+                          iceBall.active = true;
+                          iceBall.pos = Vector3Add(frostbite.pos, (Vector3){ 0, 1.0f, 0 });
+                          iceBall.vel = Vector3Scale(Vector3Normalize(Vector3Subtract(cam.position, iceBall.pos)), 9.0f);
+                          frostbite.shootCooldown = 2.5f;
                       }
                   }
-              }
-
-              if (cx < 6 || cx > WORLD_W - 6 || cz < 6 || cz > WORLD_D - 6) {
-                  for (int z = z0; z <= z1; z += 2) {
-                      if (cx < 6) draw_box(0.5f, 2.0f, (float)z + 0.5f, 0.4f, 4.0f, 0.4f, 0.95f, 0.25f, 0.25f);
-                      if (cx > WORLD_W - 6) draw_box((float)WORLD_W - 0.5f, 2.0f, (float)z + 0.5f, 0.4f, 4.0f, 0.4f, 0.95f, 0.25f, 0.25f);
-                  }
-                  for (int x = x0; x <= x1; x += 2) {
-                      if (cz < 6) draw_box((float)x + 0.5f, 2.0f, 0.5f, 0.4f, 4.0f, 0.4f, 0.95f, 0.25f, 0.25f);
-                      if (cz > WORLD_D - 6) draw_box((float)x + 0.5f, 2.0f, (float)WORLD_D - 0.5f, 0.4f, 4.0f, 0.4f, 0.95f, 0.25f, 0.25f);
-                  }
-              }
-
-              for (int i = 0; i < g_u.mob_cnt; i++) {
-                  const iNeoActiveMob* am = &g_u.mobs[i];
-                  if (!am->alive) continue;
-                  const iNeoMobDef* md = &g_u.mob_db[am->mob_id % MOB_CATALOG_SIZE];
-                  draw_box(am->x, am->y + 0.5f, am->z, 0.65f, 1.0f, 0.45f, md->r * light, md->g * light, md->b * light);
-                  draw_box(am->x, am->y + 1.25f, am->z, 0.55f, 0.55f, 0.55f, md->r * 1.1f * light, md->g * 1.1f * light, md->b * 1.1f * light);
-              }
-
-              if (g_u.ice_b_active) {
-                  draw_box(g_u.ice_bx, g_u.ice_by, g_u.ice_bz, 0.32f, 0.32f, 0.32f, 0.35f, 0.92f, 1.00f);
-              }
-
-              SwapBuffers(g_hdc);
-          }
-
-          LRESULT CALLBACK AllErasProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-              if (msg == WM_CREATE) {
-                  PIXELFORMATDESCRIPTOR pfd = {sizeof(pfd),1,PFD_DRAW_TO_WINDOW|PFD_SUPPORT_OPENGL|PFD_DOUBLEBUFFER,PFD_TYPE_RGBA,24,0,0,0,0,0,0,0,0,0,0,0,0,16,0,0,PFD_MAIN_PLANE,0,0,0,0};
-                  g_hdc = GetDC(hwnd);
-                  SetPixelFormat(g_hdc, ChoosePixelFormat(g_hdc, &pfd), &pfd);
-                  g_hrc = wglCreateContext(g_hdc);
-                  wglMakeCurrent(g_hdc, g_hrc);
-                  glEnable(GL_DEPTH_TEST);
-
-                  init_registries();
-                  init_pure_c_wavs_and_texture();
-                  g_u.in_gui = 1;
-                  g_u.gui_selected_era = 3;
-                  update_title(hwnd, 0);
-              } else if (msg == WM_LBUTTONDOWN) {
-                  if (g_u.in_gui) {
-                      RECT rc;
-                      GetClientRect(hwnd, &rc);
-                      int w = rc.right > 1 ? rc.right : 1024;
-                      int h = rc.bottom > 1 ? rc.bottom : 680;
-                      int mx = LOWORD(lp), my = HIWORD(lp);
-                      if (mx >= (int)(w * 0.22f) && mx <= (int)(w * 0.44f) && my >= (int)(h * 0.25f) && my <= (int)(h * 0.65f)) {
-                          g_u.gui_selected_era = (g_u.gui_selected_era + 1) % 4;
-                          update_title(hwnd, 0);
-                      } else if (mx >= (int)(w * 0.50f) && mx <= (int)(w * 0.78f) && my >= (int)(h * 0.25f) && my <= (int)(h * 0.65f)) {
-                          start_game_from_gui(g_u.gui_selected_era);
-                          update_title(hwnd, 0);
+                  if (iceBall.active) {
+                      iceBall.pos = Vector3Add(iceBall.pos, Vector3Scale(iceBall.vel, dt));
+                      if (Vector3Distance(iceBall.pos, cam.position) < 0.8f || IsSolid((int)iceBall.pos.x, (int)iceBall.pos.y, (int)iceBall.pos.z)) {
+                          iceBall.active = false;
                       }
-                  } else {
-                      int bx, by, bz;
-                      target_block(&bx, &by, &bz, 0);
-                      break_block(bx, by, bz);
                   }
-              } else if (msg == WM_RBUTTONDOWN) {
-                  if (!g_u.in_gui) {
-                      int bx, by, bz;
-                      target_block(&bx, &by, &bz, 1);
-                      place_block(bx, by, bz);
+
+                  BeginDrawing();
+                  ClearBackground((Color){ 14, 20, 32, 255 });
+                  RenderWorld3D(cam);
+
+                  DrawCircle(sw / 2, sh / 2, 4, WHITE);
+                  DrawCircleLines((int)joyCenter.x, (int)joyCenter.y, 85, Fade(WHITE, 0.5f));
+                  DrawRectangleRec(btnJump,  Fade(SKYBLUE, 0.45f));
+                  DrawRectangleRec(btnBreak, Fade(RED, 0.45f));
+                  DrawRectangleRec(btnPlace, Fade(GREEN, 0.45f));
+                  DrawText("JUMP",  (int)btnJump.x + 30,  (int)btnJump.y + 42,  24, WHITE);
+                  DrawText("BREAK", (int)btnBreak.x + 22, (int)btnBreak.y + 42, 24, WHITE);
+                  DrawText("PLACE", (int)btnPlace.x + 22, (int)btnPlace.y + 42, 24, WHITE);
+
+                  float hbStartX = sw / 2.0f - (5 * 72) / 2.0f;
+                  for (int s = 0; s < 5; s++) {
+                      Rectangle slotRect = { hbStartX + s * 72, sh - 85, 66, 66 };
+                      DrawRectangleRec(slotRect, Fade(BLACK, 0.6f));
+                      DrawRectangle((int)slotRect.x + 15, (int)slotRect.y + 15, 36, 36, GetBlockColor(hotbar[s], 0.0f));
+                      DrawRectangleLinesEx(slotRect, (s == selectedSlot) ? 4 : 2, (s == selectedSlot) ? YELLOW : GRAY);
                   }
-              } else if (msg == WM_MOUSEMOVE) {
-                  int mx = LOWORD(lp), my = HIWORD(lp);
-                  if (!g_u.in_gui && g_has_prev && (wp & MK_LBUTTON)) {
-                      g_u.yaw += (mx - g_prev.x) * 0.35f;
-                      g_u.pitch -= (my - g_prev.y) * 0.35f;
-                      if (g_u.pitch > 85.0f) g_u.pitch = 85.0f;
-                      if (g_u.pitch < -85.0f) g_u.pitch = -85.0f;
-                  }
-                  g_prev.x = mx; g_prev.y = my; g_has_prev = 1;
-              } else if (msg == WM_DESTROY) {
-                  g_run = 0;
-                  if (g_u.tex_ready) glDeleteTextures(1, &g_u.tex_id);
-                  free_pure_c_wavs();
-                  if (g_hrc) { wglMakeCurrent(NULL, NULL); wglDeleteContext(g_hrc); }
-                  if (g_hdc) ReleaseDC(hwnd, g_hdc);
-                  PostQuitMessage(0);
-              } else {
-                  return DefWindowProcA(hwnd, msg, wp, lp);
+                  const char* selName = GetBlockName(hotbar[selectedSlot]);
+                  DrawText(selName, (sw - MeasureText(selName, 20)) / 2, sh - 112, 20, YELLOW);
+
+                  DrawText("Ineocraft v1.0", 20, 20, 22, SKYBLUE);
+                  DrawFPS(20, 48);
+                  EndDrawing();
               }
+
+              UnloadSound(sndBreak);
+              UnloadSound(sndPlace);
+              UnloadSound(sndJump);
+              CloseAudioDevice();
+              CloseWindow();
               return 0;
           }
+          EOF
 
-          int WINAPI WinMain(HINSTANCE hi, HINSTANCE hp, LPSTR cl, int ns) {
-              (void)hi; (void)hp; (void)cl;
-              memset(&g_u, 0, sizeof(g_u));
-              WNDCLASSA wc = {0};
-              wc.lpfnWndProc = AllErasProc;
-              wc.hInstance = hi;
-              wc.lpszClassName = "iNeoCraftPureC";
-              wc.hCursor = LoadCursorA(NULL, IDC_ARROW);
-              RegisterClassA(&wc);
-
-              HWND hwnd = CreateWindowExA(0, wc.lpszClassName, "iNeoCraft",
-                                          WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-                                          CW_USEDEFAULT, CW_USEDEFAULT, 1024, 680,
-                                          NULL, NULL, hi, NULL);
-              ShowWindow(hwnd, ns);
-
-              MSG m;
-              while (g_run) {
-                  while (PeekMessageA(&m, NULL, 0, 0, PM_REMOVE)) {
-                      if (m.message == WM_QUIT) g_run = 0;
-                      TranslateMessage(&m);
-                      DispatchMessageA(&m);
-                  }
-                  keys_poll(hwnd);
-                  tick_world(0.016f);
-                  render_scene(hwnd);
-                  Sleep(16);
-              }
-              return 0;
-          }
-          '@
-          Set-Content -Path "src/ineocraft.c" -Value $cCode -Encoding UTF8
-
-      - name: Compile Pure C Single EXE
+      - name: Clone Raylib 5.5
         run: |
-          gcc -O2 -mwindows src/ineocraft.c -o iNeoCraft.exe -static -lopengl32 -lglu32 -lgdi32 -luser32 -lwinmm
+          git clone --depth 1 --branch 5.5 https://github.com/raysan5/raylib.git
 
-      - name: Upload Artifact
+      - name: Compile Raylib & Ineocraft for ARMv7 (armeabi-v7a)
+        run: |
+          cd raylib/src
+          make clean || true
+          make PLATFORM=PLATFORM_ANDROID \
+            ANDROID_NDK=$ANDROID_HOME/ndk/26.3.11579264 \
+            ANDROID_ARCH=arm \
+            ANDROID_API_VERSION=21
+          cd ../..
+
+          mkdir -p apk_build/lib/armeabi-v7a
+          NDK_TOOLCHAIN=$ANDROID_HOME/ndk/26.3.11579264/toolchains/llvm/prebuilt/linux-x86_64/bin
+          $NDK_TOOLCHAIN/armv7a-linux-androideabi21-clang -shared main.c \
+            -march=armv7-a -mfloat-abi=softfp -mfpu=vfpv3-d16 \
+            -o apk_build/lib/armeabi-v7a/libmain.so \
+            -Iraylib/src -I$ANDROID_HOME/ndk/26.3.11579264/sources/android/native_app_glue \
+            $ANDROID_HOME/ndk/26.3.11579264/sources/android/native_app_glue/android_native_app_glue.c \
+            raylib/src/libraylib.a \
+            -llog -landroid -lEGL -lGLESv2 -lOpenSLES -lm -u ANativeActivity_onCreate
+
+      - name: Compile Raylib & Ineocraft for ARM64 (arm64-v8a)
+        run: |
+          cd raylib/src
+          make clean
+          make PLATFORM=PLATFORM_ANDROID \
+            ANDROID_NDK=$ANDROID_HOME/ndk/26.3.11579264 \
+            ANDROID_ARCH=arm64 \
+            ANDROID_API_VERSION=21
+          cd ../..
+
+          mkdir -p apk_build/lib/arm64-v8a
+          NDK_TOOLCHAIN=$ANDROID_HOME/ndk/26.3.11579264/toolchains/llvm/prebuilt/linux-x86_64/bin
+          $NDK_TOOLCHAIN/aarch64-linux-android21-clang -shared main.c \
+            -o apk_build/lib/arm64-v8a/libmain.so \
+            -Iraylib/src -I$ANDROID_HOME/ndk/26.3.11579264/sources/android/native_app_glue \
+            $ANDROID_HOME/ndk/26.3.11579264/sources/android/native_app_glue/android_native_app_glue.c \
+            raylib/src/libraylib.a \
+            -llog -landroid -lEGL -lGLESv2 -lOpenSLES -lm -u ANativeActivity_onCreate
+
+      - name: Package & Sign Universal APK
+        run: |
+          cat << 'EOF' > apk_build/AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+              package="com.iblast.ineocraft"
+              android:versionCode="6"
+              android:versionName="1.0">
+              <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="34" />
+              <uses-feature android:glEsVersion="0x00020000" android:required="true" />
+              <application android:label="Ineocraft" android:icon="@drawable/icon" android:hasCode="false">
+                  <activity android:name="android.app.NativeActivity"
+                      android:theme="@android:style/Theme.NoTitleBar.Fullscreen"
+                      android:configChanges="orientation|keyboardHidden|screenSize"
+                      android:screenOrientation="landscape"
+                      android:exported="true">
+                      <meta-data android:name="android.app.lib_name" android:value="main" />
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          BUILD_TOOLS=$ANDROID_HOME/build-tools/34.0.0
+          PLATFORM_JAR=$ANDROID_HOME/platforms/android-34/android.jar
+
+          $BUILD_TOOLS/aapt package -f -M apk_build/AndroidManifest.xml \
+            -S apk_build/res -I $PLATFORM_JAR -F apk_build/unsigned.apk apk_build
+
+          cd apk_build
+          $BUILD_TOOLS/aapt add unsigned.apk lib/armeabi-v7a/libmain.so
+          $BUILD_TOOLS/aapt add unsigned.apk lib/arm64-v8a/libmain.so
+          $BUILD_TOOLS/zipalign -f 4 unsigned.apk aligned.apk
+
+          keytool -genkeypair -validity 10000 -dname "CN=iBlast" \
+            -keystore debug.keystore -storepass android -keypass android \
+            -alias androiddebugkey -keyalg RSA -keysize 2048
+
+          $BUILD_TOOLS/apksigner sign --ks debug.keystore \
+            --ks-pass pass:android --key-pass pass:android \
+            --out ineocraft_v1.0_universal.apk aligned.apk
+
+      - name: Upload Ineocraft APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: iNeoCraft-PureC-Single-EXE
-          path: |
-            iNeoCraft.exe
-            CONTROLS_README.txt
-            assets_packs/*
+          name: ineocraft-v1.0-universal-apk
+          path: apk_build/ineocraft_v1.0_universal.apk
