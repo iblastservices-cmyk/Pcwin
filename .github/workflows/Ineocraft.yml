@@ -9,12 +9,15 @@ jobs:
   build-ineocraft-apk:
     runs-on: ubuntu-latest
     steps:
-      - name: Setup Java 17 & Android SDK/NDK
-        uses: android-actions/setup-android@v3
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
 
-      - name: Install NDK and Build Tools
+      - name: Setup Android SDK & NDK
         run: |
-          sdkmanager "ndk;26.3.11579264" "build-tools;34.0.0" "platforms;android-34"
+          echo "y" | sudo $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "ndk;26.3.11579264" "build-tools;34.0.0" "platforms;android-34"
 
       - name: Generate Custom App Icon (icon.png)
         run: |
@@ -335,7 +338,6 @@ jobs:
                       continue;
                   }
 
-                  // STATE_PLAYING
                   Rectangle btnPause = { sw - 95, 20, 75, 65 };
                   Rectangle btnJump  = { sw - 155, sh - 135, 130, 105 };
                   Rectangle btnBreak = { sw - 155, sh - 255, 130, 105 };
@@ -522,40 +524,23 @@ jobs:
         run: |
           cd raylib/src
           make clean || true
-          make PLATFORM=PLATFORM_ANDROID \
-            ANDROID_NDK=$ANDROID_HOME/ndk/26.3.11579264 \
-            ANDROID_ARCH=arm \
-            ANDROID_API_VERSION=21
+          make PLATFORM=PLATFORM_ANDROID             ANDROID_NDK=$ANDROID_HOME/ndk/26.3.11579264             ANDROID_ARCH=arm             ANDROID_API_VERSION=21
           cd ../..
 
           mkdir -p apk_build/lib/armeabi-v7a
           NDK_TOOLCHAIN=$ANDROID_HOME/ndk/26.3.11579264/toolchains/llvm/prebuilt/linux-x86_64/bin
-          $NDK_TOOLCHAIN/armv7a-linux-androideabi21-clang -shared main.c \
-            -march=armv7-a -mfloat-abi=softfp -mfpu=vfpv3-d16 \
-            -o apk_build/lib/armeabi-v7a/libmain.so \
-            -Iraylib/src -I$ANDROID_HOME/ndk/26.3.11579264/sources/android/native_app_glue \
-            $ANDROID_HOME/ndk/26.3.11579264/sources/android/native_app_glue/android_native_app_glue.c \
-            raylib/src/libraylib.a \
-            -llog -landroid -lEGL -lGLESv2 -lOpenSLES -lm -u ANativeActivity_onCreate
+          $NDK_TOOLCHAIN/armv7a-linux-androideabi21-clang -shared main.c             -march=armv7-a -mfloat-abi=softfp -mfpu=vfpv3-d16             -o apk_build/lib/armeabi-v7a/libmain.so             -Iraylib/src -I$ANDROID_HOME/ndk/26.3.11579264/sources/android/native_app_glue             $ANDROID_HOME/ndk/26.3.11579264/sources/android/native_app_glue/android_native_app_glue.c             raylib/src/libraylib.a             -llog -landroid -lEGL -lGLESv2 -lOpenSLES -lm -u ANativeActivity_onCreate
 
       - name: Compile Raylib & Ineocraft for ARM64 (arm64-v8a)
         run: |
           cd raylib/src
           make clean
-          make PLATFORM=PLATFORM_ANDROID \
-            ANDROID_NDK=$ANDROID_HOME/ndk/26.3.11579264 \
-            ANDROID_ARCH=arm64 \
-            ANDROID_API_VERSION=21
+          make PLATFORM=PLATFORM_ANDROID             ANDROID_NDK=$ANDROID_HOME/ndk/26.3.11579264             ANDROID_ARCH=arm64             ANDROID_API_VERSION=21
           cd ../..
 
           mkdir -p apk_build/lib/arm64-v8a
           NDK_TOOLCHAIN=$ANDROID_HOME/ndk/26.3.11579264/toolchains/llvm/prebuilt/linux-x86_64/bin
-          $NDK_TOOLCHAIN/aarch64-linux-android21-clang -shared main.c \
-            -o apk_build/lib/arm64-v8a/libmain.so \
-            -Iraylib/src -I$ANDROID_HOME/ndk/26.3.11579264/sources/android/native_app_glue \
-            $ANDROID_HOME/ndk/26.3.11579264/sources/android/native_app_glue/android_native_app_glue.c \
-            raylib/src/libraylib.a \
-            -llog -landroid -lEGL -lGLESv2 -lOpenSLES -lm -u ANativeActivity_onCreate
+          $NDK_TOOLCHAIN/aarch64-linux-android21-clang -shared main.c             -o apk_build/lib/arm64-v8a/libmain.so             -Iraylib/src -I$ANDROID_HOME/ndk/26.3.11579264/sources/android/native_app_glue             $ANDROID_HOME/ndk/26.3.11579264/sources/android/native_app_glue/android_native_app_glue.c             raylib/src/libraylib.a             -llog -landroid -lEGL -lGLESv2 -lOpenSLES -lm -u ANativeActivity_onCreate
 
       - name: Package & Sign Universal APK
         run: |
@@ -586,21 +571,16 @@ jobs:
           BUILD_TOOLS=$ANDROID_HOME/build-tools/34.0.0
           PLATFORM_JAR=$ANDROID_HOME/platforms/android-34/android.jar
 
-          $BUILD_TOOLS/aapt package -f -M apk_build/AndroidManifest.xml \
-            -S apk_build/res -I $PLATFORM_JAR -F apk_build/unsigned.apk apk_build
+          $BUILD_TOOLS/aapt package -f -M apk_build/AndroidManifest.xml             -S apk_build/res -I $PLATFORM_JAR -F apk_build/unsigned.apk apk_build
 
           cd apk_build
           $BUILD_TOOLS/aapt add unsigned.apk lib/armeabi-v7a/libmain.so
           $BUILD_TOOLS/aapt add unsigned.apk lib/arm64-v8a/libmain.so
           $BUILD_TOOLS/zipalign -f 4 unsigned.apk aligned.apk
 
-          keytool -genkeypair -validity 10000 -dname "CN=iBlast" \
-            -keystore debug.keystore -storepass android -keypass android \
-            -alias androiddebugkey -keyalg RSA -keysize 2048
+          keytool -genkeypair -validity 10000 -dname "CN=iBlast"             -keystore debug.keystore -storepass android -keypass android             -alias androiddebugkey -keyalg RSA -keysize 2048
 
-          $BUILD_TOOLS/apksigner sign --ks debug.keystore \
-            --ks-pass pass:android --key-pass pass:android \
-            --out ineocraft_v1.0_universal.apk aligned.apk
+          $BUILD_TOOLS/apksigner sign --ks debug.keystore             --ks-pass pass:android --key-pass pass:android             --out ineocraft_v1.0_universal.apk aligned.apk
 
       - name: Upload Ineocraft APK Artifact
         uses: actions/upload-artifact@v4
