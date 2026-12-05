@@ -524,30 +524,39 @@ jobs:
       - name: Compile Raylib & Ineocraft for ARMv7 (armeabi-v7a)
         run: |
           NDK_PATH=$ANDROID_HOME/ndk/26.3.11579264
-          TOOLCHAIN=$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin
-          mkdir -p obj_armv7 apk_build/lib/armeabi-v7a
+          CC=$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi21-clang
+          GLUE=$NDK_PATH/sources/android/native_app_glue
+          CFLAGS="-DPLATFORM_ANDROID -DGRAPHICS_API_OPENGL_ES2 -Iraylib/src -Iraylib/src/external/glfw/include -I$GLUE -march=armv7-a -mfloat-abi=softfp -mfpu=vfpv3-d16 -fPIC -O2"
 
-          for src in raylib/src/rcore.c raylib/src/rshapes.c raylib/src/rtextures.c raylib/src/rtext.c raylib/src/rmodels.c raylib/src/raudio.c raylib/src/utils.c; do
-            $TOOLCHAIN/armv7a-linux-androideabi21-clang -c $src               -o obj_armv7/$(basename $src .c).o               -DPLATFORM_ANDROID -DGRAPHICS_API_OPENGL_ES2               -Iraylib/src -Iraylib/src/external/glfw/include               -I$NDK_PATH/sources/android/native_app_glue               -O2 -fPIC -march=armv7-a -mfloat-abi=softfp -mfpu=vfpv3-d16
+          mkdir -p obj_arm7 apk_build/lib/armeabi-v7a
+          for src in rcore rshapes rtextures rtext rmodels raudio utils; do
+            $CC $CFLAGS -c raylib/src/${src}.c -o obj_arm7/${src}.o
           done
+          $CC $CFLAGS -c $GLUE/android_native_app_glue.c -o obj_arm7/glue.o
+          $CC $CFLAGS -c main.c -o obj_arm7/main.o
 
-          $TOOLCHAIN/armv7a-linux-androideabi21-clang -shared main.c obj_armv7/*.o             $NDK_PATH/sources/android/native_app_glue/android_native_app_glue.c             -o apk_build/lib/armeabi-v7a/libmain.so             -DPLATFORM_ANDROID -DGRAPHICS_API_OPENGL_ES2             -Iraylib/src -I$NDK_PATH/sources/android/native_app_glue             -O2 -fPIC -march=armv7-a -mfloat-abi=softfp -mfpu=vfpv3-d16             -llog -landroid -lEGL -lGLESv2 -lOpenSLES -lm -u ANativeActivity_onCreate
+          $CC -shared obj_arm7/*.o -o apk_build/lib/armeabi-v7a/libmain.so             -llog -landroid -lEGL -lGLESv2 -lOpenSLES -lm -u ANativeActivity_onCreate
 
       - name: Compile Raylib & Ineocraft for ARM64 (arm64-v8a)
         run: |
           NDK_PATH=$ANDROID_HOME/ndk/26.3.11579264
-          TOOLCHAIN=$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin
+          CC=$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android21-clang
+          GLUE=$NDK_PATH/sources/android/native_app_glue
+          CFLAGS="-DPLATFORM_ANDROID -DGRAPHICS_API_OPENGL_ES2 -Iraylib/src -Iraylib/src/external/glfw/include -I$GLUE -fPIC -O2"
+
           mkdir -p obj_arm64 apk_build/lib/arm64-v8a
-
-          for src in raylib/src/rcore.c raylib/src/rshapes.c raylib/src/rtextures.c raylib/src/rtext.c raylib/src/rmodels.c raylib/src/raudio.c raylib/src/utils.c; do
-            $TOOLCHAIN/aarch64-linux-android21-clang -c $src               -o obj_arm64/$(basename $src .c).o               -DPLATFORM_ANDROID -DGRAPHICS_API_OPENGL_ES2               -Iraylib/src -Iraylib/src/external/glfw/include               -I$NDK_PATH/sources/android/native_app_glue               -O2 -fPIC
+          for src in rcore rshapes rtextures rtext rmodels raudio utils; do
+            $CC $CFLAGS -c raylib/src/${src}.c -o obj_arm64/${src}.o
           done
+          $CC $CFLAGS -c $GLUE/android_native_app_glue.c -o obj_arm64/glue.o
+          $CC $CFLAGS -c main.c -o obj_arm64/main.o
 
-          $TOOLCHAIN/aarch64-linux-android21-clang -shared main.c obj_arm64/*.o             $NDK_PATH/sources/android/native_app_glue/android_native_app_glue.c             -o apk_build/lib/arm64-v8a/libmain.so             -DPLATFORM_ANDROID -DGRAPHICS_API_OPENGL_ES2             -Iraylib/src -I$NDK_PATH/sources/android/native_app_glue             -O2 -fPIC             -llog -landroid -lEGL -lGLESv2 -lOpenSLES -lm -u ANativeActivity_onCreate
+          $CC -shared obj_arm64/*.o -o apk_build/lib/arm64-v8a/libmain.so             -llog -landroid -lEGL -lGLESv2 -lOpenSLES -lm -u ANativeActivity_onCreate
 
       - name: Package & Sign Universal APK
         run: |
-          cat << 'EOF' > apk_build/AndroidManifest.xml
+          mkdir -p apk_manifest
+          cat << 'EOF' > apk_manifest/AndroidManifest.xml
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android"
               package="com.iblast.ineocraft"
@@ -574,7 +583,7 @@ jobs:
           BUILD_TOOLS=$ANDROID_HOME/build-tools/34.0.0
           PLATFORM_JAR=$ANDROID_HOME/platforms/android-34/android.jar
 
-          $BUILD_TOOLS/aapt package -f -M apk_build/AndroidManifest.xml             -S apk_build/res -I $PLATFORM_JAR -F apk_build/unsigned.apk apk_build
+          $BUILD_TOOLS/aapt package -f -M apk_manifest/AndroidManifest.xml             -S apk_build/res -I $PLATFORM_JAR -F apk_build/unsigned.apk
 
           cd apk_build
           $BUILD_TOOLS/aapt add unsigned.apk lib/armeabi-v7a/libmain.so
