@@ -15,9 +15,10 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Setup Android SDK & NDK
+      - name: Install NDK and Build Tools
         run: |
-          echo "y" | sudo $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "ndk;26.3.11579264" "build-tools;34.0.0" "platforms;android-34"
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses || true
+          $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "ndk;26.3.11579264" "build-tools;34.0.0" "platforms;android-34"
 
       - name: Generate Custom App Icon (icon.png)
         run: |
@@ -522,25 +523,27 @@ jobs:
 
       - name: Compile Raylib & Ineocraft for ARMv7 (armeabi-v7a)
         run: |
-          cd raylib/src
-          make clean || true
-          make PLATFORM=PLATFORM_ANDROID             ANDROID_NDK=$ANDROID_HOME/ndk/26.3.11579264             ANDROID_ARCH=arm             ANDROID_API_VERSION=21
-          cd ../..
+          NDK_PATH=$ANDROID_HOME/ndk/26.3.11579264
+          TOOLCHAIN=$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin
+          mkdir -p obj_armv7 apk_build/lib/armeabi-v7a
 
-          mkdir -p apk_build/lib/armeabi-v7a
-          NDK_TOOLCHAIN=$ANDROID_HOME/ndk/26.3.11579264/toolchains/llvm/prebuilt/linux-x86_64/bin
-          $NDK_TOOLCHAIN/armv7a-linux-androideabi21-clang -shared main.c             -march=armv7-a -mfloat-abi=softfp -mfpu=vfpv3-d16             -o apk_build/lib/armeabi-v7a/libmain.so             -Iraylib/src -I$ANDROID_HOME/ndk/26.3.11579264/sources/android/native_app_glue             $ANDROID_HOME/ndk/26.3.11579264/sources/android/native_app_glue/android_native_app_glue.c             raylib/src/libraylib.a             -llog -landroid -lEGL -lGLESv2 -lOpenSLES -lm -u ANativeActivity_onCreate
+          for src in raylib/src/rcore.c raylib/src/rshapes.c raylib/src/rtextures.c raylib/src/rtext.c raylib/src/rmodels.c raylib/src/raudio.c raylib/src/utils.c; do
+            $TOOLCHAIN/armv7a-linux-androideabi21-clang -c $src               -o obj_armv7/$(basename $src .c).o               -DPLATFORM_ANDROID -DGRAPHICS_API_OPENGL_ES2               -Iraylib/src -Iraylib/src/external/glfw/include               -I$NDK_PATH/sources/android/native_app_glue               -O2 -fPIC -march=armv7-a -mfloat-abi=softfp -mfpu=vfpv3-d16
+          done
+
+          $TOOLCHAIN/armv7a-linux-androideabi21-clang -shared main.c obj_armv7/*.o             $NDK_PATH/sources/android/native_app_glue/android_native_app_glue.c             -o apk_build/lib/armeabi-v7a/libmain.so             -DPLATFORM_ANDROID -DGRAPHICS_API_OPENGL_ES2             -Iraylib/src -I$NDK_PATH/sources/android/native_app_glue             -O2 -fPIC -march=armv7-a -mfloat-abi=softfp -mfpu=vfpv3-d16             -llog -landroid -lEGL -lGLESv2 -lOpenSLES -lm -u ANativeActivity_onCreate
 
       - name: Compile Raylib & Ineocraft for ARM64 (arm64-v8a)
         run: |
-          cd raylib/src
-          make clean
-          make PLATFORM=PLATFORM_ANDROID             ANDROID_NDK=$ANDROID_HOME/ndk/26.3.11579264             ANDROID_ARCH=arm64             ANDROID_API_VERSION=21
-          cd ../..
+          NDK_PATH=$ANDROID_HOME/ndk/26.3.11579264
+          TOOLCHAIN=$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin
+          mkdir -p obj_arm64 apk_build/lib/arm64-v8a
 
-          mkdir -p apk_build/lib/arm64-v8a
-          NDK_TOOLCHAIN=$ANDROID_HOME/ndk/26.3.11579264/toolchains/llvm/prebuilt/linux-x86_64/bin
-          $NDK_TOOLCHAIN/aarch64-linux-android21-clang -shared main.c             -o apk_build/lib/arm64-v8a/libmain.so             -Iraylib/src -I$ANDROID_HOME/ndk/26.3.11579264/sources/android/native_app_glue             $ANDROID_HOME/ndk/26.3.11579264/sources/android/native_app_glue/android_native_app_glue.c             raylib/src/libraylib.a             -llog -landroid -lEGL -lGLESv2 -lOpenSLES -lm -u ANativeActivity_onCreate
+          for src in raylib/src/rcore.c raylib/src/rshapes.c raylib/src/rtextures.c raylib/src/rtext.c raylib/src/rmodels.c raylib/src/raudio.c raylib/src/utils.c; do
+            $TOOLCHAIN/aarch64-linux-android21-clang -c $src               -o obj_arm64/$(basename $src .c).o               -DPLATFORM_ANDROID -DGRAPHICS_API_OPENGL_ES2               -Iraylib/src -Iraylib/src/external/glfw/include               -I$NDK_PATH/sources/android/native_app_glue               -O2 -fPIC
+          done
+
+          $TOOLCHAIN/aarch64-linux-android21-clang -shared main.c obj_arm64/*.o             $NDK_PATH/sources/android/native_app_glue/android_native_app_glue.c             -o apk_build/lib/arm64-v8a/libmain.so             -DPLATFORM_ANDROID -DGRAPHICS_API_OPENGL_ES2             -Iraylib/src -I$NDK_PATH/sources/android/native_app_glue             -O2 -fPIC             -llog -landroid -lEGL -lGLESv2 -lOpenSLES -lm -u ANativeActivity_onCreate
 
       - name: Package & Sign Universal APK
         run: |
