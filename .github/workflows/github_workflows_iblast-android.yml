@@ -1,4 +1,4 @@
-name: Build PhilZ Touch for GT-S5570I (tassve)
+name: Build PhilZ Touch ZIPs for GT-S5570I (tassve)
 
 on:
   workflow_dispatch:
@@ -60,8 +60,44 @@ jobs:
           lunch cm_tassve-userdebug
           mka -j$(nproc) recoveryimage
 
-      - name: Upload Recovery Artifact
+      - name: Package Portable & Full Installable ZIPs
+        run: |
+          OUT_DIR=~/philz/out/target/product/tassve
+          PKG_DIR=~/philz_packages
+          mkdir -p $PKG_DIR/portable/META-INF/com/google/android
+          mkdir -p $PKG_DIR/installer/META-INF/com/google/android
+          mkdir -p $PKG_DIR/output
+
+          # Copy compiled recovery.img and update-binary from build output
+          cp $OUT_DIR/recovery.img $PKG_DIR/output/recovery.img
+          UPDATE_BIN=$(find $OUT_DIR/system/bin -name "updater" | head -n 1)
+
+          # 1. Build Portable ZIP (extracts recovery ramdisk/binary to /tmp and launches temporarily)
+          cp "$UPDATE_BIN" $PKG_DIR/portable/META-INF/com/google/android/update-binary
+          cp -r $OUT_DIR/recovery/root/* $PKG_DIR/portable/
+          cat << 'EOF' > $PKG_DIR/portable/META-INF/com/google/android/updater-script
+          ui_print("Starting Portable PhilZ Touch Recovery...");
+          package_extract_dir("sbin", "/sbin");
+          package_extract_dir("res", "/res");
+          set_perm_recursive(0, 0, 0755, 0755, "/sbin");
+          run_program("/sbin/sh", "-c", "killall recovery; /sbin/recovery &");
+          EOF
+          cd $PKG_DIR/portable && zip -r9 $PKG_DIR/output/PhilZ-Touch-Portable-tassve.zip .
+
+          # 2. Build Full Installable ZIP (flashes recovery.img to recovery partition)
+          cp "$UPDATE_BIN" $PKG_DIR/installer/META-INF/com/google/android/update-binary
+          cp $OUT_DIR/recovery.img $PKG_DIR/installer/recovery.img
+          cat << 'EOF' > $PKG_DIR/installer/META-INF/com/google/android/updater-script
+          ui_print("Installing PhilZ Touch Recovery for GT-S5570I...");
+          package_extract_file("recovery.img", "/tmp/recovery.img");
+          run_program("/sbin/busybox", "dd", "if=/tmp/recovery.img", "of=/dev/block/bml7");
+          delete("/tmp/recovery.img");
+          ui_print("Installation complete!");
+          EOF
+          cd $PKG_DIR/installer && zip -r9 $PKG_DIR/output/PhilZ-Touch-Full-Installer-tassve.zip .
+
+      - name: Upload All Recovery Files
         uses: actions/upload-artifact@v4
         with:
-          name: philz-recovery-tassve
-          path: ~/philz/out/target/product/tassve/recovery.img
+          name: philz-touch-tassve-zips
+          path: ~/philz_packages/output/*
