@@ -26,7 +26,7 @@ jobs:
 
       - name: Clone Official PhilZ Source, Device Tree & Build Tools
         run: |
-          mkdir -p ~/dyano/device/samsung ~/dyano/bootable ~/dyano/external ~/dyano/system ~/dyano/hardware
+          mkdir -p ~/dyano/device/samsung ~/dyano/bootable/recovery ~/dyano/external ~/dyano/system ~/dyano/hardware
           cd ~/dyano
           GH="https://github.com"
 
@@ -50,17 +50,9 @@ jobs:
           git clone "$GH/LineageOS/android_hardware_libhardware" hardware/libhardware -b cm-11.0
           git clone "$GH/LineageOS/android_hardware_libhardware_legacy" hardware/libhardware_legacy -b cm-11.0
 
-      - name: Configure Dyano Recovery & Fix recoveryimage Target
+      - name: Configure Dyano Recovery & Force Enable recoveryimage Target
         run: |
-          cd ~/dyano/build
-          git config user.email "dyano@build.local"
-          git config user.name "Dyano"
-          for commit in c1b0bb6 6b21727 fddc5f4; do
-            git cherry-pick $commit || git cherry-pick --abort
-          done
-          git reset --hard HEAD
-
-          # إنشاء منتج الريكفري فقط
+          # تعريف منتج الريكفري فقط
           cat << 'EOF' > ~/dyano/device/samsung/tassve/dyano_tassve.mk
           $(call inherit-product, $(SRC_TARGET_DIR)/product/embedded.mk)
           PRODUCT_NAME := dyano_tassve
@@ -75,17 +67,20 @@ jobs:
               $(LOCAL_DIR)/dyano_tassve.mk
           EOF
 
-          # تعطيل أي سكربت bootimg مخصص يحجب هدف recoveryimage القياسي
+          # إزالة القيود التي تمنع بناء recoveryimage في أجهزة bcm21553
+          sed -i '/TARGET_NO_RECOVERY/d' ~/dyano/device/samsung/tassve/BoardConfig.mk || true
+          sed -i '/TARGET_NO_RECOVERY/d' ~/dyano/device/samsung/bcm21553-common/BoardConfigCommon.mk || true
           sed -i '/BOARD_CUSTOM_BOOTIMG_MK/d' ~/dyano/device/samsung/tassve/BoardConfig.mk || true
           sed -i '/BOARD_CUSTOM_BOOTIMG_MK/d' ~/dyano/device/samsung/bcm21553-common/BoardConfigCommon.mk || true
 
-          # توفير ملف نواة مبدئي وتفعيل بناء recoveryimage القياسي بالكامل
+          # توفير ملف نواة مبدئي وتفعيل بناء recoveryimage القياسي إجبارياً
           mkdir -p ~/dyano/device/samsung/tassve/prebuilt
-          touch ~/dyano/device/samsung/tassve/prebuilt/zImage
+          dd if=/dev/zero of=~/dyano/device/samsung/tassve/prebuilt/zImage bs=1024 count=16
 
           cat << 'EOF' >> ~/dyano/device/samsung/tassve/BoardConfig.mk
 
-          # Enable Standard recoveryimage & Dyano Recovery Native Features
+          # Force Enable recoveryimage & Dyano Recovery Native Features
+          TARGET_NO_RECOVERY := false
           TARGET_PREBUILT_KERNEL := device/samsung/tassve/prebuilt/zImage
           TARGET_NO_BOOTLOADER := true
           TARGET_NO_RADIOIMAGE := true
@@ -95,6 +90,11 @@ jobs:
           BOARD_HAS_NO_SELECT_BUTTON := false
           BOARD_RECOVERY_SWIPE := true
           ENABLE_LOKI_RECOVERY := false
+          EOF
+
+          # ربط مسار bootable/recovery بـ bootable/recovery-philz لضمان قراءة ملفات البناء
+          cat << 'EOF' > ~/dyano/bootable/recovery/Android.mk
+          include $(call all-subdir-makefiles)
           EOF
 
           # تخصيص الاسم إلى Dyano Recovery
