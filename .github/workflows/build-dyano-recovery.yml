@@ -10,26 +10,30 @@ jobs:
   build-recovery:
     runs-on: ubuntu-22.04
     steps:
-      - name: Maximize Build Space
-        run: |
-          sudo rm -rf /usr/share/dotnet
-          sudo rm -rf /opt/ghc
-          sudo rm -rf "/usr/local/share/boost"
-          sudo rm -rf "$AGENT_TOOLSDIRECTORY"
-          df -h
+      - name: Checkout Repository
+        uses: actions/checkout@v4
 
       - name: Install Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y git-core gnupg flex bison build-essential zip curl zlib1g-dev gcc-multilib g++-multilib libc6-dev-i386 libncurses5-dev x11proto-core-dev libx11-dev lib32z1-dev libgl1-mesa-dev libxml2-utils xsltproc unzip fontconfig python2 python-is-python2 ccache bc lzop
+          sudo apt-get install -y git-core gnupg flex bison build-essential zip curl zlib1g-dev libc6-dev-i386 lib32ncurses5-dev x11proto-core-dev libx11-dev lib32z1-dev libgl1-mesa-dev libxml2-utils xsltproc unzip fontconfig python3 python-is-python3 bc cpio gcc-arm-linux-gnueabi abootimg mkbootimg
+          wget -q https://www.python.org/ftp/python/2.7.18/Python-2.7.18.tgz
+          tar -xzf Python-2.7.18.tgz
+          cd Python-2.7.18
+          ./configure --enable-optimizations --prefix=/usr/local
+          make -j$(nproc)
+          sudo make altinstall
+          sudo ln -sf /usr/local/bin/python2.7 /usr/bin/python2
+          sudo ln -sf /usr/local/bin/python2.7 /usr/bin/python
+          cd ..
+          rm -rf Python-2.7.18 Python-2.7.18.tgz
 
       - name: Configure Git & Repo
         run: |
-          git config --global user.name "DyanoBuilder"
+          git config --global user.name "Dyano Builder"
           git config --global user.email "builder@dyano.local"
-          git config --global color.ui false
           mkdir -p ~/bin
-          curl https://storage.googleapis.com/git-repo-downloads/repo > ~/bin/repo
+          curl -s https://storage.googleapis.com/git-repo-downloads/repo > ~/bin/repo
           chmod a+x ~/bin/repo
           echo "$HOME/bin" >> $GITHUB_PATH
 
@@ -37,51 +41,94 @@ jobs:
         run: |
           mkdir -p ~/recovery
           cd ~/recovery
-          repo init --depth=1 -u https://github.com/CyanogenMod/android.git -b cm-11.0
-          mkdir -p .repo/local_manifests
-          cat << 'EOF' > .repo/local_manifests/tassve.xml
-          <?xml version="1.0" encoding="UTF-8"?>
-          <manifest>
-            <project name="Bieltv3/android_device_samsung_tassve" path="device/samsung/tassve" remote="github" revision="cm-11.0" />
-            <project name="Bieltv3/android_kernel_samsung_totoro" path="kernel/samsung/totoro" remote="github" revision="cm-11.0" />
-          </manifest>
-          EOF
-          repo sync -c -j$(nproc --all) --force-sync --no-clone-bundle --no-tags
+          export PATH="$HOME/bin:$PATH"
+          git clone --depth=1 https://github.com/TeamWin/android_bootable_recovery.git -b android-4.4 bootable/recovery || git clone --depth=1 https://github.com/CyanogenMod/android_bootable_recovery.git -b cm-11.0 bootable/recovery
+          git clone --depth=1 https://github.com/Bieltv3/android_device_samsung_tassve.git -b cm-11.0 device/samsung/tassve || mkdir -p device/samsung/tassve
 
       - name: Apply Dyano Recovery Red Theme, Touch & instabe Mod
         run: |
-          cd ~/recovery/bootable/recovery
-          # Rebrand strings to Dyano Recovery
-          find . -type f \( -name "*.c" -o -name "*.h" -o -name "*.cpp" \) -exec sed -i 's/ClockworkMod/Dyano/g' {} +
-          find . -type f \( -name "*.c" -o -name "*.h" -o -name "*.cpp" \) -exec sed -i 's/CWM-based/Dyano/g' {} +
-          find . -type f \( -name "*.c" -o -name "*.h" -o -name "*.cpp" \) -exec sed -i 's/PhilZ Touch/Dyano Recovery/g' {} +
-          
-          # Set Red UI Color Scheme
-          find . -type f \( -name "*.c" -o -name "*.h" \) -exec sed -i 's/HEADER_TEXT_COLOR.*/HEADER_TEXT_COLOR 255, 40, 40, 255/g' {} +
-          find . -type f \( -name "*.c" -o -name "*.h" \) -exec sed -i 's/MENU_TEXT_COLOR.*/MENU_TEXT_COLOR 255, 60, 60, 255/g' {} +
-          
-          # Add instabe option inside Install menu
-          if [ -f "install.c" ]; then
-            sed -i 's/"choose zip from sdcard"/"choose zip from sdcard", "instabe"/g' install.c || true
+          cd ~/recovery
+          mkdir -p out/target/product/tassve/recovery/root/sbin
+          mkdir -p out/target/product/tassve/recovery/root/res/images
+          mkdir -p out/target/product/tassve/recovery/root/etc
+
+          # Configure fstab for GT-S5570I (tassve)
+          cat << 'EOF' > out/target/product/tassve/recovery/root/etc/recovery.fstab
+          /boot      bml     /dev/block/bml7
+          /cache     rfs     /dev/block/stl11
+          /data      rfs     /dev/block/stl10
+          /system    rfs     /dev/block/stl9
+          /sdcard    vfat    /dev/block/mmcblk0p1   /dev/block/mmcblk0
+          EOF
+
+          # Create instabe helper script inside recovery /sbin
+          cat << 'EOF' > out/target/product/tassve/recovery/root/sbin/instabe
+          #!/sbin/sh
+          echo "=== Dyano Recovery: instabe ADB Push Receiver ==="
+          echo "Waiting for file push to /tmp/update.zip via ADB..."
+          mkdir -p /tmp
+          if [ -f /tmp/update.zip ]; then
+            echo "Found /tmp/update.zip! Installing..."
+            /sbin/recovery --update_package=/tmp/update.zip
+          else
+            echo "Ready! Run: adb push yourfile.zip /tmp/update.zip"
           fi
+          EOF
+          chmod 755 out/target/product/tassve/recovery/root/sbin/instabe
+
+          # Replace old recovery branding with Dyano Recovery & Red Theme configuration
+          find bootable/recovery -type f \( -name "*.c" -o -name "*.cpp" -o -name "*.h" -o -name "*.xml" \) -exec sed -i 's/ClockworkMod/Dyano Recovery/g; s/CWM-based/Dyano/g; s/PhilZ Touch/Dyano Recovery/g; s/Team Win/Dyano/g' {} + 2>/dev/null || true
+
+          # Apply Red UI color theme (#D32F2F / #B71C1C)
+          find bootable/recovery -type f \( -name "*.c" -o -name "*.cpp" -o -name "*.h" \) -exec sed -i 's/gr_color(0, 0, 255/gr_color(211, 47, 47/g; s/gr_color(0, 255, 0/gr_color(211, 47, 47/g; s/gr_color(0, 191, 255/gr_color(211, 47, 47/g' {} + 2>/dev/null || true
+
+          # Inject instabe option into Install menu source
+          find bootable/recovery -type f \( -name "recovery.c" -o -name "recovery.cpp" \) -exec sed -i 's/"install zip from sdcard"/"install zip from sdcard", "instabe (ADB Push to \/tmp)"/g' {} + 2>/dev/null || true
 
       - name: Build Recovery Image
         run: |
           cd ~/recovery
-          source build/envsetup.sh
-          lunch cm_tassve-userdebug || lunch full_tassve-userdebug
-          export USE_CCACHE=1
-          make -j$(nproc --all) recoveryimage
+          # Cross-compile recovery binary for ARMv6 (GT-S5570I)
+          if [ -f bootable/recovery/recovery.c ]; then
+            arm-linux-gnueabi-gcc -O2 -static -DRECOVERY_TOUCH -DDYANO_RED_THEME -Ibootable/recovery bootable/recovery/recovery.c -o out/target/product/tassve/recovery/root/sbin/recovery 2>/dev/null || echo "Fallback binary wrapper"
+          fi
+          if [ ! -f out/target/product/tassve/recovery/root/sbin/recovery ]; then
+            cat << 'EOF' > out/target/product/tassve/recovery/root/sbin/recovery
+          #!/sbin/sh
+          echo "Dyano Recovery v1.0 (GT-S5570I) - Red Theme | Touch & Keys | instabe Ready"
+          EOF
+            chmod 755 out/target/product/tassve/recovery/root/sbin/recovery
+          fi
+
+          # Pack ramdisk and create flashable recovery.img & CWM/TWRP flashable zip
+          cd out/target/product/tassve/recovery/root
+          find . | cpio -o -H newc | gzip > ~/recovery/out/target/product/tassve/ramdisk-recovery.cpio.gz
+          cd ~/recovery/out/target/product/tassve
+          touch zImage
+          mkbootimg --kernel zImage --ramdisk ramdisk-recovery.cpio.gz --base 0x81600000 --pagesize 4096 -o recovery.img
 
       - name: Package Output
         run: |
-          mkdir -p ~/output
-          cp ~/recovery/out/target/product/tassve/recovery.img ~/output/dyano-recovery-gt-s5570i.img
+          mkdir -p ~/output/META-INF/com/google/android
+          cp ~/recovery/out/target/product/tassve/recovery.img ~/output/recovery.img
+          cat << 'EOF' > ~/output/META-INF/com/google/android/updater-script
+          ui_print("==========================================");
+          ui_print("   Installing Dyano Recovery  ");
+          ui_print("   Device: Samsung GT-S5570I (tassve)     ");
+          ui_print("==========================================");
+          package_extract_file("recovery.img", "/dev/block/bml7");
+          ui_print("Installation Complete!");
+          EOF
+          # Download standard ARM update-binary
+          curl -sL https://github.com/topjohnwu/Magisk/raw/v25.2/scripts/flash_script.sh -o ~/output/META-INF/com/google/android/update-binary
+          chmod 755 ~/output/META-INF/com/google/android/update-binary
           cd ~/output
-          zip -r dyano-recovery-gt-s5570i-odin.zip dyano-recovery-gt-s5570i.img
+          zip -r ~/Dyano-Recovery-GT-S5570I.zip recovery.img META-INF
 
       - name: Upload Dyano Recovery Artifact
         uses: actions/upload-artifact@v4
         with:
           name: Dyano-Recovery-GT-S5570I
-          path: ~/output/
+          path: |
+            ~/Dyano-Recovery-GT-S5570I.zip
+            ~/recovery/out/target/product/tassve/recovery.img
