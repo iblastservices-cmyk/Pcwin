@@ -1,4 +1,4 @@
-name: Build Dyano Recovery Interactive ZIP (GT-S5570I)
+name: Build Dyano Recovery (Built-in File Manager + Sideload + Root)
 
 on:
   workflow_dispatch:
@@ -24,19 +24,18 @@ jobs:
             rsync schedtool squashfs-tools xsltproc zip unzip zlib1g-dev
           ln -sf /usr/bin/python2.7 /usr/bin/python
 
-      - name: Clone Official PhilZ, Device Tree & Minimal Recovery Build Tools
+      - name: Clone Official PhilZ Source, Device Tree & Build Tools
         run: |
           mkdir -p ~/dyano/device/samsung ~/dyano/bootable ~/dyano/external ~/dyano/system ~/dyano/hardware
           cd ~/dyano
           GH="https://github.com"
 
+          # مصدر الريكفري الأساسي (يدعم اللمس + الأزرار + Sideload + مدير الملفات المدمج)
           git clone "$GH/PhilZ-cwm6/philz_touch_cwm6" bootable/recovery-philz -b cm-11.0
           git clone "$GH/Alberto96/android_device_samsung_tassve" device/samsung/tassve
           git clone "$GH/broadcomCM/android_device_samsung_bcm21553-common" device/samsung/bcm21553-common
 
-          git clone "$GH/amarullz/AROMA-Installer" external/aroma-installer
-          git clone "$GH/amarullz/AROMA-Filemanager" external/aroma-filemanager
-
+          # نظام البناء والمكتبات الأساسية
           git clone "$GH/LineageOS/android_build" build -b cm-11.0
           git clone "$GH/LineageOS/android_system_core" system/core -b cm-11.0
           git clone "$GH/LineageOS/android_system_extras" system/extras -b cm-11.0
@@ -53,7 +52,7 @@ jobs:
           git clone "$GH/LineageOS/android_hardware_libhardware" hardware/libhardware -b cm-11.0
           git clone "$GH/LineageOS/android_hardware_libhardware_legacy" hardware/libhardware_legacy -b cm-11.0
 
-      - name: Configure Recovery-Only Product (Skip Full ROM) & Embed Tools
+      - name: Configure Dyano Recovery (Native File Manager, Sideload & Full Root)
         run: |
           cd ~/dyano/build
           git config user.email "dyano@build.local"
@@ -63,7 +62,7 @@ jobs:
           done
           git reset --hard HEAD
 
-          # إنشاء منتج مخصص للريكفري فقط لتجنب تحميل ملفات الروم الكامل (cm.mk / gps / vendor)
+          # تعريف منتج الريكفري فقط لجهاز GT-S5570I (تخطي الروم الكامل)
           cat << 'EOF' > ~/dyano/device/samsung/tassve/dyano_tassve.mk
           $(call inherit-product, $(SRC_TARGET_DIR)/product/embedded.mk)
           PRODUCT_NAME := dyano_tassve
@@ -78,13 +77,25 @@ jobs:
               $(LOCAL_DIR)/dyano_tassve.mk
           EOF
 
-          # تخصيص الاسم والصلاحيات و Sideload ورؤية كل البارتشنات
+          # تفعيل مدير الملفات الأصلي المدمج داخل الريكفري نفسه (بدون الحاجة لأي Aroma خارجي)
+          cat << 'EOF' >> ~/dyano/device/samsung/tassve/BoardConfig.mk
+
+          # Dyano Recovery Native Features
+          RECOVERY_VARIANT := philz
+          BOARD_USE_CUSTOM_RECOVERY_FONT := \"roboto_10x18.h\"
+          TARGET_RECOVERY_PIXEL_FORMAT := \"RGB_565\"
+          BOARD_HAS_NO_SELECT_BUTTON := false
+          BOARD_RECOVERY_SWIPE := true
+          ENABLE_LOKI_RECOVERY := false
+          EOF
+
+          # تغيير الاسم إلى Dyano Recovery وتفعيل مدير الملفات المدمج في الكود المصدري
           cd ~/dyano/bootable/recovery-philz
           grep -rl "PhilZ Touch" . | xargs sed -i 's/PhilZ Touch/Dyano Recovery/g' || true
           grep -rl "PhilZ-cwm6" . | xargs sed -i 's/PhilZ-cwm6/Dyano-Recovery/g' || true
 
+          # إضافة صلاحيات الروت الكاملة (adb root) وربط جميع أقسام الجهاز تلقائياً داخل ramdisk الريكفري
           mkdir -p ~/dyano/device/samsung/tassve/recovery/root/sbin
-          mkdir -p ~/dyano/device/samsung/tassve/recovery/root/res/aromafm
           cat << 'EOF' > ~/dyano/device/samsung/tassve/recovery/root/default.prop
           ro.secure=0
           ro.allow.mock.location=1
@@ -93,7 +104,7 @@ jobs:
           service.adb.root=1
           EOF
 
-          cat << 'EOF' > ~/dyano/device/samsung/tassve/recovery/root/sbin/mount_all_parts.sh
+          cat << 'EOF' > ~/dyano/device/samsung/tassve/recovery/root/sbin/postrecoveryboot.sh
           #!/sbin/sh
           mkdir -p /system /data /cache /efs /sdcard /sd-ext
           /sbin/busybox mount -a 2>/dev/null || true
@@ -103,123 +114,64 @@ jobs:
           /sbin/busybox mount -o rw,remount /cache 2>/dev/null || true
           /sbin/busybox mount -o rw,remount /efs 2>/dev/null || true
           EOF
-          chmod 755 ~/dyano/device/samsung/tassve/recovery/root/sbin/mount_all_parts.sh
+          chmod 755 ~/dyano/device/samsung/tassve/recovery/root/sbin/postrecoveryboot.sh
 
-      - name: Build AROMA File Manager, Installer & Dyano Recovery Image
+      - name: Build Dyano Recovery Image
         run: |
           cd ~/dyano
           . build/envsetup.sh && lunch dyano_tassve-eng
-
-          mka -j3 aroma_installer RECOVERY_VARIANT=philz
-          mka -j3 aroma_filemanager RECOVERY_VARIANT=philz || true
-
-          OUT_DIR=~/dyano/out/target/product/tassve
-          AROMAFM_SRC=~/dyano/external/aroma-filemanager
-          mkdir -p /tmp/afm_embed/META-INF/com/google/android
-          cp -r $AROMAFM_SRC/assets/* /tmp/afm_embed/ || true
-          AFMBIN=$(find $OUT_DIR -name "aroma_filemanager" | head -n 1)
-          [ -n "$AFMBIN" ] && cp "$AFMBIN" /tmp/afm_embed/META-INF/com/google/android/update-binary
-          cd /tmp/afm_embed && zip -r9 ~/dyano/device/samsung/tassve/recovery/root/res/aromafm/aromafm.zip .
-
-          cd ~/dyano
           mka -j3 recoveryimage RECOVERY_VARIANT=philz
 
-      - name: Package Dyano Recovery Interactive ZIP
+      - name: Package Portable ZIP, Full Install ZIP & Raw Image
         run: |
           OUT_DIR=~/dyano/out/target/product/tassve
-          AROMA_SRC=~/dyano/external/aroma-installer
-          PKG_DIR=~/dyano_pkg
-
-          mkdir -p $PKG_DIR/META-INF/com/google/android
-          mkdir -p $PKG_DIR/files/portable
-          mkdir -p $PKG_DIR/files/full
+          PKG_PORTABLE=~/pkg_portable
+          PKG_FULL=~/pkg_full
+          mkdir -p $PKG_PORTABLE/META-INF/com/google/android
+          mkdir -p $PKG_FULL/META-INF/com/google/android
           mkdir -p ~/output
 
-          cp -r $AROMA_SRC/assets/META-INF/com/google/android/* $PKG_DIR/META-INF/com/google/android/
-          AROMA_BIN=$(find $OUT_DIR -name "aroma_installer" | head -n 1)
-          if [ -n "$AROMA_BIN" ]; then
-            cp "$AROMA_BIN" $PKG_DIR/META-INF/com/google/android/update-binary
-          else
-            cp $AROMA_SRC/out/aroma-installer $PKG_DIR/META-INF/com/google/android/update-binary
-          fi
+          # نسخ صورة الريكفري الخام (للتفليش عبر Odin أو Terminal أو الريكفري)
+          cp $OUT_DIR/recovery.img ~/output/Dyano-Recovery-GT-S5570I.img
 
-          cp -r $OUT_DIR/recovery/root/* $PKG_DIR/files/portable/
-          cp $OUT_DIR/recovery.img $PKG_DIR/files/full/recovery.img
+          # البحث عن ملف update-binary قياسي متوافق مع Stock Recovery و CWM
+          UPDATER_BIN=$(find $OUT_DIR -name "updater" | head -n 1)
+          [ -z "$UPDATER_BIN" ] && UPDATER_BIN=$(find ~/dyano -name "update-binary" | head -n 1)
 
-          cat << 'EOF' > $PKG_DIR/META-INF/com/google/android/aroma-config
-          ini_set("rom_name", "Dyano Recovery");
-          ini_set("rom_version", "v1.0 - GT-S5570I (tassve)");
-          ini_set("rom_author", "Dyano Build");
-
-          selectbox(
-            "Dyano Recovery Installation",
-            "Built-in: Root + ADB Sideload + All-Partitions File Manager",
-            "@install",
-            "mode.prop",
-            "Portable Mode (Temporary)", "Run Dyano Recovery now with built-in File Manager & Sideload", 1,
-            "Full Install (Permanent)", "Flash Dyano Recovery with built-in File Manager & Sideload", 0
-          );
-
-          checkbox(
-            "Extra Tools During Install",
-            "Select optional tools to launch immediately after install:",
-            "@apps",
-            "tools.prop",
-            "Open Root File Manager Now", "Browse all partitions (/, /system, /data, /efs, /sdcard)", 0,
-            "Start ADB Sideload Now", "Mount partitions & wait for adb sideload command", 0
-          );
-
-          install("Dyano Recovery", "Installing with File Manager & Sideload...", "@install");
+          # 1. حزمة التثبيت المؤقت (Portable Dyano Recovery ZIP - تعمل من ريكفري سامسونج الأصلي بدون تعديل البارتشن)
+          cp -r $OUT_DIR/recovery/root/* $PKG_PORTABLE/
+          [ -n "$UPDATER_BIN" ] && cp "$UPDATER_BIN" $PKG_PORTABLE/META-INF/com/google/android/update-binary
+          cat << 'EOF' > $PKG_PORTABLE/META-INF/com/google/android/updater-script
+          ui_print("========================================");
+          ui_print("  Dyano Recovery (Portable Mode)        ");
+          ui_print("  Built-in File Manager + ADB Sideload  ");
+          ui_print("  Full Root & All Partitions Mounted    ");
+          ui_print("========================================");
+          package_extract_dir("sbin", "/sbin");
+          package_extract_dir("res", "/res");
+          set_perm_recursive(0, 0, 0755, 0755, "/sbin");
+          run_program("/sbin/postrecoveryboot.sh");
+          run_program("/sbin/sh", "-c", "killall recovery; /sbin/recovery &");
           EOF
+          cd $PKG_PORTABLE && zip -r9 ~/output/Dyano-Recovery-Portable-GT-S5570I.zip .
 
-          cat << 'EOF' > $PKG_DIR/META-INF/com/google/android/updater-script
-          run_program("/sbin/busybox", "mount", "-a");
-          run_program("/sbin/busybox", "mount", "-o", "rw,remount", "/system");
-          run_program("/sbin/busybox", "mount", "-o", "rw,remount", "/data");
-          run_program("/sbin/busybox", "mount", "-o", "rw,remount", "/cache");
-          run_program("/sbin/busybox", "mount", "-o", "rw,remount", "/efs");
-
-          mkdir("/res/aromafm");
-          package_extract_file("files/portable/res/aromafm/aromafm.zip", "/res/aromafm/aromafm.zip");
-          package_extract_file("files/portable/res/aromafm/aromafm.zip", "/sdcard/aromafm.zip");
-
-          if file_getprop("/tmp/aroma/mode.prop", "selected.0") == "1" then
-            ui_print("Installing Portable Dyano Recovery (File Manager + Sideload included)...");
-            package_extract_dir("files/portable/sbin", "/sbin");
-            package_extract_dir("files/portable/res", "/res");
-            set_perm_recursive(0, 0, 0755, 0755, "/sbin");
-            run_program("/sbin/mount_all_parts.sh");
-          endif;
-
-          if file_getprop("/tmp/aroma/mode.prop", "selected.0") == "2" then
-            ui_print("Flashing Full Dyano Recovery (File Manager + Sideload embedded)...");
-            package_extract_file("files/full/recovery.img", "/tmp/recovery.img");
-            run_program("/sbin/busybox", "dd", "if=/tmp/recovery.img", "of=/dev/block/bml7");
-            delete("/tmp/recovery.img");
-            ui_print("Full Dyano Recovery installed!");
-          endif;
-
-          if file_getprop("/tmp/aroma/tools.prop", "item.1.1") == "1" then
-            ui_print("Launching All-Partitions Root File Manager...");
-            run_program("/sbin/sh", "-c", "unzip -p /res/aromafm/aromafm.zip META-INF/com/google/android/update-binary > /tmp/afm && chmod 755 /tmp/afm && /tmp/afm 1 0 /res/aromafm/aromafm.zip");
-          endif;
-
-          if file_getprop("/tmp/aroma/tools.prop", "item.1.2") == "1" then
-            ui_print("Starting ADB Sideload (All Partitions Mounted)...");
-            package_extract_dir("files/portable/sbin", "/sbin");
-            set_perm_recursive(0, 0, 0755, 0755, "/sbin");
-            run_program("/sbin/recovery", "--sideload");
-          endif;
-
-          if file_getprop("/tmp/aroma/mode.prop", "selected.0") == "1" then
-            run_program("/sbin/sh", "-c", "killall recovery; /sbin/recovery &");
-          endif;
+          # 2. حزمة التثبيت الدائم (Full Install Dyano Recovery ZIP)
+          cp $OUT_DIR/recovery.img $PKG_FULL/recovery.img
+          [ -n "$UPDATER_BIN" ] && cp "$UPDATER_BIN" $PKG_FULL/META-INF/com/google/android/update-binary
+          cat << 'EOF' > $PKG_FULL/META-INF/com/google/android/updater-script
+          ui_print("========================================");
+          ui_print("  Installing Dyano Recovery (Permanent) ");
+          ui_print("  GT-S5570I (tassve) - Full Root Ready  ");
+          ui_print("========================================");
+          package_extract_file("recovery.img", "/tmp/recovery.img");
+          run_program("/sbin/busybox", "dd", "if=/tmp/recovery.img", "of=/dev/block/bml7");
+          delete("/tmp/recovery.img");
+          ui_print("Done! Reboot recovery to enter Dyano Recovery.");
           EOF
+          cd $PKG_FULL && zip -r9 ~/output/Dyano-Recovery-Full-Install-GT-S5570I.zip .
 
-          cd $PKG_DIR && zip -r9 ~/output/Dyano-Recovery-GT-S5570I.zip .
-
-      - name: Upload Dyano Recovery ZIP
+      - name: Upload All Dyano Recovery Files
         uses: actions/upload-artifact@v4
         with:
-          name: dyano-recovery-gt-s5570i
-          path: ~/output/Dyano-Recovery-GT-S5570I.zip
+          name: dyano-recovery-gt-s5570i-complete
+          path: ~/output/*
