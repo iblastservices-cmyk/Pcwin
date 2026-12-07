@@ -13,8 +13,8 @@ on:
 env:
   DEVICE_CODENAME: tassve
   MODEL: GT-S5570I
-  RECOVERY_SRC_REPO: https://github.com/PhilZ-cwm6/PhilZ-cwm6.git   # عدّل إلى مصدرك
-  RECOVERY_SRC_BRANCH: cwm6                                         # تحقق من وجود الفرع
+  RECOVERY_SRC_REPO: https://github.com/OWNER/REPO.git   # ضع هنا مستودع الريكفري الفعلي
+  RECOVERY_SRC_BRANCH: main                              # ضع الفرع الفعلي
   WORKDIR: ${{ github.workspace }}/build
 
 jobs:
@@ -36,6 +36,15 @@ jobs:
       - name: Fetch recovery source
         run: |
           set -euo pipefail
+          export GIT_TERMINAL_PROMPT=0
+          if [[ "$RECOVERY_SRC_REPO" == *OWNER* ]]; then
+            echo "::error::لم تضبط RECOVERY_SRC_REPO. غيّر OWNER/REPO إلى مستودع حقيقي"
+            exit 1
+          fi
+          if ! git ls-remote --exit-code "$RECOVERY_SRC_REPO" "refs/heads/$RECOVERY_SRC_BRANCH" >/dev/null 2>&1; then
+            echo "::error::المستودع أو الفرع غير موجود أو غير متاح: $RECOVERY_SRC_REPO ($RECOVERY_SRC_BRANCH)"
+            exit 1
+          fi
           mkdir -p "$WORKDIR"
           git clone --depth=1 -b "$RECOVERY_SRC_BRANCH" "$RECOVERY_SRC_REPO" "$WORKDIR/recovery"
 
@@ -51,8 +60,9 @@ jobs:
           set -euo pipefail
           DEV="$WORKDIR/recovery/device/samsung/$DEVICE_CODENAME"
           printf '%s\n' 'ro.secure=0' 'ro.debuggable=1' 'service.adb.root=1' >> "$DEV/recovery.prop"
-          # إن لم يكن recovery.prop مستخدماً في مصدرك، تحقق من آلية تمرير الخصائص في الشجرة
-          test -f scripts/postrecoveryboot.sh && install -m 755 scripts/postrecoveryboot.sh "$DEV/postrecoveryboot.sh"
+          if [[ -f scripts/postrecoveryboot.sh ]]; then
+            install -m 755 scripts/postrecoveryboot.sh "$DEV/postrecoveryboot.sh"
+          fi
 
       - name: Build recovery image
         working-directory: ${{ env.WORKDIR }}/recovery
@@ -60,7 +70,7 @@ jobs:
           set -euo pipefail
           export ARCH=arm
           export CROSS_COMPILE=arm-linux-gnueabi-
-          # عدّل أمر البناء حسب ما يتطلبه مصدرك (مثلاً: make -j"$(nproc)" recoveryimage)
+          # عدّل أمر البناء حسب مصدرك
           make -j"$(nproc)" recoveryimage
 
       - name: Collect image
