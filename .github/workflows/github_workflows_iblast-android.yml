@@ -1,4 +1,4 @@
-name: Build PhilZ Touch Interactive ZIP (GT-S5570I)
+name: Build Dyano Recovery Interactive ZIP (GT-S5570I)
 
 on:
   workflow_dispatch:
@@ -20,50 +20,92 @@ jobs:
             rsync schedtool squashfs-tools xsltproc zip unzip zlib1g-dev
           ln -sf /usr/bin/python2.7 /usr/bin/python
 
-      - name: Clone Repositories
+      - name: Clone Repositories (Fixed Branches)
         run: |
-          mkdir -p ~/philz/device/samsung ~/philz/bootable ~/philz/external ~/philz/system
-          cd ~/philz
+          mkdir -p ~/dyano/device/samsung ~/dyano/bootable ~/dyano/external ~/dyano/system
+          cd ~/dyano
           GH="https://github.com"
 
-          git clone -b cm-11.0 $GH/LineageOS/android_build.git build
-          git clone -b cm-11.0 $GH/Alberto96/android_device_samsung_tassve.git device/samsung/tassve
-          git clone -b cm-11.0 $GH/PhilZ-cwm6/philz_touch_cwm6.git bootable/recovery-philz
-          git clone $GH/amarullz/AROMA-Installer.git external/aroma-installer
+          # مستودع الجهاز والريكفري و AROMA بدون فرض فرع غير موجود
+          git clone "$GH/Alberto96/android_device_samsung_tassve.git" "device/samsung/tassve"
+          git clone "$GH/PhilZ-cwm6/philz_touch_cwm6.git" "bootable/recovery-philz"
+          git clone "$GH/amarullz/AROMA-Installer.git" "external/aroma-installer"
+          git clone "$GH/amarullz/AROMA-Filemanager.git" "external/aroma-filemanager"
 
-          git clone -b cm-11.0 $GH/LineageOS/android_system_core.git system/core
-          git clone -b cm-11.0 $GH/LineageOS/android_system_extras.git system/extras
-          git clone -b cm-11.0 $GH/LineageOS/android_external_zlib.git external/zlib
-          git clone -b cm-11.0 $GH/LineageOS/android_external_libpng.git external/libpng
-          git clone -b cm-11.0 $GH/LineageOS/android_external_busybox.git external/busybox
-          git clone -b cm-11.0 $GH/LineageOS/android_external_yaffs2.git external/yaffs2
-          git clone -b cm-11.0 $GH/LineageOS/android_external_libselinux.git external/libselinux
-          git clone -b cm-11.0 $GH/LineageOS/android_external_e2fsprogs.git external/e2fsprogs
-          git clone -b cm-11.0 $GH/LineageOS/android_external_pigz.git external/pigz
-          git clone -b cm-11.0 $GH/LineageOS/android_bionic.git bionic
+          # مستودعات LineageOS بفرع cm-11.0 أو الفرع الافتراضي تلقائياً
+          for repo_info in \
+            "android_build:build" \
+            "android_system_core:system/core" \
+            "android_system_extras:system/extras" \
+            "android_external_zlib:external/zlib" \
+            "android_external_libpng:external/libpng" \
+            "android_external_busybox:external/busybox" \
+            "android_external_yaffs2:external/yaffs2" \
+            "android_external_libselinux:external/libselinux" \
+            "android_external_e2fsprogs:external/e2fsprogs" \
+            "android_external_pigz:external/pigz" \
+            "android_bionic:bionic"
+          do
+            REPO_NAME="${repo_info%%:*}"
+            DEST_DIR="${repo_info##*:}"
+            git clone -b cm-11.0 "$GH/LineageOS/$REPO_NAME.git" "$DEST_DIR" || \
+            git clone "$GH/LineageOS/$REPO_NAME.git" "$DEST_DIR"
+          done
 
-      - name: Build PhilZ Recovery & AROMA Binary
+      - name: Configure Dyano Recovery (Root, Sideload & All Partitions)
         run: |
-          cd ~/philz
+          cd ~/dyano/bootable/recovery-philz
+          grep -rl "PhilZ Touch" . | xargs sed -i 's/PhilZ Touch/Dyano Recovery/g' || true
+          grep -rl "PhilZ-cwm6" . | xargs sed -i 's/PhilZ-cwm6/Dyano-Recovery/g' || true
+
+          # تفعيل صلاحيات الروت و ADB Sideload الكاملة في نواة الريكفري
+          mkdir -p ~/dyano/device/samsung/tassve/recovery/root/sbin
+          cat << 'EOF' > ~/dyano/device/samsung/tassve/recovery/root/default.prop
+          ro.secure=0
+          ro.allow.mock.location=1
+          ro.debuggable=1
+          persist.sys.usb.config=mtp,adb
+          service.adb.root=1
+          EOF
+
+          # إضافة سكربت لعمل Mount لكل بارتشنات الجهاز تلقائياً عند فتح الريكفري
+          cat << 'EOF' > ~/dyano/device/samsung/tassve/recovery/root/sbin/mount_all_parts.sh
+          #!/sbin/sh
+          mkdir -p /system /data /cache /efs /sdcard /sd-ext
+          /sbin/busybox mount -a 2>/dev/null || true
+          /sbin/busybox mount -o rw,remount / 2>/dev/null || true
+          /sbin/busybox mount -o rw,remount /system 2>/dev/null || true
+          /sbin/busybox mount -o rw,remount /data 2>/dev/null || true
+          /sbin/busybox mount -o rw,remount /cache 2>/dev/null || true
+          /sbin/busybox mount -o rw,remount /efs 2>/dev/null || true
+          EOF
+          chmod 755 ~/dyano/device/samsung/tassve/recovery/root/sbin/mount_all_parts.sh
+
+      - name: Build Dyano Recovery & AROMA Tools
+        run: |
+          cd ~/dyano
           export RECOVERY_VARIANT=philz
           source build/envsetup.sh
-          lunch cm_tassve-userdebug
+          lunch cm_tassve-userdebug || lunch full_tassve-userdebug || lunch aosp_tassve-userdebug
           mka -j$(nproc) recoveryimage
           mka -j$(nproc) aroma_installer
+          mka -j$(nproc) aroma_filemanager || true
 
-      - name: Package Interactive Choice ZIP
+      - name: Package Dyano Recovery Interactive ZIP
         run: |
-          OUT_DIR=~/philz/out/target/product/tassve
-          AROMA_SRC=~/philz/external/aroma-installer
-          PKG_DIR=~/aroma_pkg
+          OUT_DIR=~/dyano/out/target/product/tassve
+          AROMA_SRC=~/dyano/external/aroma-installer
+          AROMAFM_SRC=~/dyano/external/aroma-filemanager
+          PKG_DIR=~/dyano_pkg
 
           mkdir -p $PKG_DIR/META-INF/com/google/android
           mkdir -p $PKG_DIR/files/portable
           mkdir -p $PKG_DIR/files/full
+          mkdir -p $PKG_DIR/files/addons
           mkdir -p ~/output
 
+          # نسخ واجهة AROMA Installer
           cp -r $AROMA_SRC/assets/META-INF/com/google/android/* $PKG_DIR/META-INF/com/google/android/
-
           AROMA_BIN=$(find $OUT_DIR -name "aroma_installer" | head -n 1)
           if [ -n "$AROMA_BIN" ]; then
             cp "$AROMA_BIN" $PKG_DIR/META-INF/com/google/android/update-binary
@@ -71,48 +113,92 @@ jobs:
             cp $AROMA_SRC/out/aroma-installer $PKG_DIR/META-INF/com/google/android/update-binary
           fi
 
+          # تجهيز مدير الملفات الذكي AROMA Filemanager لرؤية كل ملفات النظام والبارتشن بصلاحيات الروت
+          AROMAFM_ZIP=$(find ~/dyano/out -name "*aromafm*.zip" | head -n 1)
+          if [ -n "$AROMAFM_ZIP" ]; then
+            cp "$AROMAFM_ZIP" $PKG_DIR/files/addons/aromafm.zip
+          else
+            mkdir -p /tmp/afm_build/META-INF/com/google/android
+            cp -r $AROMAFM_SRC/assets/* /tmp/afm_build/ || true
+            AFMBIN=$(find $OUT_DIR -name "aroma_filemanager" | head -n 1)
+            [ -n "$AFMBIN" ] && cp "$AFMBIN" /tmp/afm_build/META-INF/com/google/android/update-binary
+            cd /tmp/afm_build && zip -r9 $PKG_DIR/files/addons/aromafm.zip .
+          fi
+
+          # نسخ ملفات Dyano Recovery (المؤقت والدائم)
           cp -r $OUT_DIR/recovery/root/* $PKG_DIR/files/portable/
           cp $OUT_DIR/recovery.img $PKG_DIR/files/full/recovery.img
 
+          # شاشة الاختيار التفاعلية لـ Dyano Recovery
           cat << 'EOF' > $PKG_DIR/META-INF/com/google/android/aroma-config
-          ini_set("rom_name", "PhilZ Touch Recovery");
-          ini_set("rom_version", "GT-S5570I (tassve)");
-          ini_set("rom_author", "Custom Build");
+          ini_set("rom_name", "Dyano Recovery");
+          ini_set("rom_version", "v1.0 - GT-S5570I (tassve)");
+          ini_set("rom_author", "Dyano Build");
 
           selectbox(
-            "PhilZ Touch Installer",
-            "Choose installation mode:",
+            "Dyano Recovery Menu",
+            "Choose an action (Full Root & All Partitions Enabled):",
             "@install",
             "mode.prop",
-            "Portable Mode (Temporary)", "Boot PhilZ Touch once without flashing", 1,
-            "Full Install (Permanent)", "Flash PhilZ Touch to recovery partition", 0
+            "1. Portable Mode (Temporary)", "Run Dyano Recovery + ADB Sideload + Root File Manager", 1,
+            "2. Full Install (Permanent)", "Flash Dyano Recovery permanently to device", 0,
+            "3. Smart Root File Manager", "Browse all partitions (/, /system, /data, /efs, /sdcard)", 0,
+            "4. Start ADB Sideload Now", "Mount all partitions & start sideload mode immediately", 0
           );
 
-          install("Installing", "Please wait...", "@install");
+          install("Dyano Recovery", "Applying selected mode...", "@install");
           EOF
 
+          # سكربت تنفيذ الخيارات الأربعة
           cat << 'EOF' > $PKG_DIR/META-INF/com/google/android/updater-script
+          # ربط جميع البارتشنات بصلاحيات القراءة والكتابة أولاً
+          run_program("/sbin/busybox", "mount", "-a");
+          run_program("/sbin/busybox", "mount", "-o", "rw,remount", "/system");
+          run_program("/sbin/busybox", "mount", "-o", "rw,remount", "/data");
+          run_program("/sbin/busybox", "mount", "-o", "rw,remount", "/cache");
+          run_program("/sbin/busybox", "mount", "-o", "rw,remount", "/efs");
+
+          # الخيار 1: تشغيل مؤقت (Portable)
           if file_getprop("/tmp/aroma/mode.prop", "selected.0") == "1" then
-            ui_print("Starting Portable PhilZ Touch...");
+            ui_print("Launching Portable Dyano Recovery (Root & Sideload Ready)...");
             package_extract_dir("files/portable/sbin", "/sbin");
             package_extract_dir("files/portable/res", "/res");
+            package_extract_file("files/addons/aromafm.zip", "/sdcard/aromafm.zip");
             set_perm_recursive(0, 0, 0755, 0755, "/sbin");
+            run_program("/sbin/mount_all_parts.sh");
             run_program("/sbin/sh", "-c", "killall recovery; /sbin/recovery &");
           endif;
 
+          # الخيار 2: تثبيت دائم (Full Install)
           if file_getprop("/tmp/aroma/mode.prop", "selected.0") == "2" then
-            ui_print("Flashing Full PhilZ Touch Recovery...");
+            ui_print("Flashing Dyano Recovery Permanently...");
             package_extract_file("files/full/recovery.img", "/tmp/recovery.img");
+            package_extract_file("files/addons/aromafm.zip", "/sdcard/aromafm.zip");
             run_program("/sbin/busybox", "dd", "if=/tmp/recovery.img", "of=/dev/block/bml7");
             delete("/tmp/recovery.img");
-            ui_print("Full installation complete!");
+            ui_print("Dyano Recovery installed! Reboot recovery to use.");
+          endif;
+
+          # الخيار 3: مدير الملفات الذكي لكل ملفات الجهاز والبارتشن بصلاحيات روت
+          if file_getprop("/tmp/aroma/mode.prop", "selected.0") == "3" then
+            ui_print("Opening Root File Manager for all partitions...");
+            package_extract_file("files/addons/aromafm.zip", "/tmp/aromafm.zip");
+            run_program("/sbin/sh", "-c", "unzip -p /tmp/aromafm.zip META-INF/com/google/android/update-binary > /tmp/afm && chmod 755 /tmp/afm && /tmp/afm 1 0 /tmp/aromafm.zip");
+          endif;
+
+          # الخيار 4: تشغيل ADB Sideload مباشرة
+          if file_getprop("/tmp/aroma/mode.prop", "selected.0") == "4" then
+            ui_print("Starting ADB Sideload (Root Access Enabled)...");
+            package_extract_dir("files/portable/sbin", "/sbin");
+            set_perm_recursive(0, 0, 0755, 0755, "/sbin");
+            run_program("/sbin/recovery", "--sideload");
           endif;
           EOF
 
-          cd $PKG_DIR && zip -r9 ~/output/PhilZ-Touch-Interactive-tassve.zip .
+          cd $PKG_DIR && zip -r9 ~/output/Dyano-Recovery-GT-S5570I.zip .
 
-      - name: Upload Interactive Recovery ZIP
+      - name: Upload Dyano Recovery ZIP
         uses: actions/upload-artifact@v4
         with:
-          name: philz-touch-interactive-zip
-          path: ~/output/PhilZ-Touch-Interactive-tassve.zip
+          name: dyano-recovery-gt-s5570i
+          path: ~/output/Dyano-Recovery-GT-S5570I.zip
