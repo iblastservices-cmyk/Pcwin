@@ -1,0 +1,530 @@
+name: Build Dyano Recovery All Formats (GT-S5570I)
+
+on:
+  push:
+    paths:
+      - '.github/workflows/build-dyano-recovery.yml'
+  workflow_dispatch:
+
+jobs:
+  build-recovery:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Install Build Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-arm-linux-gnueabi libc6-dev-armel-cross binutils-arm-linux-gnueabi cpio gzip zip tar unzip wget curl bc bison flex libssl-dev make git abootimg android-sdk-libsparse-utils
+
+      - name: Prepare Workspace and Fetch Device Files
+        run: |
+          mkdir -p work/src work/ramdisk/sbin work/ramdisk/etc work/ramdisk/res/images work/ramdisk/tmp work/ramdisk/proc work/ramdisk/sys work/ramdisk/dev work/ramdisk/system work/ramdisk/data work/ramdisk/cache work/ramdisk/sdcard work/out
+          git clone --depth 1 https://github.com/psyke83/android_device_samsung_tassve.git work/device || true
+          if [ -f work/device/recovery.fstab ]; then
+            cp work/device/recovery.fstab work/ramdisk/etc/recovery.fstab
+          else
+            cat << 'EOF' > work/ramdisk/etc/recovery.fstab
+          # mount point   fstype      device
+          /boot           bml         /dev/block/bml7
+          /recovery       bml         /dev/block/bml8
+          /system         rfs         /dev/block/stl9
+          /cache          rfs         /dev/block/stl10
+          /data           rfs         /dev/block/stl11
+          /sdcard         vfat        /dev/block/mmcblk0p1
+          EOF
+          fi
+
+      - name: Obtain Real Kernel zImage for GT-S5570I (tassve)
+        run: |
+          if [ -f zImage ]; then
+            cp zImage work/zImage
+          elif [ -f boot.img ]; then
+            abootimg -x boot.img
+            mv zImage work/zImage
+          elif [ -f work/device/kernel ]; then
+            cp work/device/kernel work/zImage
+          else
+            git clone --depth 1 https://github.com/psyke83/android_kernel_samsung_bcm21553-common.git work/kernel
+            cd work/kernel
+            make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- bcm21553_tassve_defconfig || make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- defconfig
+            make -j$(nproc) ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- zImage
+            cp arch/arm/boot/zImage ../../work/zImage
+          fi
+
+      - name: Download Static ARMv6 BusyBox
+        run: |
+          wget -q https://busybox.net/downloads/binaries/1.31.0-defconfig-multiarch-musl/busybox-armv6l -O work/ramdisk/sbin/busybox
+          chmod 755 work/ramdisk/sbin/busybox
+          for cmd in sh tar gzip gunzip bzip2 unzip cp mv rm mkdir rmdir mount umount dd cat echo ls chmod chown ln sleep sync grep sed awk; do
+            ln -sf busybox work/ramdisk/sbin/$cmd
+          done
+
+      - name: Compile Dyano Touch Recovery Binary (ARMv6)
+        run: |
+          cat << 'EOF' > work/src/recovery.c
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <string.h>
+          #include <unistd.h>
+          #include <fcntl.h>
+          #include <dirent.h>
+          #include <sys/ioctl.h>
+          #include <sys/mman.h>
+          #include <sys/mount.h>
+          #include <sys/stat.h>
+          #include <sys/wait.h>
+          #include <linux/fb.h>
+          #include <linux/input.h>
+
+          #define MAX_ITEMS 64
+          #define MAX_FILES 128
+
+          static int fb_fd = -1;
+          static unsigned short *fb_mem = NULL;
+          static struct fb_var_screeninfo vinfo;
+          static struct fb_fix_screeninfo finfo;
+          static int screen_w = 240;
+          static int screen_h = 320;
+          static char status_msg[128] = "Ready - Touch or Keys";
+
+          static const unsigned char font5x7[][5] = {
+              {0x00,0x00,0x00,0x00,0x00}, {0x00,0x00,0x5F,0x00,0x00}, {0x00,0x07,0x00,0x07,0x00},
+              {0x14,0x7F,0x14,0x7F,0x14}, {0x24,0x2A,0x7F,0x2A,0x12}, {0x23,0x13,0x08,0x64,0x62},
+              {0x36,0x49,0x55,0x22,0x50}, {0x00,0x05,0x03,0x00,0x00}, {0x00,0x1C,0x22,0x41,0x00},
+              {0x00,0x41,0x22,0x1C,0x00}, {0x14,0x08,0x3E,0x08,0x14}, {0x08,0x08,0x3E,0x08,0x08},
+              {0x00,0x50,0x30,0x00,0x00}, {0x08,0x08,0x08,0x08,0x08}, {0x00,0x60,0x60,0x00,0x00},
+              {0x20,0x10,0x08,0x04,0x02}, {0x3E,0x51,0x49,0x45,0x3E}, {0x00,0x42,0x7F,0x40,0x00},
+              {0x42,0x61,0x51,0x49,0x46}, {0x21,0x41,0x45,0x4B,0x31}, {0x18,0x14,0x12,0x7F,0x10},
+              {0x27,0x45,0x45,0x45,0x39}, {0x3C,0x4A,0x49,0x49,0x30}, {0x01,0x71,0x09,0x05,0x03},
+              {0x36,0x49,0x49,0x49,0x36}, {0x06,0x49,0x49,0x29,0x1E}, {0x00,0x36,0x36,0x00,0x00},
+              {0x00,0x56,0x36,0x00,0x00}, {0x08,0x14,0x22,0x41,0x00}, {0x14,0x14,0x14,0x14,0x14},
+              {0x00,0x41,0x22,0x14,0x08}, {0x02,0x01,0x51,0x09,0x06}, {0x32,0x49,0x79,0x41,0x3E},
+              {0x7E,0x11,0x11,0x11,0x7E}, {0x7F,0x49,0x49,0x49,0x36}, {0x3E,0x41,0x41,0x41,0x22},
+              {0x7F,0x41,0x41,0x22,0x1C}, {0x7F,0x49,0x49,0x49,0x41}, {0x7F,0x09,0x09,0x09,0x01},
+              {0x3E,0x41,0x49,0x49,0x7A}, {0x7F,0x08,0x08,0x08,0x7F}, {0x00,0x41,0x7F,0x41,0x00},
+              {0x20,0x40,0x41,0x3F,0x01}, {0x7F,0x08,0x14,0x22,0x41}, {0x7F,0x40,0x40,0x40,0x40},
+              {0x7F,0x02,0x0C,0x02,0x7F}, {0x7F,0x04,0x08,0x10,0x7F}, {0x3E,0x41,0x41,0x41,0x3E},
+              {0x7F,0x09,0x09,0x09,0x06}, {0x3E,0x41,0x51,0x21,0x5E}, {0x7F,0x09,0x19,0x29,0x46},
+              {0x46,0x49,0x49,0x49,0x31}, {0x01,0x01,0x7F,0x01,0x01}, {0x3F,0x40,0x40,0x40,0x3F},
+              {0x1F,0x20,0x40,0x20,0x1F}, {0x3F,0x40,0x38,0x40,0x3F}, {0x63,0x14,0x08,0x14,0x63},
+              {0x07,0x08,0x70,0x08,0x07}, {0x61,0x51,0x49,0x45,0x43}
+          };
+
+          static unsigned short rgb565(int r, int g, int b) {
+              return (unsigned short)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
+          }
+
+          static void fb_init(void) {
+              fb_fd = open("/dev/graphics/fb0", O_RDWR);
+              if (fb_fd < 0) fb_fd = open("/dev/fb0", O_RDWR);
+              if (fb_fd < 0) return;
+              ioctl(fb_fd, FBIOGET_VSCREENINFO, &vinfo);
+              ioctl(fb_fd, FBIOGET_FSCREENINFO, &finfo);
+              screen_w = vinfo.xres > 0 ? vinfo.xres : 240;
+              screen_h = vinfo.yres > 0 ? vinfo.yres : 320;
+              fb_mem = mmap(0, finfo.smem_len, PROT_READ | PROT_WRITE, MAP_SHARED, fb_fd, 0);
+          }
+
+          static void fill_rect(int x, int y, int w, int h, unsigned short col) {
+              if (!fb_mem) return;
+              for (int j = y; j < y + h && j < screen_h; j++) {
+                  if (j < 0) continue;
+                  for (int i = x; i < x + w && i < screen_w; i++) {
+                      if (i < 0) continue;
+                      fb_mem[j * (finfo.line_length / 2) + i] = col;
+                  }
+              }
+          }
+
+          static void draw_char(int x, int y, char c, unsigned short col) {
+              if (c >= 'a' && c <= 'z') c -= 32;
+              if (c < 32 || c > 90) c = ' ';
+              const unsigned char *glyph = font5x7[c - 32];
+              for (int i = 0; i < 5; i++) {
+                  for (int j = 0; j < 7; j++) {
+                      if (glyph[i] & (1 << j)) {
+                          fill_rect(x + i, y + j, 1, 1, col);
+                      }
+                  }
+              }
+          }
+
+          static void draw_text(int x, int y, const char *s, unsigned short col) {
+              while (*s && x < screen_w - 6) {
+                  draw_char(x, y, *s++, col);
+                  x += 6;
+              }
+          }
+
+          static void install_package(const char *path) {
+              char cmd[512];
+              snprintf(status_msg, sizeof(status_msg), "Installing...");
+              mkdir("/tmp/pkg", 0755);
+              system("rm -rf /tmp/pkg/*");
+              if (strstr(path, ".tar.gz") || strstr(path, ".tgz")) {
+                  snprintf(cmd, sizeof(cmd), "tar -xzf "%s" -C /tmp/pkg", path);
+                  system(cmd);
+              } else if (strstr(path, ".tar")) {
+                  snprintf(cmd, sizeof(cmd), "tar -xf "%s" -C /tmp/pkg", path);
+                  system(cmd);
+              } else if (strstr(path, ".zip")) {
+                  snprintf(cmd, sizeof(cmd), "unzip -o "%s" -d /tmp/pkg", path);
+                  system(cmd);
+              }
+              if (access("/tmp/pkg/recovery.img", F_OK) == 0) {
+                  system("dd if=/tmp/pkg/recovery.img of=/dev/block/bml8 bs=4096");
+              }
+              if (access("/tmp/pkg/boot.img", F_OK) == 0) {
+                  system("dd if=/tmp/pkg/boot.img of=/dev/block/bml7 bs=4096");
+              }
+              if (access("/tmp/pkg/install.sh", F_OK) == 0) {
+                  system("chmod 755 /tmp/pkg/install.sh && /sbin/sh /tmp/pkg/install.sh");
+              } else if (access("/tmp/pkg/META-INF/com/google/android/update-binary", F_OK) == 0) {
+                  snprintf(cmd, sizeof(cmd), "chmod 755 /tmp/pkg/META-INF/com/google/android/update-binary && /tmp/pkg/META-INF/com/google/android/update-binary 3 1 "%s"", path);
+                  system(cmd);
+              }
+              sync();
+              snprintf(status_msg, sizeof(status_msg), "Done: Install Complete");
+          }
+
+          static void run_instabe(void) {
+              if (access("/tmp/instabe.zip", F_OK) == 0) {
+                  install_package("/tmp/instabe.zip");
+              } else if (access("/tmp/instabe.tar.gz", F_OK) == 0) {
+                  install_package("/tmp/instabe.tar.gz");
+              } else if (access("/tmp/instabe.tar", F_OK) == 0) {
+                  install_package("/tmp/instabe.tar");
+              } else {
+                  snprintf(status_msg, sizeof(status_msg), "instabe: No /tmp/instabe.*");
+              }
+          }
+
+          static void draw_menu(const char *title, const char **items, int count, int sel) {
+              unsigned short bg = rgb565(20, 0, 0);
+              unsigned short hdr = rgb565(175, 0, 0);
+              unsigned short bar = rgb565(220, 25, 25);
+              unsigned short txt = rgb565(255, 255, 255);
+              unsigned short acc = rgb565(255, 190, 190);
+
+              fill_rect(0, 0, screen_w, screen_h, bg);
+              fill_rect(0, 0, screen_w, 26, hdr);
+              draw_text(6, 9, title, txt);
+
+              int row_h = 26;
+              for (int i = 0; i < count && (32 + i * row_h) < screen_h - 24; i++) {
+                  int y = 32 + i * row_h;
+                  if (i == sel) {
+                      fill_rect(4, y, screen_w - 8, row_h - 2, bar);
+                  }
+                  draw_text(10, y + 8, items[i], i == sel ? txt : acc);
+              }
+
+              fill_rect(0, screen_h - 20, screen_w, 20, hdr);
+              draw_text(6, screen_h - 14, status_msg, txt);
+              if (fb_fd >= 0) ioctl(fb_fd, FBIOPAN_DISPLAY, &vinfo);
+          }
+
+          static void browse_and_install(void) {
+              system("mount /dev/block/mmcblk0p1 /sdcard 2>/dev/null");
+              DIR *d = opendir("/sdcard");
+              if (!d) {
+                  snprintf(status_msg, sizeof(status_msg), "Cannot mount /sdcard");
+                  return;
+              }
+              char names[MAX_FILES][64];
+              const char *ptrs[MAX_FILES];
+              int n = 0;
+              strcpy(names[n], "< Back");
+              ptrs[n] = names[n];
+              n++;
+
+              struct dirent *de;
+              while ((de = readdir(d)) != NULL && n < MAX_FILES) {
+                  if (strstr(de->d_name, ".zip") || strstr(de->d_name, ".tar")) {
+                      strncpy(names[n], de->d_name, 63);
+                      names[n][63] = 0;
+                      ptrs[n] = names[n];
+                      n++;
+                  }
+              }
+              closedir(d);
+
+              int sel = 0;
+              int ev_fds[6];
+              int ev_cnt = 0;
+              for (int i = 0; i < 6; i++) {
+                  char dev[32];
+                  snprintf(dev, sizeof(dev), "/dev/input/event%d", i);
+                  int fd = open(dev, O_RDONLY | O_NONBLOCK);
+                  if (fd >= 0) ev_fds[ev_cnt++] = fd;
+              }
+
+              int tx = -1, ty = -1;
+              while (1) {
+                  draw_menu("INSTALL ZIP / TAR", ptrs, n, sel);
+                  struct input_event ev;
+                  for (int i = 0; i < ev_cnt; i++) {
+                      while (read(ev_fds[i], &ev, sizeof(ev)) == sizeof(ev)) {
+                          if (ev.type == EV_KEY && ev.value == 1) {
+                              if (ev.code == KEY_VOLUMEDOWN) sel = (sel + 1) % n;
+                              else if (ev.code == KEY_VOLUMEUP) sel = (sel - 1 + n) % n;
+                              else if (ev.code == KEY_HOME || ev.code == KEY_POWER) {
+                                  if (sel == 0) goto cleanup;
+                                  char full[256];
+                                  snprintf(full, sizeof(full), "/sdcard/%s", names[sel]);
+                                  install_package(full);
+                                  goto cleanup;
+                              }
+                          } else if (ev.type == EV_ABS) {
+                              if (ev.code == ABS_MT_POSITION_X || ev.code == ABS_X) tx = ev.value;
+                              if (ev.code == ABS_MT_POSITION_Y || ev.code == ABS_Y) ty = ev.value;
+                          } else if (ev.type == EV_SYN && ty >= 32) {
+                              int idx = (ty - 32) / 26;
+                              if (idx >= 0 && idx < n) {
+                                  sel = idx;
+                                  if (sel == 0) goto cleanup;
+                                  char full[256];
+                                  snprintf(full, sizeof(full), "/sdcard/%s", names[sel]);
+                                  install_package(full);
+                                  goto cleanup;
+                              }
+                              ty = -1;
+                          }
+                      }
+                  }
+                  usleep(30000);
+              }
+          cleanup:
+              for (int i = 0; i < ev_cnt; i++) close(ev_fds[i]);
+          }
+
+          static void install_menu(void) {
+              const char *sub[] = {
+                  "Choose ZIP/TAR from SD",
+                  "instabe (ADB Push Flash)",
+                  "< Back to Main Menu"
+              };
+              int sel = 0;
+              int ev_fds[6], ev_cnt = 0;
+              for (int i = 0; i < 6; i++) {
+                  char dev[32];
+                  snprintf(dev, sizeof(dev), "/dev/input/event%d", i);
+                  int fd = open(dev, O_RDONLY | O_NONBLOCK);
+                  if (fd >= 0) ev_fds[ev_cnt++] = fd;
+              }
+              int ty = -1;
+              while (1) {
+                  draw_menu("INSTALL MENU", sub, 3, sel);
+                  struct input_event ev;
+                  for (int i = 0; i < ev_cnt; i++) {
+                      while (read(ev_fds[i], &ev, sizeof(ev)) == sizeof(ev)) {
+                          if (ev.type == EV_KEY && ev.value == 1) {
+                              if (ev.code == KEY_VOLUMEDOWN) sel = (sel + 1) % 3;
+                              else if (ev.code == KEY_VOLUMEUP) sel = (sel - 1 + 3) % 3;
+                              else if (ev.code == KEY_HOME || ev.code == KEY_POWER) {
+                                  if (sel == 0) browse_and_install();
+                                  else if (sel == 1) run_instabe();
+                                  else goto done;
+                              }
+                          } else if (ev.type == EV_ABS && (ev.code == ABS_MT_POSITION_Y || ev.code == ABS_Y)) {
+                              ty = ev.value;
+                          } else if (ev.type == EV_SYN && ty >= 32) {
+                              int idx = (ty - 32) / 26;
+                              if (idx >= 0 && idx < 3) {
+                                  sel = idx;
+                                  if (sel == 0) browse_and_install();
+                                  else if (sel == 1) run_instabe();
+                                  else goto done;
+                              }
+                              ty = -1;
+                          }
+                      }
+                  }
+                  usleep(30000);
+              }
+          done:
+              for (int i = 0; i < ev_cnt; i++) close(ev_fds[i]);
+          }
+
+          int main(void) {
+              fb_init();
+              const char *menu[] = {
+                  "Reboot System Now",
+                  "Install (ZIP / TAR / instabe)",
+                  "Wipe Data / Factory Reset",
+                  "Wipe Cache Partition",
+                  "Backup to SD (TAR.GZ)",
+                  "Power Off"
+              };
+              int count = 6;
+              int sel = 0;
+              int ev_fds[6], ev_cnt = 0;
+              for (int i = 0; i < 6; i++) {
+                  char dev[32];
+                  snprintf(dev, sizeof(dev), "/dev/input/event%d", i);
+                  int fd = open(dev, O_RDONLY | O_NONBLOCK);
+                  if (fd >= 0) ev_fds[ev_cnt++] = fd;
+              }
+              int ty = -1;
+              while (1) {
+                  draw_menu("DYANO RECOVERY - GT-S5570I", menu, count, sel);
+                  struct input_event ev;
+                  for (int i = 0; i < ev_cnt; i++) {
+                      while (read(ev_fds[i], &ev, sizeof(ev)) == sizeof(ev)) {
+                          if (ev.type == EV_KEY && ev.value == 1) {
+                              if (ev.code == KEY_VOLUMEDOWN) sel = (sel + 1) % count;
+                              else if (ev.code == KEY_VOLUMEUP) sel = (sel - 1 + count) % count;
+                              else if (ev.code == KEY_HOME || ev.code == KEY_POWER) {
+                                  if (sel == 0) { sync(); system("reboot"); }
+                                  else if (sel == 1) install_menu();
+                                  else if (sel == 2) { system("rm -rf /data/* /cache/*"); snprintf(status_msg, sizeof(status_msg), "Wipe Data Done"); }
+                                  else if (sel == 3) { system("rm -rf /cache/*"); snprintf(status_msg, sizeof(status_msg), "Wipe Cache Done"); }
+                                  else if (sel == 4) {
+                                      system("mount /dev/block/mmcblk0p1 /sdcard 2>/dev/null && mkdir -p /sdcard/dyano_backup && tar -czf /sdcard/dyano_backup/backup.tar.gz /data /system 2>/dev/null");
+                                      snprintf(status_msg, sizeof(status_msg), "TAR.GZ Backup Done");
+                                  } else if (sel == 5) { sync(); system("reboot -p"); }
+                              }
+                          } else if (ev.type == EV_ABS && (ev.code == ABS_MT_POSITION_Y || ev.code == ABS_Y)) {
+                              ty = ev.value;
+                          } else if (ev.type == EV_SYN && ty >= 32) {
+                              int idx = (ty - 32) / 26;
+                              if (idx >= 0 && idx < count) {
+                                  sel = idx;
+                                  if (sel == 0) { sync(); system("reboot"); }
+                                  else if (sel == 1) install_menu();
+                                  else if (sel == 2) { system("rm -rf /data/* /cache/*"); snprintf(status_msg, sizeof(status_msg), "Wipe Data Done"); }
+                                  else if (sel == 3) { system("rm -rf /cache/*"); snprintf(status_msg, sizeof(status_msg), "Wipe Cache Done"); }
+                                  else if (sel == 4) {
+                                      system("mount /dev/block/mmcblk0p1 /sdcard 2>/dev/null && mkdir -p /sdcard/dyano_backup && tar -czf /sdcard/dyano_backup/backup.tar.gz /data /system 2>/dev/null");
+                                      snprintf(status_msg, sizeof(status_msg), "TAR.GZ Backup Done");
+                                  } else if (sel == 5) { sync(); system("reboot -p"); }
+                              }
+                              ty = -1;
+                          }
+                      }
+                  }
+                  usleep(30000);
+              }
+              return 0;
+          }
+          EOF
+          arm-linux-gnueabi-gcc -static -march=armv6 -O2 work/src/recovery.c -o work/ramdisk/sbin/recovery
+          chmod 755 work/ramdisk/sbin/recovery
+
+      - name: Create Init and Recovery Scripts
+        run: |
+          cat << 'EOF' > work/ramdisk/init.rc
+          on early-init
+              start ueventd
+
+          on init
+              export PATH /sbin:/system/bin
+              export LD_LIBRARY_PATH /sbin:/system/lib
+              mkdir /sdcard
+              mkdir /system
+              mkdir /data
+              mkdir /cache
+              mkdir /tmp
+
+          on boot
+              ifup lo
+              hostname localhost
+              domainname localdomain
+              class_start default
+
+          service ueventd /sbin/ueventd
+              critical
+
+          service recovery /sbin/recovery
+              console
+          EOF
+
+          cat << 'EOF' > work/ramdisk/default.prop
+          ro.secure=0
+          ro.allow.mock.location=1
+          ro.debuggable=1
+          persist.sys.usb.config=adb
+          ro.product.model=GT-S5570I
+          ro.product.device=tassve
+          EOF
+
+          cat << 'EOF' > work/ramdisk/init
+          #!/sbin/sh
+          mount -t proc proc /proc
+          mount -t sysfs sysfs /sys
+          exec /sbin/recovery
+          EOF
+          chmod 755 work/ramdisk/init
+
+      - name: Build IMG, TAR, Permanent ZIP, and Temporary ZIP
+        run: |
+          # 1. Build recovery.img
+          (cd work/ramdisk && find . | cpio -o -H newc | gzip -9 > ../ramdisk.cpio.gz)
+          cat << 'EOF' > work/bootimg.cfg
+          bootsize = 0x500000
+          pagesize = 0x1000
+          kerneladdr = 0x81608000
+          ramdiskaddr = 0x82600000
+          secondaddr = 0x82500000
+          tagsaddr = 0x81600100
+          name = dyano-tassve
+          cmdline = console=ttyS0,115200n8 mem=256M
+          EOF
+          abootimg --create work/out/recovery.img -f work/bootimg.cfg -k work/zImage -r work/ramdisk.cpio.gz
+          ls -lh work/out/recovery.img
+
+          # 2. Build Odin TAR & TAR.MD5
+          cp work/out/recovery.img recovery.img
+          tar -H ustar -c recovery.img > work/out/Dyano-Recovery-GT-S5570I-Odin.tar
+          cp work/out/Dyano-Recovery-GT-S5570I-Odin.tar work/out/Dyano-Recovery-GT-S5570I-Odin.tar.md5
+          md5sum -t work/out/Dyano-Recovery-GT-S5570I-Odin.tar.md5 >> work/out/Dyano-Recovery-GT-S5570I-Odin.tar.md5
+
+          # 3. Build Permanent Flashable ZIP (writes recovery.img to /dev/block/bml8)
+          mkdir -p work/perm_zip/META-INF/com/google/android
+          cp work/out/recovery.img work/perm_zip/recovery.img
+          cat << 'EOF' > work/perm_zip/META-INF/com/google/android/update-binary
+          #!/sbin/sh
+          OUTFD=$2
+          ZIPFILE=$3
+          echo "ui_print Installing Dyano Recovery Permanently on GT-S5570I..." >&$OUTFD
+          unzip -p "$ZIPFILE" recovery.img > /tmp/recovery.img
+          dd if=/tmp/recovery.img of=/dev/block/bml8 bs=4096
+          sync
+          echo "ui_print Permanent Installation Complete!" >&$OUTFD
+          EOF
+          chmod 755 work/perm_zip/META-INF/com/google/android/update-binary
+          echo "# Dummy updater-script" > work/perm_zip/META-INF/com/google/android/updater-script
+          (cd work/perm_zip && zip -r9 ../out/Dyano-Recovery-GT-S5570I-Permanent.zip .)
+
+          # 4. Build Temporary RAM ZIP (launches Dyano Recovery directly in RAM without flashing bml8)
+          mkdir -p work/temp_zip/META-INF/com/google/android work/temp_zip/dyano
+          cp -a work/ramdisk/* work/temp_zip/dyano/
+          cat << 'EOF' > work/temp_zip/META-INF/com/google/android/update-binary
+          #!/sbin/sh
+          OUTFD=$2
+          ZIPFILE=$3
+          echo "ui_print Launching Temporary Dyano Recovery in RAM..." >&$OUTFD
+          mkdir -p /tmp/dyano_ram
+          unzip -o "$ZIPFILE" "dyano/*" -d /tmp/dyano_ram
+          chmod -R 755 /tmp/dyano_ram/dyano/sbin
+          cp -f /tmp/dyano_ram/dyano/sbin/* /sbin/
+          cp -f /tmp/dyano_ram/dyano/etc/recovery.fstab /etc/recovery.fstab
+          exec /sbin/recovery
+          EOF
+          chmod 755 work/temp_zip/META-INF/com/google/android/update-binary
+          echo "# Dummy updater-script" > work/temp_zip/META-INF/com/google/android/updater-script
+          (cd work/temp_zip && zip -r9 ../out/Dyano-Recovery-GT-S5570I-Temporary-RAM.zip .)
+
+      - name: Upload All 4 Recovery Formats
+        uses: actions/upload-artifact@v4
+        with:
+          name: Dyano-Recovery-GT-S5570I-All-Formats
+          path: |
+            work/out/recovery.img
+            work/out/Dyano-Recovery-GT-S5570I-Odin.tar
+            work/out/Dyano-Recovery-GT-S5570I-Odin.tar.md5
+            work/out/Dyano-Recovery-GT-S5570I-Permanent.zip
+            work/out/Dyano-Recovery-GT-S5570I-Temporary-RAM.zip
