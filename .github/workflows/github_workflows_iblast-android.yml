@@ -30,12 +30,10 @@ jobs:
           cd ~/dyano
           GH="https://github.com"
 
-          # مصدر الريكفري الأساسي (يدعم اللمس + الأزرار + Sideload + مدير الملفات المدمج)
           git clone "$GH/PhilZ-cwm6/philz_touch_cwm6" bootable/recovery-philz -b cm-11.0
           git clone "$GH/Alberto96/android_device_samsung_tassve" device/samsung/tassve
           git clone "$GH/broadcomCM/android_device_samsung_bcm21553-common" device/samsung/bcm21553-common
 
-          # نظام البناء والمكتبات الأساسية
           git clone "$GH/LineageOS/android_build" build -b cm-11.0
           git clone "$GH/LineageOS/android_system_core" system/core -b cm-11.0
           git clone "$GH/LineageOS/android_system_extras" system/extras -b cm-11.0
@@ -52,7 +50,7 @@ jobs:
           git clone "$GH/LineageOS/android_hardware_libhardware" hardware/libhardware -b cm-11.0
           git clone "$GH/LineageOS/android_hardware_libhardware_legacy" hardware/libhardware_legacy -b cm-11.0
 
-      - name: Configure Dyano Recovery (Native File Manager, Sideload & Full Root)
+      - name: Configure Dyano Recovery & Fix recoveryimage Target
         run: |
           cd ~/dyano/build
           git config user.email "dyano@build.local"
@@ -62,7 +60,7 @@ jobs:
           done
           git reset --hard HEAD
 
-          # تعريف منتج الريكفري فقط لجهاز GT-S5570I (تخطي الروم الكامل)
+          # إنشاء منتج الريكفري فقط
           cat << 'EOF' > ~/dyano/device/samsung/tassve/dyano_tassve.mk
           $(call inherit-product, $(SRC_TARGET_DIR)/product/embedded.mk)
           PRODUCT_NAME := dyano_tassve
@@ -77,24 +75,34 @@ jobs:
               $(LOCAL_DIR)/dyano_tassve.mk
           EOF
 
-          # تفعيل مدير الملفات الأصلي المدمج داخل الريكفري نفسه (بدون الحاجة لأي Aroma خارجي)
+          # تعطيل أي سكربت bootimg مخصص يحجب هدف recoveryimage القياسي
+          sed -i '/BOARD_CUSTOM_BOOTIMG_MK/d' ~/dyano/device/samsung/tassve/BoardConfig.mk || true
+          sed -i '/BOARD_CUSTOM_BOOTIMG_MK/d' ~/dyano/device/samsung/bcm21553-common/BoardConfigCommon.mk || true
+
+          # توفير ملف نواة مبدئي وتفعيل بناء recoveryimage القياسي بالكامل
+          mkdir -p ~/dyano/device/samsung/tassve/prebuilt
+          touch ~/dyano/device/samsung/tassve/prebuilt/zImage
+
           cat << 'EOF' >> ~/dyano/device/samsung/tassve/BoardConfig.mk
 
-          # Dyano Recovery Native Features
+          # Enable Standard recoveryimage & Dyano Recovery Native Features
+          TARGET_PREBUILT_KERNEL := device/samsung/tassve/prebuilt/zImage
+          TARGET_NO_BOOTLOADER := true
+          TARGET_NO_RADIOIMAGE := true
           RECOVERY_VARIANT := philz
-          BOARD_USE_CUSTOM_RECOVERY_FONT := \"roboto_10x18.h\"
-          TARGET_RECOVERY_PIXEL_FORMAT := \"RGB_565\"
+          BOARD_USE_CUSTOM_RECOVERY_FONT := "roboto_10x18.h"
+          TARGET_RECOVERY_PIXEL_FORMAT := "RGB_565"
           BOARD_HAS_NO_SELECT_BUTTON := false
           BOARD_RECOVERY_SWIPE := true
           ENABLE_LOKI_RECOVERY := false
           EOF
 
-          # تغيير الاسم إلى Dyano Recovery وتفعيل مدير الملفات المدمج في الكود المصدري
+          # تخصيص الاسم إلى Dyano Recovery
           cd ~/dyano/bootable/recovery-philz
           grep -rl "PhilZ Touch" . | xargs sed -i 's/PhilZ Touch/Dyano Recovery/g' || true
           grep -rl "PhilZ-cwm6" . | xargs sed -i 's/PhilZ-cwm6/Dyano-Recovery/g' || true
 
-          # إضافة صلاحيات الروت الكاملة (adb root) وربط جميع أقسام الجهاز تلقائياً داخل ramdisk الريكفري
+          # دمج صلاحيات الروت الكاملة وربط جميع البارتشنات تلقائياً داخل ramdisk الريكفري
           mkdir -p ~/dyano/device/samsung/tassve/recovery/root/sbin
           cat << 'EOF' > ~/dyano/device/samsung/tassve/recovery/root/default.prop
           ro.secure=0
@@ -131,14 +139,11 @@ jobs:
           mkdir -p $PKG_FULL/META-INF/com/google/android
           mkdir -p ~/output
 
-          # نسخ صورة الريكفري الخام (للتفليش عبر Odin أو Terminal أو الريكفري)
           cp $OUT_DIR/recovery.img ~/output/Dyano-Recovery-GT-S5570I.img
 
-          # البحث عن ملف update-binary قياسي متوافق مع Stock Recovery و CWM
           UPDATER_BIN=$(find $OUT_DIR -name "updater" | head -n 1)
           [ -z "$UPDATER_BIN" ] && UPDATER_BIN=$(find ~/dyano -name "update-binary" | head -n 1)
 
-          # 1. حزمة التثبيت المؤقت (Portable Dyano Recovery ZIP - تعمل من ريكفري سامسونج الأصلي بدون تعديل البارتشن)
           cp -r $OUT_DIR/recovery/root/* $PKG_PORTABLE/
           [ -n "$UPDATER_BIN" ] && cp "$UPDATER_BIN" $PKG_PORTABLE/META-INF/com/google/android/update-binary
           cat << 'EOF' > $PKG_PORTABLE/META-INF/com/google/android/updater-script
@@ -155,7 +160,6 @@ jobs:
           EOF
           cd $PKG_PORTABLE && zip -r9 ~/output/Dyano-Recovery-Portable-GT-S5570I.zip .
 
-          # 2. حزمة التثبيت الدائم (Full Install Dyano Recovery ZIP)
           cp $OUT_DIR/recovery.img $PKG_FULL/recovery.img
           [ -n "$UPDATER_BIN" ] && cp "$UPDATER_BIN" $PKG_FULL/META-INF/com/google/android/update-binary
           cat << 'EOF' > $PKG_FULL/META-INF/com/google/android/updater-script
