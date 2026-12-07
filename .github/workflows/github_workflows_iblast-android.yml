@@ -20,53 +20,59 @@ jobs:
             rsync schedtool squashfs-tools xsltproc zip unzip zlib1g-dev
           ln -sf /usr/bin/python2.7 /usr/bin/python
 
-      - name: Direct Git Clone (No repo tool / No email)
+      - name: Clone Repositories (Full .git URLs)
         run: |
           mkdir -p ~/philz/device/samsung ~/philz/bootable ~/philz/external ~/philz/system
           cd ~/philz
 
-          # استنساخ ملفات البناء الأساسية مباشرة بـ git clone عادي
-          git clone https://github.com -b cm-11.0 build
-          git clone https://github.com -b cm-11.0 device/samsung/tassve
-          git clone https://github.com -b cm-11.0 bootable/recovery-philz
+          git clone -b cm-11.0 https://github.com build
+          git clone -b cm-11.0 https://github.com device/samsung/tassve
+          git clone -b cm-11.0 https://github.com bootable/recovery-philz
+          git clone https://github.com external/aroma-installer
 
-          # استنساخ المكتبات الأساسية اللازمة لتجميع الريكفري
-          git clone https://github.com -b cm-11.0 system/core
-          git clone https://github.com -b cm-11.0 system/extras
-          git clone https://github.com -b cm-11.0 external/zlib
-          git clone https://github.com -b cm-11.0 external/libpng
-          git clone https://github.com -b cm-11.0 external/busybox
-          git clone https://github.com -b cm-11.0 external/yaffs2
-          git clone https://github.com -b cm-11.0 external/libselinux
+          git clone -b cm-11.0 https://github.com system/core
+          git clone -b cm-11.0 https://github.com system/extras
+          git clone -b cm-11.0 https://github.com external/zlib
+          git clone -b cm-11.0 https://github.com external/libpng
+          git clone -b cm-11.0 https://github.com external/busybox
+          git clone -b cm-11.0 https://github.com external/yaffs2
+          git clone -b cm-11.0 https://github.com external/libselinux
+          git clone -b cm-11.0 https://github.com external/e2fsprogs
+          git clone -b cm-11.0 https://github.com external/pigz
+          git clone -b cm-11.0 https://github.com bionic
 
-      - name: Build PhilZ Recovery
+      - name: Build PhilZ Recovery & AROMA Binary
         run: |
           cd ~/philz
           export RECOVERY_VARIANT=philz
           source build/envsetup.sh
           lunch cm_tassve-userdebug
           mka -j$(nproc) recoveryimage
+          mka -j$(nproc) aroma_installer
 
-      - name: Create Interactive Choice ZIP (Portable vs Full Install)
+      - name: Package Interactive Choice ZIP (Portable vs Full Install)
         run: |
           OUT_DIR=~/philz/out/target/product/tassve
+          AROMA_SRC=~/philz/external/aroma-installer
           PKG_DIR=~/aroma_pkg
+
           mkdir -p $PKG_DIR/META-INF/com/google/android
           mkdir -p $PKG_DIR/files/portable
           mkdir -p $PKG_DIR/files/full
           mkdir -p ~/output
 
-          # تحميل Aroma Installer جاهز لدعم شاشة الاختيار
-          curl -L -o /tmp/aroma.zip https://github.com
-          unzip -q /tmp/aroma.zip -d /tmp/aroma_extract
-          cp /tmp/aroma_extract/META-INF/com/google/android/update-binary $PKG_DIR/META-INF/com/google/android/update-binary
-          cp -r /tmp/aroma_extract/META-INF/com/google/android/aroma $PKG_DIR/META-INF/com/google/android/
+          cp -r $AROMA_SRC/assets/META-INF/com/google/android/* $PKG_DIR/META-INF/com/google/android/
 
-          # نسخ ملفات الريكفري المؤقتة والدائمة
+          AROMA_BIN=$(find $OUT_DIR -name "aroma_installer" | head -n 1)
+          if [ -n "$AROMA_BIN" ]; then
+            cp "$AROMA_BIN" $PKG_DIR/META-INF/com/google/android/update-binary
+          else
+            cp $AROMA_SRC/out/aroma-installer $PKG_DIR/META-INF/com/google/android/update-binary
+          fi
+
           cp -r $OUT_DIR/recovery/root/* $PKG_DIR/files/portable/
           cp $OUT_DIR/recovery.img $PKG_DIR/files/full/recovery.img
 
-          # إعداد شاشة الاختيار (aroma-config)
           cat << 'EOF' > $PKG_DIR/META-INF/com/google/android/aroma-config
           ini_set("rom_name", "PhilZ Touch Recovery");
           ini_set("rom_version", "GT-S5570I (tassve)");
@@ -84,7 +90,6 @@ jobs:
           install("Installing", "Please wait...", "@install");
           EOF
 
-          # إعداد سكربت التنفيذ بناءً على اختيارك (updater-script)
           cat << 'EOF' > $PKG_DIR/META-INF/com/google/android/updater-script
           if file_getprop("/tmp/aroma/mode.prop", "selected.0") == "1" then
             ui_print("Starting Portable PhilZ Touch...");
