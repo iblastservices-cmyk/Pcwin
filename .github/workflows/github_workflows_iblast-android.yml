@@ -24,18 +24,15 @@ jobs:
             rsync schedtool squashfs-tools xsltproc zip unzip zlib1g-dev
           ln -sf /usr/bin/python2.7 /usr/bin/python
 
-      - name: Clone Official PhilZ, Device Tree & Build Environment
+      - name: Clone Official PhilZ, Device Tree & Minimal Recovery Build Tools
         run: |
-          mkdir -p ~/dyano/device/samsung ~/dyano/kernel/samsung ~/dyano/vendor ~/dyano/bootable ~/dyano/external ~/dyano/system ~/dyano/hardware/broadcom
+          mkdir -p ~/dyano/device/samsung ~/dyano/bootable ~/dyano/external ~/dyano/system ~/dyano/hardware
           cd ~/dyano
           GH="https://github.com"
 
           git clone "$GH/PhilZ-cwm6/philz_touch_cwm6" bootable/recovery-philz -b cm-11.0
           git clone "$GH/Alberto96/android_device_samsung_tassve" device/samsung/tassve
           git clone "$GH/broadcomCM/android_device_samsung_bcm21553-common" device/samsung/bcm21553-common
-          git clone "$GH/broadcomCM/android_kernel_samsung_bcm21553-common" kernel/samsung/bcm21553-common
-          git clone "$GH/broadcomCM/android_vendor_samsung" vendor/samsung
-          git clone "$GH/broadcomCM/android_hardware_broadcom_brcm_usrlib" hardware/broadcom/brcm_usrlib
 
           git clone "$GH/amarullz/AROMA-Installer" external/aroma-installer
           git clone "$GH/amarullz/AROMA-Filemanager" external/aroma-filemanager
@@ -55,9 +52,8 @@ jobs:
           git clone "$GH/LineageOS/android_bionic" bionic -b cm-11.0
           git clone "$GH/LineageOS/android_hardware_libhardware" hardware/libhardware -b cm-11.0
           git clone "$GH/LineageOS/android_hardware_libhardware_legacy" hardware/libhardware_legacy -b cm-11.0
-          git clone "$GH/LineageOS/android_vendor_cm" vendor/cm -b cm-11.0
 
-      - name: Apply Patches & Embed Root, Sideload & File Manager into Recovery
+      - name: Configure Recovery-Only Product (Skip Full ROM) & Embed Tools
         run: |
           cd ~/dyano/build
           git config user.email "dyano@build.local"
@@ -67,6 +63,22 @@ jobs:
           done
           git reset --hard HEAD
 
+          # إنشاء منتج مخصص للريكفري فقط لتجنب تحميل ملفات الروم الكامل (cm.mk / gps / vendor)
+          cat << 'EOF' > ~/dyano/device/samsung/tassve/dyano_tassve.mk
+          $(call inherit-product, $(SRC_TARGET_DIR)/product/embedded.mk)
+          PRODUCT_NAME := dyano_tassve
+          PRODUCT_DEVICE := tassve
+          PRODUCT_BRAND := samsung
+          PRODUCT_MODEL := GT-S5570I
+          PRODUCT_MANUFACTURER := samsung
+          EOF
+
+          cat << 'EOF' > ~/dyano/device/samsung/tassve/AndroidProducts.mk
+          PRODUCT_MAKEFILES := \
+              $(LOCAL_DIR)/dyano_tassve.mk
+          EOF
+
+          # تخصيص الاسم والصلاحيات و Sideload ورؤية كل البارتشنات
           cd ~/dyano/bootable/recovery-philz
           grep -rl "PhilZ Touch" . | xargs sed -i 's/PhilZ Touch/Dyano Recovery/g' || true
           grep -rl "PhilZ-cwm6" . | xargs sed -i 's/PhilZ-cwm6/Dyano-Recovery/g' || true
@@ -96,7 +108,7 @@ jobs:
       - name: Build AROMA File Manager, Installer & Dyano Recovery Image
         run: |
           cd ~/dyano
-          . build/envsetup.sh && lunch cm_tassve-userdebug
+          . build/envsetup.sh && lunch dyano_tassve-eng
 
           mka -j3 aroma_installer RECOVERY_VARIANT=philz
           mka -j3 aroma_filemanager RECOVERY_VARIANT=philz || true
