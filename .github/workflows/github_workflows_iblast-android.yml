@@ -3,6 +3,10 @@ name: Build Dyano Recovery Interactive ZIP (GT-S5570I)
 on:
   workflow_dispatch:
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   build:
     runs-on: ubuntu-22.04
@@ -22,17 +26,15 @@ jobs:
 
       - name: Clone Repositories (Fixed Branches)
         run: |
-          mkdir -p ~/dyano/device/samsung ~/dyano/bootable ~/dyano/external ~/dyano/system
+          mkdir -p ~/dyano/device/samsung ~/dyano/bootable ~/dyano/external ~/dyano/system ~/dyano/hardware
           cd ~/dyano
           GH="https://github.com"
 
-          # مستودع الجهاز والريكفري و AROMA بدون فرض فرع غير موجود
           git clone "$GH/Alberto96/android_device_samsung_tassve.git" "device/samsung/tassve"
           git clone "$GH/PhilZ-cwm6/philz_touch_cwm6.git" "bootable/recovery-philz"
           git clone "$GH/amarullz/AROMA-Installer.git" "external/aroma-installer"
           git clone "$GH/amarullz/AROMA-Filemanager.git" "external/aroma-filemanager"
 
-          # مستودعات LineageOS بفرع cm-11.0 أو الفرع الافتراضي تلقائياً
           for repo_info in \
             "android_build:build" \
             "android_system_core:system/core" \
@@ -44,7 +46,12 @@ jobs:
             "android_external_libselinux:external/libselinux" \
             "android_external_e2fsprogs:external/e2fsprogs" \
             "android_external_pigz:external/pigz" \
-            "android_bionic:bionic"
+            "android_external_openssl:external/openssl" \
+            "android_external_freetype:external/freetype" \
+            "android_bionic:bionic" \
+            "android_hardware_libhardware:hardware/libhardware" \
+            "android_hardware_libhardware_legacy:hardware/libhardware_legacy" \
+            "android_vendor_cm:vendor/cm"
           do
             REPO_NAME="${repo_info%%:*}"
             DEST_DIR="${repo_info##*:}"
@@ -58,7 +65,6 @@ jobs:
           grep -rl "PhilZ Touch" . | xargs sed -i 's/PhilZ Touch/Dyano Recovery/g' || true
           grep -rl "PhilZ-cwm6" . | xargs sed -i 's/PhilZ-cwm6/Dyano-Recovery/g' || true
 
-          # تفعيل صلاحيات الروت و ADB Sideload الكاملة في نواة الريكفري
           mkdir -p ~/dyano/device/samsung/tassve/recovery/root/sbin
           cat << 'EOF' > ~/dyano/device/samsung/tassve/recovery/root/default.prop
           ro.secure=0
@@ -68,7 +74,6 @@ jobs:
           service.adb.root=1
           EOF
 
-          # إضافة سكربت لعمل Mount لكل بارتشنات الجهاز تلقائياً عند فتح الريكفري
           cat << 'EOF' > ~/dyano/device/samsung/tassve/recovery/root/sbin/mount_all_parts.sh
           #!/sbin/sh
           mkdir -p /system /data /cache /efs /sdcard /sd-ext
@@ -104,7 +109,6 @@ jobs:
           mkdir -p $PKG_DIR/files/addons
           mkdir -p ~/output
 
-          # نسخ واجهة AROMA Installer
           cp -r $AROMA_SRC/assets/META-INF/com/google/android/* $PKG_DIR/META-INF/com/google/android/
           AROMA_BIN=$(find $OUT_DIR -name "aroma_installer" | head -n 1)
           if [ -n "$AROMA_BIN" ]; then
@@ -113,7 +117,6 @@ jobs:
             cp $AROMA_SRC/out/aroma-installer $PKG_DIR/META-INF/com/google/android/update-binary
           fi
 
-          # تجهيز مدير الملفات الذكي AROMA Filemanager لرؤية كل ملفات النظام والبارتشن بصلاحيات الروت
           AROMAFM_ZIP=$(find ~/dyano/out -name "*aromafm*.zip" | head -n 1)
           if [ -n "$AROMAFM_ZIP" ]; then
             cp "$AROMAFM_ZIP" $PKG_DIR/files/addons/aromafm.zip
@@ -125,11 +128,9 @@ jobs:
             cd /tmp/afm_build && zip -r9 $PKG_DIR/files/addons/aromafm.zip .
           fi
 
-          # نسخ ملفات Dyano Recovery (المؤقت والدائم)
           cp -r $OUT_DIR/recovery/root/* $PKG_DIR/files/portable/
           cp $OUT_DIR/recovery.img $PKG_DIR/files/full/recovery.img
 
-          # شاشة الاختيار التفاعلية لـ Dyano Recovery
           cat << 'EOF' > $PKG_DIR/META-INF/com/google/android/aroma-config
           ini_set("rom_name", "Dyano Recovery");
           ini_set("rom_version", "v1.0 - GT-S5570I (tassve)");
@@ -149,16 +150,13 @@ jobs:
           install("Dyano Recovery", "Applying selected mode...", "@install");
           EOF
 
-          # سكربت تنفيذ الخيارات الأربعة
           cat << 'EOF' > $PKG_DIR/META-INF/com/google/android/updater-script
-          # ربط جميع البارتشنات بصلاحيات القراءة والكتابة أولاً
           run_program("/sbin/busybox", "mount", "-a");
           run_program("/sbin/busybox", "mount", "-o", "rw,remount", "/system");
           run_program("/sbin/busybox", "mount", "-o", "rw,remount", "/data");
           run_program("/sbin/busybox", "mount", "-o", "rw,remount", "/cache");
           run_program("/sbin/busybox", "mount", "-o", "rw,remount", "/efs");
 
-          # الخيار 1: تشغيل مؤقت (Portable)
           if file_getprop("/tmp/aroma/mode.prop", "selected.0") == "1" then
             ui_print("Launching Portable Dyano Recovery (Root & Sideload Ready)...");
             package_extract_dir("files/portable/sbin", "/sbin");
@@ -169,7 +167,6 @@ jobs:
             run_program("/sbin/sh", "-c", "killall recovery; /sbin/recovery &");
           endif;
 
-          # الخيار 2: تثبيت دائم (Full Install)
           if file_getprop("/tmp/aroma/mode.prop", "selected.0") == "2" then
             ui_print("Flashing Dyano Recovery Permanently...");
             package_extract_file("files/full/recovery.img", "/tmp/recovery.img");
@@ -179,14 +176,12 @@ jobs:
             ui_print("Dyano Recovery installed! Reboot recovery to use.");
           endif;
 
-          # الخيار 3: مدير الملفات الذكي لكل ملفات الجهاز والبارتشن بصلاحيات روت
           if file_getprop("/tmp/aroma/mode.prop", "selected.0") == "3" then
             ui_print("Opening Root File Manager for all partitions...");
             package_extract_file("files/addons/aromafm.zip", "/tmp/aromafm.zip");
             run_program("/sbin/sh", "-c", "unzip -p /tmp/aromafm.zip META-INF/com/google/android/update-binary > /tmp/afm && chmod 755 /tmp/afm && /tmp/afm 1 0 /tmp/aromafm.zip");
           endif;
 
-          # الخيار 4: تشغيل ADB Sideload مباشرة
           if file_getprop("/tmp/aroma/mode.prop", "selected.0") == "4" then
             ui_print("Starting ADB Sideload (Root Access Enabled)...");
             package_extract_dir("files/portable/sbin", "/sbin");
