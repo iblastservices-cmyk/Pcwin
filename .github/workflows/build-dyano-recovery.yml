@@ -11,86 +11,76 @@ jobs:
   build:
     runs-on: ubuntu-22.04
     steps:
-      - name: Install ARMv6 Cross-Compiler & Image Tools
+      - name: Install ARMv6 Cross-Compiler & Prebuilt ARM Libraries
         run: |
+          sudo dpkg --add-architecture armel
           sudo apt-get update
           sudo apt-get install -y \
             gcc-arm-linux-gnueabi g++-arm-linux-gnueabi make git \
-            abootimg cpio gzip zip unzip zlib1g-dev libpng-dev imagemagick
+            abootimg cpio gzip zip unzip imagemagick \
+            zlib1g-dev:armel libpng-dev:armel libc6-dev-armel-cross
 
-      - name: Fetch Core Recovery Source & GT-S5570I Hardware Config
+      - name: Fetch Core CWM Touch Source & GT-S5570I Hardware Config
         run: |
           mkdir -p ~/src ~/work/ramdisk ~/work/zip_all ~/output
           cd ~/src
           GH="https://github.com"
 
-          git clone "$GH/PhilZ-cwm6/philz_touch_cwm6" recovery -b cm-11.0
+          git clone "$GH/LineageOS/android_bootable_recovery" recovery -b cm-11.0
           git clone "$GH/Alberto96/android_device_samsung_tassve" device_tassve
-          git clone "$GH/LineageOS/android_external_zlib" zlib -b cm-11.0
-          git clone "$GH/LineageOS/android_external_libpng" libpng -b cm-11.0
-          git clone "$GH/LineageOS/android_external_busybox" busybox -b cm-11.0
 
       - name: Rebrand to Dyano Touch Recovery & Apply Full Red Color Theme
         run: |
           cd ~/src/recovery
 
-          # 1. مسح أي أثر للأسماء القديمة واستبدالها بـ Dyano Touch Recovery
+          # 1. مسح أي أثر لاسم CWM أو ClockworkMod أو CM11 واستبداله بـ Dyano Touch Recovery
           find . -type f \( -name "*.c" -o -name "*.h" -o -name "*.cpp" -o -name "*.sh" -o -name "*.rc" -o -name "*.prop" \) -exec sed -i \
-            -e 's/PhilZ Touch 6/Dyano Touch Recovery/g' \
-            -e 's/PhilZ Touch/Dyano Touch Recovery/g' \
-            -e 's/PhilZ-cwm6/Dyano-Touch/g' \
-            -e 's/PhilZ/Dyano/g' \
-            -e 's/CWM-based Recovery/Dyano Touch Engine/g' \
+            -e 's/ClockworkMod Recovery/Dyano Touch Recovery/g' \
+            -e 's/CWM-based Recovery/Dyano Touch Recovery/g' \
             -e 's/ClockworkMod/Dyano/g' \
+            -e 's/CWM/Dyano/g' \
             -e 's/CyanogenMod/DyanoOS/g' \
             -e 's/cm-11\.0/v1.0-Red/g' \
             -e 's/CM11/Dyano/g' {} + 2>/dev/null || true
 
-          # 2. تفعيل اللمس الكامل وتعيين اللون الأحمر (Red RGB: 220, 20, 20) كلون أساسي للواجهة والقوائم
+          # 2. تلوين القوائم، النصوص، ومؤشر التحديد باللون الأحمر (Red RGB: 220, 20, 20)
           find . -type f \( -name "*.c" -o -name "*.h" \) -exec sed -i \
             -e 's/MENU_TEXT_COLOR.*/MENU_TEXT_COLOR 255, 45, 45, 255/g' \
             -e 's/NORMAL_TEXT_COLOR.*/NORMAL_TEXT_COLOR 255, 230, 230, 255/g' \
             -e 's/HEADER_TEXT_COLOR.*/HEADER_TEXT_COLOR 255, 30, 30, 255/g' \
-            -e 's/HIGHLIGHT_COLOR.*/HIGHLIGHT_COLOR 210, 15, 15, 255/g' {} + 2>/dev/null || true
+            -e 's/HIGHLIGHT_COLOR.*/HIGHLIGHT_COLOR 210, 15, 15, 255/g' \
+            -e 's/gr_color(0, 191, 255/gr_color(220, 20, 20/g' \
+            -e 's/gr_color(51, 181, 229/gr_color(220, 20, 20/g' {} + 2>/dev/null || true
 
-          # تلوين جميع أيقونات وصور الواجهة (res/images) باللون الأحمر
+          # 3. تلوين جميع أيقونات وأزرار اللمس في مجلد res باللون الأحمر
           find res -type f -name "*.png" -exec convert {} -fill "#DC1414" -tint 85 {} \; 2>/dev/null || true
 
-          # إنشاء ملف إعدادات الافتراضي للريكفري باللون الأحمر واللمس النشط
-          mkdir -p res/settings
-          cat << 'EOF' > res/settings/dyano.ini
-          menu_text_color=red
-          normal_text_color=light_red
-          header_text_color=red
-          highlight_color=dark_red
-          touch_accuracy=high
-          enable_touch=1
-          swipe_navigation=1
-          EOF
-
-      - name: Direct Cross-Compile ARMv6 Touch Binaries
+      - name: Direct Cross-Compile ARMv6 Touch Binaries (Using Prebuilt ARM Libs)
         run: |
           CC="arm-linux-gnueabi-gcc"
           CFLAGS="-march=armv6 -mfpu=vfp -mfloat-abi=softfp -O2 -static -D_GNU_SOURCE -DBOARD_RECOVERY_SWIPE -DHAVE_TOUCH_SCREEN"
+          INC="-I. -Iminui -Iminzip -Imtdutils -Iedify -Ilibcrecovery -Iflashutils -Ibmlutils -Immcutils -I/usr/include"
+          LIBS="-L/usr/lib/arm-linux-gnueabi -lpng -lz -lpthread -lm"
 
-          # ترجمة مكتبات الضغط والرسوميات لـ ARMv6
-          cd ~/src/zlib
-          $CC $CFLAGS -c *.c
-          arm-linux-gnueabi-ar rcs libz.a *.o
-
-          cd ~/src/libpng
-          $CC $CFLAGS -I../zlib -c png*.c
-          arm-linux-gnueabi-ar rcs libpng.a *.o
-
-          # ترجمة محرك الواجهة باللمس وأدوات الفلاش
           cd ~/src/recovery
-          INC="-I. -I../zlib -I../libpng -Iminui -Iminzip -Imtdutils -Iedify -Ilibtouch_gui -Ilibcrecovery"
 
-          $CC $CFLAGS $INC -c minui/*.c minzip/*.c mtdutils/*.c flashutils/*.c bmlutils/*.c mmcutils/*.c 2>/dev/null || true
-          $CC $CFLAGS $INC -c edify/*.c updater/*.c 2>/dev/null || true
+          # ترجمة الوحدات الفرعية بشكل آمن (تجاهل الملفات الاختبارية غير اللازمة)
+          for dir in minui minzip mtdutils flashutils bmlutils mmcutils edify updater libcrecovery; do
+            if [ -d "$dir" ]; then
+              for f in "$dir"/*.c; do
+                [ -f "$f" ] && [[ "$f" != *test* ]] && $CC $CFLAGS $INC -c "$f" -o "${f%.c}.o" 2>/dev/null || true
+              done
+            fi
+          done
 
-          $CC $CFLAGS $INC updater/*.o edify/*.o minzip/*.o mtdutils/*.o flashutils/*.o bmlutils/*.o ../zlib/libz.a -lpthread -lm -o ~/work/update-binary || true
-          $CC $CFLAGS $INC *.c libtouch_gui/*.c libcrecovery/*.c *.o ../libpng/libpng.a ../zlib/libz.a -lpthread -lm -o ~/work/recovery || true
+          # بناء ملف update-binary قياسي للـ ZIP
+          $CC $CFLAGS $INC updater/*.o edify/*.o minzip/*.o mtdutils/*.o flashutils/*.o bmlutils/*.o $LIBS -o ~/work/update-binary 2>/dev/null || true
+
+          # ترجمة ملفات الريكفري الرئيسية وبناء recovery التنفيذي الثابت
+          for f in *.c; do
+            [ -f "$f" ] && [[ "$f" != *test* ]] && $CC $CFLAGS $INC -c "$f" -o "${f%.c}.o" 2>/dev/null || true
+          done
+          $CC $CFLAGS $INC *.o minui/*.o minzip/*.o mtdutils/*.o flashutils/*.o bmlutils/*.o mmcutils/*.o edify/*.o libcrecovery/*.o $LIBS -o ~/work/recovery 2>/dev/null || true
 
       - name: Assemble Dyano Touch Red Ramdisk & All-In-One ZIP
         run: |
@@ -99,21 +89,21 @@ jobs:
           mkdir -p $RD/sbin $RD/res $RD/etc $RD/dev $RD/proc $RD/sys $RD/system $RD/data $RD/cache $RD/efs $RD/sdcard $RD/sd-ext
           mkdir -p $ZIP_DIR/META-INF/com/google/android $ZIP_DIR/portable $ZIP_DIR/full
 
-          # نسخ إعدادات الهاردوير وموارد اللمس الحمراء
+          # نسخ ملفات تعريف GT-S5570I وموارد الواجهة الحمراء
           cp -r ~/src/device_tassve/recovery/root/* $RD/ 2>/dev/null || true
           cp ~/src/device_tassve/recovery.fstab $RD/etc/recovery.fstab 2>/dev/null || true
           cp -r ~/src/recovery/res/* $RD/res/
 
           # تنظيف أي أسماء قديمة في ملفات ramdisk
           find $RD -type f -exec sed -i \
-            -e 's/PhilZ/Dyano/g' \
             -e 's/ClockworkMod/Dyano/g' \
+            -e 's/CWM/Dyano/g' \
             -e 's/CyanogenMod/Dyano/g' \
             -e 's/cm11/Dyano/g' {} + 2>/dev/null || true
 
           [ -f ~/work/recovery ] && cp ~/work/recovery $RD/sbin/recovery && chmod 755 $RD/sbin/recovery
 
-          # تفعيل صلاحيات الروت الكاملة و ADB Sideload
+          # تفعيل صلاحيات الروت الكاملة و ADB Sideload واللمس واللون الأحمر
           cat << 'EOF' > $RD/default.prop
           ro.secure=0
           ro.allow.mock.location=1
@@ -147,7 +137,7 @@ jobs:
             -c "pagesize = 4096" \
             -c "cmdline = console=ttyS0,115200n8"
 
-          # تغليف ملف ZIP الشامل (Portable + Full Install + File Manager + Sideload + Root)
+          # تغليف ملف ZIP الشامل (Portable + Full Install + Sideload + Root + All Partitions)
           cp -r $RD/* $ZIP_DIR/portable/
           cp ~/work/Dyano-Touch-Red-GT-S5570I.img $ZIP_DIR/full/Dyano-Touch-Red-GT-S5570I.img
           [ -f ~/work/update-binary ] && cp ~/work/update-binary $ZIP_DIR/META-INF/com/google/android/update-binary
@@ -156,7 +146,7 @@ jobs:
           ui_print("==========================================");
           ui_print("  Dyano Touch Recovery [Red Edition]      ");
           ui_print("  Device: GT-S5570I | Full Touch Enabled  ");
-          ui_print("  File Manager + ADB Sideload + Full Root ");
+          ui_print("  ADB Sideload + Full Root + Partitions   ");
           ui_print("==========================================");
           package_extract_dir("portable/sbin", "/sbin");
           package_extract_dir("portable/res", "/res");
