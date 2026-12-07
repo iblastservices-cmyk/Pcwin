@@ -24,53 +24,52 @@ jobs:
             rsync schedtool squashfs-tools xsltproc zip unzip zlib1g-dev
           ln -sf /usr/bin/python2.7 /usr/bin/python
 
-      - name: Clone Repositories (Fixed Branches)
+      - name: Clone Official PhilZ, Device Tree & Build Environment
         run: |
           mkdir -p ~/dyano/device/samsung ~/dyano/kernel/samsung ~/dyano/vendor ~/dyano/bootable ~/dyano/external ~/dyano/system ~/dyano/hardware/broadcom
           cd ~/dyano
           GH="https://github.com"
 
-          git clone "$GH/Alberto96/android_device_samsung_tassve.git" "device/samsung/tassve"
-          git clone "$GH/broadcomCM/android_device_samsung_bcm21553-common.git" "device/samsung/bcm21553-common"
-          git clone "$GH/broadcomCM/android_kernel_samsung_bcm21553-common.git" "kernel/samsung/bcm21553-common"
-          git clone "$GH/broadcomCM/android_vendor_samsung.git" "vendor/samsung"
-          git clone "$GH/broadcomCM/android_hardware_broadcom_brcm_usrlib.git" "hardware/broadcom/brcm_usrlib"
+          git clone "$GH/PhilZ-cwm6/philz_touch_cwm6" bootable/recovery-philz -b cm-11.0
+          git clone "$GH/Alberto96/android_device_samsung_tassve" device/samsung/tassve
+          git clone "$GH/broadcomCM/android_device_samsung_bcm21553-common" device/samsung/bcm21553-common
+          git clone "$GH/broadcomCM/android_kernel_samsung_bcm21553-common" kernel/samsung/bcm21553-common
+          git clone "$GH/broadcomCM/android_vendor_samsung" vendor/samsung
+          git clone "$GH/broadcomCM/android_hardware_broadcom_brcm_usrlib" hardware/broadcom/brcm_usrlib
 
-          git clone "$GH/PhilZ-cwm6/philz_touch_cwm6.git" "bootable/recovery-philz"
-          git clone "$GH/amarullz/AROMA-Installer.git" "external/aroma-installer"
-          git clone "$GH/amarullz/AROMA-Filemanager.git" "external/aroma-filemanager"
+          git clone "$GH/amarullz/AROMA-Installer" external/aroma-installer
+          git clone "$GH/amarullz/AROMA-Filemanager" external/aroma-filemanager
 
-          for repo_info in \
-            "android_build:build" \
-            "android_system_core:system/core" \
-            "android_system_extras:system/extras" \
-            "android_external_zlib:external/zlib" \
-            "android_external_libpng:external/libpng" \
-            "android_external_busybox:external/busybox" \
-            "android_external_yaffs2:external/yaffs2" \
-            "android_external_libselinux:external/libselinux" \
-            "android_external_e2fsprogs:external/e2fsprogs" \
-            "android_external_pigz:external/pigz" \
-            "android_external_openssl:external/openssl" \
-            "android_external_freetype:external/freetype" \
-            "android_bionic:bionic" \
-            "android_hardware_libhardware:hardware/libhardware" \
-            "android_hardware_libhardware_legacy:hardware/libhardware_legacy" \
-            "android_vendor_cm:vendor/cm"
-          do
-            REPO_NAME="${repo_info%%:*}"
-            DEST_DIR="${repo_info##*:}"
-            git clone -b cm-11.0 "$GH/LineageOS/$REPO_NAME.git" "$DEST_DIR" || \
-            git clone "$GH/LineageOS/$REPO_NAME.git" "$DEST_DIR"
-          done
+          git clone "$GH/LineageOS/android_build" build -b cm-11.0
+          git clone "$GH/LineageOS/android_system_core" system/core -b cm-11.0
+          git clone "$GH/LineageOS/android_system_extras" system/extras -b cm-11.0
+          git clone "$GH/LineageOS/android_external_zlib" external/zlib -b cm-11.0
+          git clone "$GH/LineageOS/android_external_libpng" external/libpng -b cm-11.0
+          git clone "$GH/LineageOS/android_external_busybox" external/busybox -b cm-11.0
+          git clone "$GH/LineageOS/android_external_yaffs2" external/yaffs2 -b cm-11.0
+          git clone "$GH/LineageOS/android_external_libselinux" external/libselinux -b cm-11.0
+          git clone "$GH/LineageOS/android_external_e2fsprogs" external/e2fsprogs -b cm-11.0
+          git clone "$GH/LineageOS/android_external_pigz" external/pigz -b cm-11.0
+          git clone "$GH/LineageOS/android_external_openssl" external/openssl -b cm-11.0
+          git clone "$GH/LineageOS/android_external_freetype" external/freetype -b cm-11.0
+          git clone "$GH/LineageOS/android_bionic" bionic -b cm-11.0
+          git clone "$GH/LineageOS/android_hardware_libhardware" hardware/libhardware -b cm-11.0
+          git clone "$GH/LineageOS/android_hardware_libhardware_legacy" hardware/libhardware_legacy -b cm-11.0
+          git clone "$GH/LineageOS/android_vendor_cm" vendor/cm -b cm-11.0
 
-      - name: Configure Dyano Recovery (Root, Sideload & All Partitions)
+      - name: Apply Patches & Embed Root, Sideload & File Manager into Recovery
         run: |
+          cd ~/dyano/build
+          git config user.email "dyano@build.local"
+          git config user.name "Dyano"
+          git cherry-pick c1b0bb6 6b21727 fddc5f4 || true
+
           cd ~/dyano/bootable/recovery-philz
           grep -rl "PhilZ Touch" . | xargs sed -i 's/PhilZ Touch/Dyano Recovery/g' || true
           grep -rl "PhilZ-cwm6" . | xargs sed -i 's/PhilZ-cwm6/Dyano-Recovery/g' || true
 
           mkdir -p ~/dyano/device/samsung/tassve/recovery/root/sbin
+          mkdir -p ~/dyano/device/samsung/tassve/recovery/root/res/aromafm
           cat << 'EOF' > ~/dyano/device/samsung/tassve/recovery/root/default.prop
           ro.secure=0
           ro.allow.mock.location=1
@@ -91,27 +90,34 @@ jobs:
           EOF
           chmod 755 ~/dyano/device/samsung/tassve/recovery/root/sbin/mount_all_parts.sh
 
-      - name: Build Dyano Recovery & AROMA Tools
+      - name: Build AROMA File Manager, Installer & Dyano Recovery Image
         run: |
           cd ~/dyano
-          export RECOVERY_VARIANT=philz
-          source build/envsetup.sh
-          lunch cm_tassve-userdebug || lunch full_tassve-userdebug || lunch aosp_tassve-userdebug
-          mka -j$(nproc) recoveryimage
-          mka -j$(nproc) aroma_installer
-          mka -j$(nproc) aroma_filemanager || true
+          . build/envsetup.sh && lunch cm_tassve-userdebug
+
+          mka -j3 aroma_installer RECOVERY_VARIANT=philz
+          mka -j3 aroma_filemanager RECOVERY_VARIANT=philz || true
+
+          OUT_DIR=~/dyano/out/target/product/tassve
+          AROMAFM_SRC=~/dyano/external/aroma-filemanager
+          mkdir -p /tmp/afm_embed/META-INF/com/google/android
+          cp -r $AROMAFM_SRC/assets/* /tmp/afm_embed/ || true
+          AFMBIN=$(find $OUT_DIR -name "aroma_filemanager" | head -n 1)
+          [ -n "$AFMBIN" ] && cp "$AFMBIN" /tmp/afm_embed/META-INF/com/google/android/update-binary
+          cd /tmp/afm_embed && zip -r9 ~/dyano/device/samsung/tassve/recovery/root/res/aromafm/aromafm.zip .
+
+          cd ~/dyano
+          mka -j3 recoveryimage RECOVERY_VARIANT=philz
 
       - name: Package Dyano Recovery Interactive ZIP
         run: |
           OUT_DIR=~/dyano/out/target/product/tassve
           AROMA_SRC=~/dyano/external/aroma-installer
-          AROMAFM_SRC=~/dyano/external/aroma-filemanager
           PKG_DIR=~/dyano_pkg
 
           mkdir -p $PKG_DIR/META-INF/com/google/android
           mkdir -p $PKG_DIR/files/portable
           mkdir -p $PKG_DIR/files/full
-          mkdir -p $PKG_DIR/files/addons
           mkdir -p ~/output
 
           cp -r $AROMA_SRC/assets/META-INF/com/google/android/* $PKG_DIR/META-INF/com/google/android/
@@ -120,17 +126,6 @@ jobs:
             cp "$AROMA_BIN" $PKG_DIR/META-INF/com/google/android/update-binary
           else
             cp $AROMA_SRC/out/aroma-installer $PKG_DIR/META-INF/com/google/android/update-binary
-          fi
-
-          AROMAFM_ZIP=$(find ~/dyano/out -name "*aromafm*.zip" | head -n 1)
-          if [ -n "$AROMAFM_ZIP" ]; then
-            cp "$AROMAFM_ZIP" $PKG_DIR/files/addons/aromafm.zip
-          else
-            mkdir -p /tmp/afm_build/META-INF/com/google/android
-            cp -r $AROMAFM_SRC/assets/* /tmp/afm_build/ || true
-            AFMBIN=$(find $OUT_DIR -name "aroma_filemanager" | head -n 1)
-            [ -n "$AFMBIN" ] && cp "$AFMBIN" /tmp/afm_build/META-INF/com/google/android/update-binary
-            cd /tmp/afm_build && zip -r9 $PKG_DIR/files/addons/aromafm.zip .
           fi
 
           cp -r $OUT_DIR/recovery/root/* $PKG_DIR/files/portable/
@@ -142,17 +137,24 @@ jobs:
           ini_set("rom_author", "Dyano Build");
 
           selectbox(
-            "Dyano Recovery Menu",
-            "Choose an action (Full Root & All Partitions Enabled):",
+            "Dyano Recovery Installation",
+            "Built-in: Root + ADB Sideload + All-Partitions File Manager",
             "@install",
             "mode.prop",
-            "1. Portable Mode (Temporary)", "Run Dyano Recovery + ADB Sideload + Root File Manager", 1,
-            "2. Full Install (Permanent)", "Flash Dyano Recovery permanently to device", 0,
-            "3. Smart Root File Manager", "Browse all partitions (/, /system, /data, /efs, /sdcard)", 0,
-            "4. Start ADB Sideload Now", "Mount all partitions & start sideload mode immediately", 0
+            "Portable Mode (Temporary)", "Run Dyano Recovery now with built-in File Manager & Sideload", 1,
+            "Full Install (Permanent)", "Flash Dyano Recovery with built-in File Manager & Sideload", 0
           );
 
-          install("Dyano Recovery", "Applying selected mode...", "@install");
+          checkbox(
+            "Extra Tools During Install",
+            "Select optional tools to launch immediately after install:",
+            "@apps",
+            "tools.prop",
+            "Open Root File Manager Now", "Browse all partitions (/, /system, /data, /efs, /sdcard)", 0,
+            "Start ADB Sideload Now", "Mount partitions & wait for adb sideload command", 0
+          );
+
+          install("Dyano Recovery", "Installing with File Manager & Sideload...", "@install");
           EOF
 
           cat << 'EOF' > $PKG_DIR/META-INF/com/google/android/updater-script
@@ -162,36 +164,40 @@ jobs:
           run_program("/sbin/busybox", "mount", "-o", "rw,remount", "/cache");
           run_program("/sbin/busybox", "mount", "-o", "rw,remount", "/efs");
 
+          mkdir("/res/aromafm");
+          package_extract_file("files/portable/res/aromafm/aromafm.zip", "/res/aromafm/aromafm.zip");
+          package_extract_file("files/portable/res/aromafm/aromafm.zip", "/sdcard/aromafm.zip");
+
           if file_getprop("/tmp/aroma/mode.prop", "selected.0") == "1" then
-            ui_print("Launching Portable Dyano Recovery (Root & Sideload Ready)...");
+            ui_print("Installing Portable Dyano Recovery (File Manager + Sideload included)...");
             package_extract_dir("files/portable/sbin", "/sbin");
             package_extract_dir("files/portable/res", "/res");
-            package_extract_file("files/addons/aromafm.zip", "/sdcard/aromafm.zip");
             set_perm_recursive(0, 0, 0755, 0755, "/sbin");
             run_program("/sbin/mount_all_parts.sh");
-            run_program("/sbin/sh", "-c", "killall recovery; /sbin/recovery &");
           endif;
 
           if file_getprop("/tmp/aroma/mode.prop", "selected.0") == "2" then
-            ui_print("Flashing Dyano Recovery Permanently...");
+            ui_print("Flashing Full Dyano Recovery (File Manager + Sideload embedded)...");
             package_extract_file("files/full/recovery.img", "/tmp/recovery.img");
-            package_extract_file("files/addons/aromafm.zip", "/sdcard/aromafm.zip");
             run_program("/sbin/busybox", "dd", "if=/tmp/recovery.img", "of=/dev/block/bml7");
             delete("/tmp/recovery.img");
-            ui_print("Dyano Recovery installed! Reboot recovery to use.");
+            ui_print("Full Dyano Recovery installed!");
           endif;
 
-          if file_getprop("/tmp/aroma/mode.prop", "selected.0") == "3" then
-            ui_print("Opening Root File Manager for all partitions...");
-            package_extract_file("files/addons/aromafm.zip", "/tmp/aromafm.zip");
-            run_program("/sbin/sh", "-c", "unzip -p /tmp/aromafm.zip META-INF/com/google/android/update-binary > /tmp/afm && chmod 755 /tmp/afm && /tmp/afm 1 0 /tmp/aromafm.zip");
+          if file_getprop("/tmp/aroma/tools.prop", "item.1.1") == "1" then
+            ui_print("Launching All-Partitions Root File Manager...");
+            run_program("/sbin/sh", "-c", "unzip -p /res/aromafm/aromafm.zip META-INF/com/google/android/update-binary > /tmp/afm && chmod 755 /tmp/afm && /tmp/afm 1 0 /res/aromafm/aromafm.zip");
           endif;
 
-          if file_getprop("/tmp/aroma/mode.prop", "selected.0") == "4" then
-            ui_print("Starting ADB Sideload (Root Access Enabled)...");
+          if file_getprop("/tmp/aroma/tools.prop", "item.1.2") == "1" then
+            ui_print("Starting ADB Sideload (All Partitions Mounted)...");
             package_extract_dir("files/portable/sbin", "/sbin");
             set_perm_recursive(0, 0, 0755, 0755, "/sbin");
             run_program("/sbin/recovery", "--sideload");
+          endif;
+
+          if file_getprop("/tmp/aroma/mode.prop", "selected.0") == "1" then
+            run_program("/sbin/sh", "-c", "killall recovery; /sbin/recovery &");
           endif;
           EOF
 
