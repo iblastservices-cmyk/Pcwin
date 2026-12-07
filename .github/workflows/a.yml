@@ -3,7 +3,7 @@ name: Build Dyano Recovery (GT-S5570I)
 on:
   push:
     paths:
-      - '.github/workflows/build-dyano-recovery.yml'
+      - '.github/workflows/a.yml'
   workflow_dispatch:
 
 jobs:
