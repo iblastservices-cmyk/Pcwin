@@ -11,9 +11,7 @@ jobs:
     steps:
       - name: Free up disk space
         run: |
-          df -h
           rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc || true
-          df -h
 
       - name: Install legacy build dependencies
         run: |
@@ -26,36 +24,33 @@ jobs:
             rsync schedtool squashfs-tools xsltproc zip zlib1g-dev
           ln -sf /usr/bin/python2.7 /usr/bin/python
 
-      - name: Install Repo tool
+      - name: Install Repo tool (Python 2 compatible)
         run: |
-          mkdir -p ~/bin
-          curl https://googleapis.com > ~/bin/repo
-          chmod a+x ~/bin/repo
-          echo "$HOME/bin" >> $GITHUB_PATH
+          mkdir -p /usr/local/bin
+          curl -fsSL https://googlesource.com | base64 -d > /usr/local/bin/repo
+          chmod a+x /usr/local/bin/repo
 
       - name: Initialize & Sync CM-11.0 Manifest (Shallow)
         run: |
-          git config --global user.email "builder@github.com"
-          git config --global user.name "GitHub Builder"
+          git config --global user.email "builder@localhost"
+          git config --global user.name "Builder"
+          git config --global color.ui false
           mkdir -p ~/cm11 && cd ~/cm11
-          repo init -u https://github.com -b cm-11.0 --depth=1
+          python /usr/local/bin/repo init -u https://github.com -b cm-11.0 --depth=1 --repo-url=https://googlesource.com --repo-branch=repo-1
           mkdir -p .repo/local_manifests
           cat << 'EOF' > .repo/local_manifests/tassve.xml
           <?xml version="1.0" encoding="UTF-8"?>
           <manifest>
             <project name="Alberto96/android_device_samsung_tassve" path="device/samsung/tassve" remote="github" revision="cm-11.0" />
-            <!-- Add your BCM21553 common & kernel repos here if required by your tree -->
           </manifest>
           EOF
-          repo sync -c -j$(nproc) --force-sync --no-clone-bundle --no-tags
+          python /usr/local/bin/repo sync -c -j$(nproc) --force-sync --no-clone-bundle --no-tags
 
       - name: Clone PhilZ Touch & Apply Build Patches
         run: |
           cd ~/cm11
           rm -rf bootable/recovery-philz
           git clone https://github.com bootable/recovery-philz -b cm-11.0
-          
-          # Apply the 3 required CyanogenMod/android_build commits from the README
           cd build
           git fetch https://github.com cm-11.0
           git cherry-pick c1b0bb6 6b21727 fddc5f4 || true
