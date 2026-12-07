@@ -26,11 +26,16 @@ jobs:
 
       - name: Clone Repositories (Fixed Branches)
         run: |
-          mkdir -p ~/dyano/device/samsung ~/dyano/bootable ~/dyano/external ~/dyano/system ~/dyano/hardware
+          mkdir -p ~/dyano/device/samsung ~/dyano/kernel/samsung ~/dyano/vendor ~/dyano/bootable ~/dyano/external ~/dyano/system ~/dyano/hardware/broadcom
           cd ~/dyano
           GH="https://github.com"
 
           git clone "$GH/Alberto96/android_device_samsung_tassve.git" "device/samsung/tassve"
+          git clone "$GH/broadcomCM/android_device_samsung_bcm21553-common.git" "device/samsung/bcm21553-common"
+          git clone "$GH/broadcomCM/android_kernel_samsung_bcm21553-common.git" "kernel/samsung/bcm21553-common"
+          git clone "$GH/broadcomCM/android_vendor_samsung.git" "vendor/samsung"
+          git clone "$GH/broadcomCM/android_hardware_broadcom_brcm_usrlib.git" "hardware/broadcom/brcm_usrlib"
+
           git clone "$GH/PhilZ-cwm6/philz_touch_cwm6.git" "bootable/recovery-philz"
           git clone "$GH/amarullz/AROMA-Installer.git" "external/aroma-installer"
           git clone "$GH/amarullz/AROMA-Filemanager.git" "external/aroma-filemanager"
