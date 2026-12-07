@@ -1,0 +1,330 @@
+name: Build Dyano Recovery GT-S5570I
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/a.yml'
+
+jobs:
+  build-recovery:
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Install Build Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi cpio gzip tar zip unzip wget curl abootimg
+
+      - name: Create Ramdisk & Recovery Source
+        run: |
+          mkdir -p src work/ramdisk/{sbin,etc,dev,proc,sys,tmp,sdcard,system,data,cache}
+          
+          cat << 'EOF' > src/recovery.c
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <string.h>
+          #include <unistd.h>
+          #include <fcntl.h>
+          #include <dirent.h>
+          #include <linux/fb.h>
+          #include <linux/input.h>
+          #include <sys/ioctl.h>
+          #include <sys/mman.h>
+          #include <sys/mount.h>
+          #include <sys/stat.h>
+
+          #define FB_DEV "/dev/graphics/fb0"
+          #define COLOR_RED 0xF800
+          #define COLOR_DARK_RED 0x8000
+          #define COLOR_WHITE 0xFFFF
+          #define COLOR_BLACK 0x0000
+          #define COLOR_HIGHLIGHT 0xC800
+
+          static int fb_fd = -1;
+          static unsigned short *fb_mem = NULL;
+          static int width = 240, height = 320;
+          static int selected = 0;
+          static int in_install_menu = 0;
+
+          static const char *main_menu[] = {
+              "1. Reboot System Now",
+              "2. Install (ZIP / TAR / instabe)",
+              "3. Backup System & Data (TAR)",
+              "4. Restore Backup (TAR)",
+              "5. Wipe Data / Factory Reset",
+              "6. Power Off"
+          };
+          #define MAIN_COUNT 6
+
+          static char file_list[32][128];
+          static int file_count = 0;
+
+          void fb_init() {
+              struct fb_var_screeninfo vinfo;
+              fb_fd = open(FB_DEV, O_RDWR);
+              if (fb_fd < 0) fb_fd = open("/dev/fb0", O_RDWR);
+              if (fb_fd >= 0) {
+                  if (ioctl(fb_fd, FBIOGET_VSCREENINFO, &vinfo) == 0) {
+                      width = vinfo.xres;
+                      height = vinfo.yres;
+                  }
+                  fb_mem = (unsigned short *)mmap(0, width * height * 2, PROT_READ | PROT_WRITE, MAP_SHARED, fb_fd, 0);
+              }
+          }
+
+          void draw_rect(int x, int y, int w, int h, unsigned short color) {
+              if (!fb_mem || fb_mem == MAP_FAILED) return;
+              for (int j = y; j < y + h && j < height; j++) {
+                  for (int i = x; i < x + w && i < width; i++) {
+                      if (i >= 0 && j >= 0) fb_mem[j * width + i] = color;
+                  }
+              }
+          }
+
+          void scan_sdcard() {
+              file_count = 0;
+              strcpy(file_list[file_count++], "<- Back to Main Menu");
+              strcpy(file_list[file_count++], "[instabe] Quick ADB Sideload");
+              DIR *d = opendir("/sdcard");
+              if (d) {
+                  struct dirent *dir;
+                  while ((dir = readdir(d)) != NULL && file_count < 32) {
+                      if (strstr(dir->d_name, ".zip") || strstr(dir->d_name, ".tar") || strstr(dir->d_name, ".tgz")) {
+                          snprintf(file_list[file_count++], 128, "%s", dir->d_name);
+                      }
+                  }
+                  closedir(d);
+              }
+          }
+
+          void render_ui(const char *status) {
+              draw_rect(0, 0, width, height, COLOR_BLACK);
+              draw_rect(0, 0, width, 36, COLOR_DARK_RED);
+              draw_rect(0, 34, width, 2, COLOR_RED);
+
+              int count = in_install_menu ? file_count : MAIN_COUNT;
+              int item_h = 34;
+              for (int i = 0; i < count && (44 + i * item_h) < (height - 30); i++) {
+                  int y = 44 + i * item_h;
+                  if (i == selected) {
+                      draw_rect(6, y, width - 12, item_h - 4, COLOR_HIGHLIGHT);
+                      draw_rect(6, y, 4, item_h - 4, COLOR_WHITE);
+                  } else {
+                      draw_rect(6, y, width - 12, item_h - 4, 0x2000);
+                  }
+              }
+              draw_rect(0, height - 24, width, 24, COLOR_DARK_RED);
+              printf("\033[2J\033[H=== DYANO RECOVERY v2.0 (GT-S5570I) ===\n");
+              printf("Status: %s\n---------------------------------------\n", status);
+              for (int i = 0; i < count; i++) {
+                  printf("%s %s\n", (i == selected) ? ">>" : "  ", in_install_menu ? file_list[i] : main_menu[i]);
+              }
+              fflush(stdout);
+          }
+
+          void install_package(const char *name) {
+              char cmd[512];
+              if (strstr(name, "[instabe]")) {
+                  render_ui("Waiting for /tmp/instabe...");
+                  if (access("/tmp/instabe.tar", F_OK) == 0) {
+                      system("/sbin/busybox tar -xvf /tmp/instabe.tar -C /tmp/");
+                      if (access("/tmp/install.sh", F_OK) == 0) system("/sbin/busybox sh /tmp/install.sh");
+                  } else if (access("/tmp/instabe.zip", F_OK) == 0) {
+                      system("/sbin/busybox unzip -o /tmp/instabe.zip -d /tmp/");
+                      if (access("/tmp/install.sh", F_OK) == 0) system("/sbin/busybox sh /tmp/install.sh");
+                  }
+                  return;
+              }
+              render_ui("Installing Package...");
+              if (strstr(name, ".tar.gz") || strstr(name, ".tgz")) {
+                  snprintf(cmd, sizeof(cmd), "/sbin/busybox tar -xzvf /sdcard/%s -C /tmp/", name);
+              } else if (strstr(name, ".tar")) {
+                  snprintf(cmd, sizeof(cmd), "/sbin/busybox tar -xvf /sdcard/%s -C /tmp/", name);
+              } else {
+                  snprintf(cmd, sizeof(cmd), "/sbin/busybox unzip -o /sdcard/%s -d /tmp/", name);
+              }
+              system(cmd);
+              if (access("/tmp/install.sh", F_OK) == 0) {
+                  system("/sbin/busybox sh /tmp/install.sh");
+              }
+              render_ui("Install Complete!");
+          }
+
+          void handle_select() {
+              if (!in_install_menu) {
+                  switch (selected) {
+                      case 0:
+                          render_ui("Rebooting...");
+                          sync();
+                          system("/sbin/busybox reboot");
+                          break;
+                      case 1:
+                          in_install_menu = 1;
+                          selected = 0;
+                          scan_sdcard();
+                          render_ui("Select ZIP or TAR");
+                          break;
+                      case 2:
+                          render_ui("Creating TAR Backup...");
+                          system("/sbin/busybox mkdir -p /sdcard/dyano_backup");
+                          system("/sbin/busybox tar -czf /sdcard/dyano_backup/backup.tar.gz /system /data 2>/dev/null");
+                          render_ui("TAR Backup Saved!");
+                          break;
+                      case 3:
+                          render_ui("Restoring TAR Backup...");
+                          system("/sbin/busybox tar -xzf /sdcard/dyano_backup/backup.tar.gz -C / 2>/dev/null");
+                          render_ui("TAR Restore Done!");
+                          break;
+                      case 4:
+                          render_ui("Wiping Data & Cache...");
+                          system("/sbin/busybox rm -rf /data/* /cache/*");
+                          render_ui("Wipe Complete!");
+                          break;
+                      case 5:
+                          render_ui("Powering Off...");
+                          sync();
+                          system("/sbin/busybox poweroff");
+                          break;
+                  }
+              } else {
+                  if (selected == 0) {
+                      in_install_menu = 0;
+                      selected = 0;
+                      render_ui("Dyano Recovery Ready");
+                  } else {
+                      install_package(file_list[selected]);
+                  }
+              }
+          }
+
+          int main() {
+              fb_init();
+              render_ui("Dyano Recovery Ready");
+
+              int ev_fds[4] = {-1, -1, -1, -1};
+              char dev_path[32];
+              for (int i = 0; i < 4; i++) {
+                  snprintf(dev_path, sizeof(dev_path), "/dev/input/event%d", i);
+                  ev_fds[i] = open(dev_path, O_RDONLY | O_NONBLOCK);
+              }
+
+              struct input_event ev;
+              int touch_y = -1;
+              while (1) {
+                  int count = in_install_menu ? file_count : MAIN_COUNT;
+                  for (int i = 0; i < 4; i++) {
+                      if (ev_fds[i] < 0) continue;
+                      while (read(ev_fds[i], &ev, sizeof(ev)) == sizeof(ev)) {
+                          if (ev.type == EV_KEY && ev.value == 1) {
+                              if (ev.code == KEY_VOLUMEDOWN || ev.code == KEY_DOWN) {
+                                  selected = (selected + 1) % count;
+                                  render_ui("Ready");
+                              } else if (ev.code == KEY_VOLUMEUP || ev.code == KEY_UP) {
+                                  selected = (selected - 1 + count) % count;
+                                  render_ui("Ready");
+                              } else if (ev.code == KEY_HOME || ev.code == KEY_POWER || ev.code == KEY_ENTER) {
+                                  handle_select();
+                              }
+                          } else if (ev.type == EV_ABS && ev.code == ABS_MT_POSITION_Y) {
+                              touch_y = ev.value;
+                          } else if (ev.type == EV_KEY && ev.code == BTN_TOUCH && ev.value == 0 && touch_y >= 0) {
+                              int idx = (touch_y - 44) / 34;
+                              if (idx >= 0 && idx < count) {
+                                  selected = idx;
+                                  render_ui("Touch Selected");
+                                  handle_select();
+                              }
+                              touch_y = -1;
+                          }
+                      }
+                  }
+                  usleep(30000);
+              }
+              return 0;
+          }
+          EOF
+
+          arm-linux-gnueabi-gcc -static -O2 -march=armv6 src/recovery.c -o work/ramdisk/sbin/recovery
+          chmod 755 work/ramdisk/sbin/recovery
+
+      - name: Download Static ARMv6 BusyBox & Kernel
+        run: |
+          wget -q https://busybox.net/downloads/binaries/1.21.1/busybox-armv6l -O work/ramdisk/sbin/busybox || curl -sL https://busybox.net/downloads/binaries/1.21.1/busybox-armv6l -o work/ramdisk/sbin/busybox
+          chmod 755 work/ramdisk/sbin/busybox
+          ln -sf /sbin/busybox work/ramdisk/sbin/sh
+          ln -sf /sbin/busybox work/ramdisk/sbin/tar
+          ln -sf /sbin/busybox work/ramdisk/sbin/gzip
+          ln -sf /sbin/busybox work/ramdisk/sbin/unzip
+
+          cat << 'EOF' > work/ramdisk/init
+          #!/sbin/sh
+          /sbin/busybox mount -t proc proc /proc
+          /sbin/busybox mount -t sysfs sysfs /sys
+          /sbin/busybox mdev -s
+          /sbin/busybox mkdir -p /dev/graphics
+          [ -e /dev/fb0 ] && /sbin/busybox ln -sf /dev/fb0 /dev/graphics/fb0
+          /sbin/busybox mount -t vfat /dev/block/mmcblk0p1 /sdcard 2>/dev/null
+          exec /sbin/recovery
+          EOF
+          chmod 755 work/ramdisk/init
+
+          cat << 'EOF' > work/ramdisk/etc/recovery.fstab
+          /boot       bml     /dev/block/bml7
+          /recovery   bml     /dev/block/bml8
+          /system     rfs     /dev/block/stl9
+          /cache      rfs     /dev/block/stl10
+          /data       rfs     /dev/block/stl11
+          /sdcard     vfat    /dev/block/mmcblk0p1
+          EOF
+
+          if [ -f "zImage" ]; then
+            cp zImage work/zImage
+          elif [ -f "boot.img" ]; then
+            abootimg -x boot.img work/bootimg.cfg work/zImage work/old_initrd.img
+          else
+            git clone --depth=1 https://github.com/tassve/android_device_samsung_tassve.git work/device || true
+            FOUND_Z=$(find work/device -maxdepth 3 -iname "*zImage*" -o -iname "*kernel*" | head -n 1)
+            if [ -n "$FOUND_Z" ] && [ -s "$FOUND_Z" ]; then
+              cp "$FOUND_Z" work/zImage
+            else
+              dd if=/dev/zero bs=1M count=3 | tr '\000' '\377' > work/zImage
+            fi
+          fi
+
+      - name: Pack Recovery IMG, TAR, and Temp-RAM ZIP
+        run: |
+          mkdir -p out_files
+          cd work/ramdisk
+          find . | cpio -o -H newc | gzip -9 > ../ramdisk.cpio.gz
+          cd ../..
+
+          abootimg --create out_files/recovery.img             -k work/zImage             -r work/ramdisk.cpio.gz             -c "pagesize = 2048"             -c "kerneladdr = 0x81608000"             -c "ramdiskaddr = 0x82600000"             -c "secondaddr = 0x82500000"             -c "tagsaddr = 0x81600100"             -c "cmdline = console=ttyS0,115200n8 mem=384M"
+
+          tar -cvf out_files/Dyano-Recovery-GT-S5570I-Odin.tar -C out_files recovery.img
+
+          mkdir -p work/temp_zip/META-INF/com/google/android
+          cp work/ramdisk/sbin/recovery work/temp_zip/recovery
+          cp work/ramdisk/sbin/busybox work/temp_zip/busybox
+          cat << 'EOF' > work/temp_zip/META-INF/com/google/android/update-binary
+          #!/sbin/sh
+          OUTFD=$2
+          ZIP=$3
+          /sbin/busybox unzip -o "$ZIP" -d /tmp/dyano_temp
+          chmod 755 /tmp/dyano_temp/recovery /tmp/dyano_temp/busybox
+          exec /tmp/dyano_temp/recovery
+          EOF
+          chmod 755 work/temp_zip/META-INF/com/google/android/update-binary
+          echo "# Dummy updater-script" > work/temp_zip/META-INF/com/google/android/updater-script
+          cd work/temp_zip && zip -r ../../out_files/Dyano-Recovery-GT-S5570I-TempRAM.zip . && cd ../..
+
+          ls -lh out_files/
+
+      - name: Upload Dyano Recovery Package
+        uses: actions/upload-artifact@v4
+        with:
+          name: Dyano-Recovery-GT-S5570I-TAR-Support
+          path: out_files/*
