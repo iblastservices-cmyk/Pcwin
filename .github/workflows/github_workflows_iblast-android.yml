@@ -20,26 +20,27 @@ jobs:
             rsync schedtool squashfs-tools xsltproc zip unzip zlib1g-dev
           ln -sf /usr/bin/python2.7 /usr/bin/python
 
-      - name: Clone Repositories (Full .git URLs)
+      - name: Clone Repositories
         run: |
           mkdir -p ~/philz/device/samsung ~/philz/bootable ~/philz/external ~/philz/system
           cd ~/philz
+          GH="https://github.com"
 
-          git clone -b cm-11.0 https://github.com build
-          git clone -b cm-11.0 https://github.com device/samsung/tassve
-          git clone -b cm-11.0 https://github.com bootable/recovery-philz
-          git clone https://github.com external/aroma-installer
+          git clone -b cm-11.0 $GH/LineageOS/android_build.git build
+          git clone -b cm-11.0 $GH/Alberto96/android_device_samsung_tassve.git device/samsung/tassve
+          git clone -b cm-11.0 $GH/PhilZ-cwm6/philz_touch_cwm6.git bootable/recovery-philz
+          git clone $GH/amarullz/AROMA-Installer.git external/aroma-installer
 
-          git clone -b cm-11.0 https://github.com system/core
-          git clone -b cm-11.0 https://github.com system/extras
-          git clone -b cm-11.0 https://github.com external/zlib
-          git clone -b cm-11.0 https://github.com external/libpng
-          git clone -b cm-11.0 https://github.com external/busybox
-          git clone -b cm-11.0 https://github.com external/yaffs2
-          git clone -b cm-11.0 https://github.com external/libselinux
-          git clone -b cm-11.0 https://github.com external/e2fsprogs
-          git clone -b cm-11.0 https://github.com external/pigz
-          git clone -b cm-11.0 https://github.com bionic
+          git clone -b cm-11.0 $GH/LineageOS/android_system_core.git system/core
+          git clone -b cm-11.0 $GH/LineageOS/android_system_extras.git system/extras
+          git clone -b cm-11.0 $GH/LineageOS/android_external_zlib.git external/zlib
+          git clone -b cm-11.0 $GH/LineageOS/android_external_libpng.git external/libpng
+          git clone -b cm-11.0 $GH/LineageOS/android_external_busybox.git external/busybox
+          git clone -b cm-11.0 $GH/LineageOS/android_external_yaffs2.git external/yaffs2
+          git clone -b cm-11.0 $GH/LineageOS/android_external_libselinux.git external/libselinux
+          git clone -b cm-11.0 $GH/LineageOS/android_external_e2fsprogs.git external/e2fsprogs
+          git clone -b cm-11.0 $GH/LineageOS/android_external_pigz.git external/pigz
+          git clone -b cm-11.0 $GH/LineageOS/android_bionic.git bionic
 
       - name: Build PhilZ Recovery & AROMA Binary
         run: |
@@ -50,7 +51,7 @@ jobs:
           mka -j$(nproc) recoveryimage
           mka -j$(nproc) aroma_installer
 
-      - name: Package Interactive Choice ZIP (Portable vs Full Install)
+      - name: Package Interactive Choice ZIP
         run: |
           OUT_DIR=~/philz/out/target/product/tassve
           AROMA_SRC=~/philz/external/aroma-installer
