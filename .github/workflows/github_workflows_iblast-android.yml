@@ -1,181 +1,109 @@
-name: Build Dyano Recovery (Built-in File Manager + Sideload + Root)
+# .github/workflows/build-dyano-recovery.yml
+name: Build Dyano Recovery (GT-S5570I)
 
 on:
   workflow_dispatch:
+  push:
+    branches: [ main ]
+    paths:
+      - 'device/tassve/**'
+      - 'scripts/**'
+      - '.github/workflows/build-dyano-recovery.yml'
 
-defaults:
-  run:
-    shell: bash
+env:
+  DEVICE_CODENAME: tassve
+  MODEL: GT-S5570I
+  RECOVERY_SRC_REPO: https://github.com/PhilZ-cwm6/PhilZ-cwm6.git   # عدّل إلى مصدرك
+  RECOVERY_SRC_BRANCH: cwm6                                         # تحقق من وجود الفرع
+  WORKDIR: ${{ github.workspace }}/build
 
 jobs:
   build:
     runs-on: ubuntu-22.04
-    container:
-      image: ubuntu:18.04
+    timeout-minutes: 120
+
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Install build dependencies
         run: |
-          apt-get update
-          DEBIAN_FRONTEND=noninteractive apt-get install -y \
-            bc bison build-essential ccache curl flex g++-multilib gcc-multilib \
-            git gnupg gperf imagemagick lib32ncurses5-dev lib32readline-dev \
-            lib32z1-dev liblz4-tool libncurses5-dev libsdl1.2-dev libssl-dev \
-            libxml2 libxml2-utils lzop openjdk-8-jdk pngcrush python2.7 \
-            rsync schedtool squashfs-tools xsltproc zip unzip zlib1g-dev
-          ln -sf /usr/bin/python2.7 /usr/bin/python
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y git make gcc-arm-linux-gnueabi \
+            bc bison flex libssl-dev zip unzip python3 wget
 
-      - name: Clone Official PhilZ Source, Device Tree & Build Tools
+      - name: Fetch recovery source
         run: |
-          mkdir -p ~/dyano/device/samsung ~/dyano/bootable/recovery ~/dyano/external ~/dyano/system ~/dyano/hardware
-          cd ~/dyano
-          GH="https://github.com"
+          set -euo pipefail
+          mkdir -p "$WORKDIR"
+          git clone --depth=1 -b "$RECOVERY_SRC_BRANCH" "$RECOVERY_SRC_REPO" "$WORKDIR/recovery"
 
-          git clone "$GH/PhilZ-cwm6/philz_touch_cwm6" bootable/recovery-philz -b cm-11.0
-          git clone "$GH/Alberto96/android_device_samsung_tassve" device/samsung/tassve
-          git clone "$GH/broadcomCM/android_device_samsung_bcm21553-common" device/samsung/bcm21553-common
-
-          git clone "$GH/LineageOS/android_build" build -b cm-11.0
-          git clone "$GH/LineageOS/android_system_core" system/core -b cm-11.0
-          git clone "$GH/LineageOS/android_system_extras" system/extras -b cm-11.0
-          git clone "$GH/LineageOS/android_external_zlib" external/zlib -b cm-11.0
-          git clone "$GH/LineageOS/android_external_libpng" external/libpng -b cm-11.0
-          git clone "$GH/LineageOS/android_external_busybox" external/busybox -b cm-11.0
-          git clone "$GH/LineageOS/android_external_yaffs2" external/yaffs2 -b cm-11.0
-          git clone "$GH/LineageOS/android_external_libselinux" external/libselinux -b cm-11.0
-          git clone "$GH/LineageOS/android_external_e2fsprogs" external/e2fsprogs -b cm-11.0
-          git clone "$GH/LineageOS/android_external_pigz" external/pigz -b cm-11.0
-          git clone "$GH/LineageOS/android_external_openssl" external/openssl -b cm-11.0
-          git clone "$GH/LineageOS/android_external_freetype" external/freetype -b cm-11.0
-          git clone "$GH/LineageOS/android_bionic" bionic -b cm-11.0
-          git clone "$GH/LineageOS/android_hardware_libhardware" hardware/libhardware -b cm-11.0
-          git clone "$GH/LineageOS/android_hardware_libhardware_legacy" hardware/libhardware_legacy -b cm-11.0
-
-      - name: Configure Dyano Recovery & Force Enable recoveryimage Target
+      - name: Inject device tree
         run: |
-          # تعريف منتج الريكفري فقط
-          cat << 'EOF' > ~/dyano/device/samsung/tassve/dyano_tassve.mk
-          $(call inherit-product, $(SRC_TARGET_DIR)/product/embedded.mk)
-          PRODUCT_NAME := dyano_tassve
-          PRODUCT_DEVICE := tassve
-          PRODUCT_BRAND := samsung
-          PRODUCT_MODEL := GT-S5570I
-          PRODUCT_MANUFACTURER := samsung
-          EOF
+          set -euo pipefail
+          DEV="$WORKDIR/recovery/device/samsung/$DEVICE_CODENAME"
+          mkdir -p "$DEV"
+          cp -r device/tassve/. "$DEV/"
 
-          cat << 'EOF' > ~/dyano/device/samsung/tassve/AndroidProducts.mk
-          PRODUCT_MAKEFILES := \
-              $(LOCAL_DIR)/dyano_tassve.mk
-          EOF
-
-          # إزالة القيود التي تمنع بناء recoveryimage في أجهزة bcm21553
-          sed -i '/TARGET_NO_RECOVERY/d' ~/dyano/device/samsung/tassve/BoardConfig.mk || true
-          sed -i '/TARGET_NO_RECOVERY/d' ~/dyano/device/samsung/bcm21553-common/BoardConfigCommon.mk || true
-          sed -i '/BOARD_CUSTOM_BOOTIMG_MK/d' ~/dyano/device/samsung/tassve/BoardConfig.mk || true
-          sed -i '/BOARD_CUSTOM_BOOTIMG_MK/d' ~/dyano/device/samsung/bcm21553-common/BoardConfigCommon.mk || true
-
-          # توفير ملف نواة مبدئي وتفعيل بناء recoveryimage القياسي إجبارياً
-          mkdir -p ~/dyano/device/samsung/tassve/prebuilt
-          dd if=/dev/zero of=~/dyano/device/samsung/tassve/prebuilt/zImage bs=1024 count=16
-
-          cat << 'EOF' >> ~/dyano/device/samsung/tassve/BoardConfig.mk
-
-          # Force Enable recoveryimage & Dyano Recovery Native Features
-          TARGET_NO_RECOVERY := false
-          TARGET_PREBUILT_KERNEL := device/samsung/tassve/prebuilt/zImage
-          TARGET_NO_BOOTLOADER := true
-          TARGET_NO_RADIOIMAGE := true
-          RECOVERY_VARIANT := philz
-          BOARD_USE_CUSTOM_RECOVERY_FONT := "roboto_10x18.h"
-          TARGET_RECOVERY_PIXEL_FORMAT := "RGB_565"
-          BOARD_HAS_NO_SELECT_BUTTON := false
-          BOARD_RECOVERY_SWIPE := true
-          ENABLE_LOKI_RECOVERY := false
-          EOF
-
-          # ربط مسار bootable/recovery بـ bootable/recovery-philz لضمان قراءة ملفات البناء
-          cat << 'EOF' > ~/dyano/bootable/recovery/Android.mk
-          include $(call all-subdir-makefiles)
-          EOF
-
-          # تخصيص الاسم إلى Dyano Recovery
-          cd ~/dyano/bootable/recovery-philz
-          grep -rl "PhilZ Touch" . | xargs sed -i 's/PhilZ Touch/Dyano Recovery/g' || true
-          grep -rl "PhilZ-cwm6" . | xargs sed -i 's/PhilZ-cwm6/Dyano-Recovery/g' || true
-
-          # دمج صلاحيات الروت الكاملة وربط جميع البارتشنات تلقائياً داخل ramdisk الريكفري
-          mkdir -p ~/dyano/device/samsung/tassve/recovery/root/sbin
-          cat << 'EOF' > ~/dyano/device/samsung/tassve/recovery/root/default.prop
-          ro.secure=0
-          ro.allow.mock.location=1
-          ro.debuggable=1
-          persist.sys.usb.config=mtp,adb
-          service.adb.root=1
-          EOF
-
-          cat << 'EOF' > ~/dyano/device/samsung/tassve/recovery/root/sbin/postrecoveryboot.sh
-          #!/sbin/sh
-          mkdir -p /system /data /cache /efs /sdcard /sd-ext
-          /sbin/busybox mount -a 2>/dev/null || true
-          /sbin/busybox mount -o rw,remount / 2>/dev/null || true
-          /sbin/busybox mount -o rw,remount /system 2>/dev/null || true
-          /sbin/busybox mount -o rw,remount /data 2>/dev/null || true
-          /sbin/busybox mount -o rw,remount /cache 2>/dev/null || true
-          /sbin/busybox mount -o rw,remount /efs 2>/dev/null || true
-          EOF
-          chmod 755 ~/dyano/device/samsung/tassve/recovery/root/sbin/postrecoveryboot.sh
-
-      - name: Build Dyano Recovery Image
+      - name: Apply configuration
         run: |
-          cd ~/dyano
-          . build/envsetup.sh && lunch dyano_tassve-eng
-          mka -j3 recoveryimage RECOVERY_VARIANT=philz
+          set -euo pipefail
+          DEV="$WORKDIR/recovery/device/samsung/$DEVICE_CODENAME"
+          printf '%s\n' 'ro.secure=0' 'ro.debuggable=1' 'service.adb.root=1' >> "$DEV/recovery.prop"
+          # إن لم يكن recovery.prop مستخدماً في مصدرك، تحقق من آلية تمرير الخصائص في الشجرة
+          test -f scripts/postrecoveryboot.sh && install -m 755 scripts/postrecoveryboot.sh "$DEV/postrecoveryboot.sh"
 
-      - name: Package Portable ZIP, Full Install ZIP & Raw Image
+      - name: Build recovery image
+        working-directory: ${{ env.WORKDIR }}/recovery
         run: |
-          OUT_DIR=~/dyano/out/target/product/tassve
-          PKG_PORTABLE=~/pkg_portable
-          PKG_FULL=~/pkg_full
-          mkdir -p $PKG_PORTABLE/META-INF/com/google/android
-          mkdir -p $PKG_FULL/META-INF/com/google/android
-          mkdir -p ~/output
+          set -euo pipefail
+          export ARCH=arm
+          export CROSS_COMPILE=arm-linux-gnueabi-
+          # عدّل أمر البناء حسب ما يتطلبه مصدرك (مثلاً: make -j"$(nproc)" recoveryimage)
+          make -j"$(nproc)" recoveryimage
 
-          cp $OUT_DIR/recovery.img ~/output/Dyano-Recovery-GT-S5570I.img
+      - name: Collect image
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          IMG="$WORKDIR/recovery/out/target/product/$DEVICE_CODENAME/recovery.img"
+          test -f "$IMG" || { echo "::error::لم يتم إنتاج recovery.img"; exit 1; }
+          cp "$IMG" dist/Dyano-Recovery-GT-S5570I.img
 
-          UPDATER_BIN=$(find $OUT_DIR -name "updater" | head -n 1)
-          [ -z "$UPDATER_BIN" ] && UPDATER_BIN=$(find ~/dyano -name "update-binary" | head -n 1)
+      - name: Package Portable zip
+        run: |
+          set -euo pipefail
+          P=dist/portable
+          mkdir -p "$P/META-INF/com/google/android"
+          cp dist/Dyano-Recovery-GT-S5570I.img "$P/"
+          cp scripts/portable/update-binary "$P/META-INF/com/google/android/"
+          cp scripts/portable/updater-script "$P/META-INF/com/google/android/"
+          (cd "$P" && zip -r9 ../Dyano-Recovery-Portable-GT-S5570I.zip .)
 
-          cp -r $OUT_DIR/recovery/root/* $PKG_PORTABLE/
-          [ -n "$UPDATER_BIN" ] && cp "$UPDATER_BIN" $PKG_PORTABLE/META-INF/com/google/android/update-binary
-          cat << 'EOF' > $PKG_PORTABLE/META-INF/com/google/android/updater-script
-          ui_print("========================================");
-          ui_print("  Dyano Recovery (Portable Mode)        ");
-          ui_print("  Built-in File Manager + ADB Sideload  ");
-          ui_print("  Full Root & All Partitions Mounted    ");
-          ui_print("========================================");
-          package_extract_dir("sbin", "/sbin");
-          package_extract_dir("res", "/res");
-          set_perm_recursive(0, 0, 0755, 0755, "/sbin");
-          run_program("/sbin/postrecoveryboot.sh");
-          run_program("/sbin/sh", "-c", "killall recovery; /sbin/recovery &");
-          EOF
-          cd $PKG_PORTABLE && zip -r9 ~/output/Dyano-Recovery-Portable-GT-S5570I.zip .
+      - name: Package Full Install zip
+        run: |
+          set -euo pipefail
+          F=dist/full
+          mkdir -p "$F/META-INF/com/google/android"
+          cp dist/Dyano-Recovery-GT-S5570I.img "$F/"
+          cp scripts/full/update-binary "$F/META-INF/com/google/android/"
+          cp scripts/full/updater-script "$F/META-INF/com/google/android/"
+          (cd "$F" && zip -r9 ../Dyano-Recovery-Full-Install-GT-S5570I.zip .)
 
-          cp $OUT_DIR/recovery.img $PKG_FULL/recovery.img
-          [ -n "$UPDATER_BIN" ] && cp "$UPDATER_BIN" $PKG_FULL/META-INF/com/google/android/update-binary
-          cat << 'EOF' > $PKG_FULL/META-INF/com/google/android/updater-script
-          ui_print("========================================");
-          ui_print("  Installing Dyano Recovery (Permanent) ");
-          ui_print("  GT-S5570I (tassve) - Full Root Ready  ");
-          ui_print("========================================");
-          package_extract_file("recovery.img", "/tmp/recovery.img");
-          run_program("/sbin/busybox", "dd", "if=/tmp/recovery.img", "of=/dev/block/bml7");
-          delete("/tmp/recovery.img");
-          ui_print("Done! Reboot recovery to enter Dyano Recovery.");
-          EOF
-          cd $PKG_FULL && zip -r9 ~/output/Dyano-Recovery-Full-Install-GT-S5570I.zip .
+      - name: Verify artifacts
+        run: |
+          set -euo pipefail
+          ls -lh dist/
+          test -s dist/Dyano-Recovery-Portable-GT-S5570I.zip
+          test -s dist/Dyano-Recovery-Full-Install-GT-S5570I.zip
 
-      - name: Upload All Dyano Recovery Files
+      - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: dyano-recovery-gt-s5570i-complete
-          path: ~/output/*
+          name: dyano-recovery-gt-s5570i
+          path: |
+            dist/Dyano-Recovery-Portable-GT-S5570I.zip
+            dist/Dyano-Recovery-Full-Install-GT-S5570I.zip
+            dist/Dyano-Recovery-GT-S5570I.img
+          retention-days: 30
