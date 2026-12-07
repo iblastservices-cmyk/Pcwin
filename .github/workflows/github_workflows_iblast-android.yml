@@ -57,22 +57,20 @@ jobs:
           git clone "$GH/LineageOS/android_hardware_libhardware_legacy" hardware/libhardware_legacy -b cm-11.0
           git clone "$GH/LineageOS/android_vendor_cm" vendor/cm -b cm-11.0
 
-      - name: Clean Build Conflicts & Embed Root, Sideload & File Manager
+      - name: Apply Patches & Embed Root, Sideload & File Manager into Recovery
         run: |
-          # التعديلات الثلاثة موجودة مسبقاً في cm-11.0؛ إلغاء أي تعارض ناتج عن cherry-pick
           cd ~/dyano/build
-          git cherry-pick --abort 2>/dev/null || true
+          git config user.email "dyano@build.local"
+          git config user.name "Dyano"
+          for commit in c1b0bb6 6b21727 fddc5f4; do
+            git cherry-pick $commit || git cherry-pick --abort
+          done
           git reset --hard HEAD
-          git clean -fd
-
-          # تفعيل PhilZ/Dyano Recovery مباشرة في إعدادات الجهاز
-          echo "RECOVERY_VARIANT := philz" >> ~/dyano/device/samsung/tassve/BoardConfig.mk
 
           cd ~/dyano/bootable/recovery-philz
           grep -rl "PhilZ Touch" . | xargs sed -i 's/PhilZ Touch/Dyano Recovery/g' || true
           grep -rl "PhilZ-cwm6" . | xargs sed -i 's/PhilZ-cwm6/Dyano-Recovery/g' || true
 
-          # تفعيل صلاحيات الروت و ADB Sideload الكاملة في نواة الريكفري نفسه
           mkdir -p ~/dyano/device/samsung/tassve/recovery/root/sbin
           mkdir -p ~/dyano/device/samsung/tassve/recovery/root/res/aromafm
           cat << 'EOF' > ~/dyano/device/samsung/tassve/recovery/root/default.prop
@@ -83,7 +81,6 @@ jobs:
           service.adb.root=1
           EOF
 
-          # سكربت ربط كل بارتشنات الجهاز بصلاحيات القراءة والكتابة (rw) تلقائياً
           cat << 'EOF' > ~/dyano/device/samsung/tassve/recovery/root/sbin/mount_all_parts.sh
           #!/sbin/sh
           mkdir -p /system /data /cache /efs /sdcard /sd-ext
