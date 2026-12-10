@@ -1,11 +1,7 @@
-name: Build Dyano OS
+name: Build Dyano OS Mini
 
 on:
   workflow_dispatch:
-
-env:
-  KV: "6.6.35"
-  BB: "1.36.1"
 
 jobs:
   build:
@@ -15,194 +11,53 @@ jobs:
       - name: Install tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-multilib libc6-dev-i386 binutils bc bison flex \
-            libelf-dev libssl-dev make perl wget xz-utils bzip2 cpio gzip \
-            xorriso grub-pc-bin grub-common mtools
+          sudo apt-get install -y xorriso isolinux syslinux-common syslinux-utils \
+            debootstrap squashfs-tools wget grub-pc-bin grub-common mtools
 
-      - name: Download sources
+      - name: Download Debian netboot installer (i386)
         run: |
-          wget -q https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-${KV}.tar.xz
-          wget -q https://busybox.net/downloads/busybox-${BB}.tar.bz2
-          tar -xf linux-${KV}.tar.xz
-          tar -xjf busybox-${BB}.tar.bz2
+          set -e
+          mkdir -p work/netboot
+          BASE=https://deb.debian.org/debian/dists/bookworm/main/installer-i386/current/images/netboot
+          wget -q $BASE/mini.iso -O work/dyano-installer.iso
+          ls -lh work/dyano-installer.iso
 
-      - name: Build kernel (i386)
+      - name: Build Live system (Debian i386 rootfs)
         run: |
-          cd linux-${KV}
-          make ARCH=i386 tinyconfig
-          for o in BLK_DEV_INITRD RD_GZIP BINFMT_ELF BINFMT_SCRIPT PROC_FS SYSFS TMPFS \
-                   DEVTMPFS DEVTMPFS_MOUNT TTY VT VT_CONSOLE VGA_CONSOLE PRINTK \
-                   SERIAL_8250 SERIAL_8250_CONSOLE EXT4_FS ISO9660_FS BLOCK PCI \
-                   ATA ATA_SFF ATA_BMDMA ATA_PIIX SCSI BLK_DEV_SD NET INET PACKET \
-                   NETDEVICES ETHERNET E1000 8139CP 8139TOO R8169 MULTIUSER UNIX \
-                   FILE_LOCKING; do
-            scripts/config --enable $o
-          done
-          make ARCH=i386 olddefconfig
-          make ARCH=i386 -j$(nproc) bzImage
-          cp arch/x86/boot/bzImage $GITHUB_WORKSPACE/vmlinuz
+          set -e
+          sudo debootstrap --arch=i386 --variant=minbase \
+            --include=linux-image-686-pae,live-boot,systemd-sysv,xserver-xorg-core,xinit,xfce4,xfce4-terminal,netsurf-gtk,network-manager,sudo,locales \
+            bookworm work/rootfs http://deb.debian.org/debian
+          sudo mkdir -p work/rootfs/etc/skel
+          sudo chroot work/rootfs useradd -m -s /bin/bash -G sudo dyano || true
+          sudo chroot work/rootfs sh -c 'echo "dyano:dyano" | chpasswd'
+          sudo mksquashfs work/rootfs work/filesystem.squashfs -comp xz -noappend
 
-      - name: Build static BusyBox (i386)
+      - name: Assemble ISO with two entries
         run: |
-          cd busybox-${BB}
-          make defconfig
-          sed -i 's/# CONFIG_STATIC is not set/CONFIG_STATIC=y/' .config
-          yes "" | make oldconfig
-          make -j$(nproc) CC="gcc -m32" HOSTCC=gcc
-          make CONFIG_PREFIX=$GITHUB_WORKSPACE/root install
-
-      - name: Build initramfs with menu
-        run: |
-          cd $GITHUB_WORKSPACE/root
-          mkdir -p proc sys dev etc tmp run mnt root usr/local/bin
-          printf 'dyano\n' > etc/hostname
-          cat > init <<'EOF'
-          #!/bin/sh
-          export PATH=/bin:/sbin:/usr/bin:/usr/sbin
-          mount -t proc proc /proc
-          mount -t sysfs sysfs /sys
-          mount -t devtmpfs devtmpfs /dev 2>/dev/null
-          mount -t tmpfs tmpfs /tmp
-          hostname dyano
-          exec /bin/sh /usr/local/bin/dyano-menu
-          EOF
-          chmod 755 init
-          cat > usr/local/bin/dyano-menu <<'EOF'
-          #!/bin/sh
-          while true; do
-            clear
-            echo "===== Dyano OS 1.0 ====="
-            echo "1) List files"
-            echo "2) System info"
-            echo "3) Shell"
-            echo "4) Reboot"
-            echo "5) Power off"
-            printf "Choose: "
-            read c
-            case "$c" in
-              1) ls -la / ; sleep 3 ;;
-              2) uname -a; sleep 3 ;;
-              3) /bin/sh ;;
-              4) reboot -f ;;
-              5) poweroff -f ;;
-            esac
-          done
-          EOF
-          chmod 755 usr/local/bin/dyano-menu
-          find . | cpio -H newc -o | gzip -9 > $GITHUB_WORKSPACE/initramfs.gz
-
-      - name: Build text desktop (multiboot C)
-        run: |
-          mkdir -p $GITHUB_WORKSPACE/desk && cd $GITHUB_WORKSPACE/desk
-          cat > boot.S <<'EOF'
-          .set MAGIC, 0x1BADB002
-          .set FLAGS, 0x00000003
-          .set CHECK, -(MAGIC+FLAGS)
-          .section .multiboot
-          .align 4
-          .long MAGIC
-          .long FLAGS
-          .long CHECK
-          .section .bss
-          .align 16
-          stack: .skip 16384
-          .section .text
-          .global _start
-          _start:
-            mov $stack+16384, %esp
-            push %ebx
-            call kmain
-          1: cli
-            hlt
-            jmp 1b
-          EOF
-          cat > kernel.c <<'EOF'
-          #include <stdint.h>
-          #define VGA ((volatile uint16_t *)0xB8000)
-          #define COLS 80
-          #define ROWS 25
-          static inline void outb(uint16_t p, uint8_t v){ __asm__ volatile("outb %0,%1"::"a"(v),"Nd"(p)); }
-          static inline uint8_t inb(uint16_t p){ uint8_t r; __asm__ volatile("inb %1,%0":"=a"(r):"Nd"(p)); return r; }
-          static void put(int r,int c,char ch,uint8_t a){ VGA[r*COLS+c]=((uint16_t)a<<8)|(uint8_t)ch; }
-          static void txt(int r,int c,const char*s,uint8_t a){ for(int i=0;s[i]&&c+i<COLS;i++) put(r,c+i,s[i],a); }
-          static void fill(int r0,int r1,int c0,int c1,uint8_t a){ for(int r=r0;r<r1;r++) for(int c=c0;c<c1;c++) put(r,c,' ',a); }
-          #define BG 0x1F
-          #define BAR 0x70
-          #define MENU 0x70
-          #define SEL 0x2F
-          static const char *apps[]={"Terminal","Files","Text Editor","Calculator","Web Browser","Settings","Clock","Reboot"};
-          #define NAPPS 8
-          static int sel=0, open=0;
-          static void draw(void){
-            fill(0,ROWS-1,0,COLS,BG);
-            txt(0,2," Dyano OS 1.0 ",0x1E);
-            txt(2,4,"Welcome to the Dyano desktop.",BG);
-            fill(ROWS-1,ROWS,0,COLS,BAR);
-            txt(ROWS-1,1,open?"[ Apps v ]":"[ Apps ]",0x2F);
-            txt(ROWS-1,16,"Dyano Taskbar",BAR);
-            if(open){
-              fill(4,4+NAPPS+2,2,30,MENU);
-              for(int i=0;i<NAPPS;i++){
-                uint8_t a=(i==sel)?SEL:MENU;
-                fill(5+i,6+i,3,29,a);
-                txt(5+i,4,apps[i],a);
-              }
-            }
-          }
-          static int key(void){ while(!(inb(0x64)&1)); return inb(0x60); }
-          void kmain(uint32_t info){
-            (void)info; draw();
-            for(;;){
-              int k=key();
-              if(k==0x01){ open=0; draw(); }
-              else if(k==0x1C){
-                if(!open){ open=1; draw(); }
-                else if(sel==NAPPS-1){ outb(0x64,0xFE); }
-                else { open=0; draw(); }
-              }
-              else if(k==0x48 && sel>0){ sel--; draw(); }
-              else if(k==0x50 && sel<NAPPS-1){ sel++; draw(); }
-            }
-          }
-          EOF
-          cat > link.ld <<'EOF'
-          ENTRY(_start)
-          SECTIONS {
-            . = 1M;
-            .text : { *(.multiboot) *(.text*) }
-            .rodata : { *(.rodata*) }
-            .data : { *(.data*) }
-            .bss : { *(.bss*) *(COMMON) }
-          }
-          EOF
-          as --32 boot.S -o boot.o
-          gcc -m32 -ffreestanding -fno-stack-protector -fno-pic -nostdlib -O2 -c kernel.c -o kernel.o
-          ld -m elf_i386 -T link.ld -o kernel.elf boot.o kernel.o
-
-      - name: Build single ISO
-        run: |
-          mkdir -p $GITHUB_WORKSPACE/iso/boot/grub
-          cd $GITHUB_WORKSPACE
-          cp vmlinuz initramfs.gz iso/boot/
-          cp desk/kernel.elf iso/boot/
-          cat > iso/boot/grub/grub.cfg <<'EOF'
-          set timeout=5
+          set -e
+          mkdir -p work/iso/boot/grub work/iso/live
+          cp work/filesystem.squashfs work/iso/live/
+          sudo cp work/rootfs/boot/vmlinuz-* work/iso/live/vmlinuz
+          sudo cp work/rootfs/boot/initrd.img-* work/iso/live/initrd.img
+          cat > work/iso/boot/grub/grub.cfg <<'EOF'
+          set timeout=10
           set default=0
-          menuentry "Dyano OS 1.0 - Shell menu" {
-            linux /boot/vmlinuz console=tty0 quiet
-            initrd /boot/initramfs.gz
+          menuentry "1 - Install Dyano OS (Installer)" {
+            linux (cd)/install.386/vmlinuz --- quiet
+            initrd (cd)/install.386/initrd.gz
           }
-          menuentry "Dyano OS 1.0 - Text desktop" {
-            multiboot /boot/kernel.elf
-            boot
+          menuentry "2 - Live Dyano OS (Try)" {
+            linux /live/vmlinuz boot=live quiet
+            initrd /live/initrd.img
           }
           EOF
-          grub-mkrescue -o dyano-os-1.0.iso iso
-          ls -lh dyano-os-1.0.iso
+          grub-mkrescue -o dyano-os-mini.iso work/iso
+          ls -lh dyano-os-mini.iso
 
       - name: Upload ISO
         uses: actions/upload-artifact@v4
         with:
-          name: dyano-os-1.0
-          path: dyano-os-1.0.iso
+          name: dyano-os-mini
+          path: dyano-os-mini.iso
           retention-days: 14
