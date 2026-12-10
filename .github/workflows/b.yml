@@ -3,130 +3,206 @@ name: Build Dyano OS
 on:
   workflow_dispatch:
 
+env:
+  KV: "6.6.35"
+  BB: "1.36.1"
+
 jobs:
   build:
     runs-on: ubuntu-22.04
-    timeout-minutes: 120
+    timeout-minutes: 180
     steps:
       - name: Install tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y xorriso isolinux syslinux-common wget python3
+          sudo apt-get install -y gcc-multilib libc6-dev-i386 binutils bc bison flex \
+            libelf-dev libssl-dev make perl wget xz-utils bzip2 cpio gzip \
+            xorriso grub-pc-bin grub-common mtools
 
-      - name: Download Debian 12 i386 netinst
+      - name: Download sources
         run: |
-          set -e
-          FOUND=""
-          for v in 12.13.0 12.12.0 12.11.0 12.10.0 12.9.0 12.8.0; do
-            URL="https://cdimage.debian.org/cdimage/archive/$v/i386/iso-cd/debian-$v-i386-netinst.iso"
-            if wget -q --spider "$URL"; then
-              FOUND="$URL"
-              echo "Found: $URL"
-              break
-            fi
+          wget -q https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-${KV}.tar.xz
+          wget -q https://busybox.net/downloads/busybox-${BB}.tar.bz2
+          tar -xf linux-${KV}.tar.xz
+          tar -xjf busybox-${BB}.tar.bz2
+
+      - name: Build kernel (i386)
+        run: |
+          cd linux-${KV}
+          make ARCH=i386 tinyconfig
+          for o in BLK_DEV_INITRD RD_GZIP BINFMT_ELF BINFMT_SCRIPT PROC_FS SYSFS TMPFS \
+                   DEVTMPFS DEVTMPFS_MOUNT TTY VT VT_CONSOLE VGA_CONSOLE PRINTK \
+                   SERIAL_8250 SERIAL_8250_CONSOLE EXT4_FS ISO9660_FS BLOCK PCI \
+                   ATA ATA_SFF ATA_BMDMA ATA_PIIX SCSI BLK_DEV_SD NET INET PACKET \
+                   NETDEVICES ETHERNET E1000 8139CP 8139TOO R8169 MULTIUSER UNIX \
+                   FILE_LOCKING; do
+            scripts/config --enable $o
           done
-          if [ -z "$FOUND" ]; then
-            echo "No Debian 12 i386 netinst found. Check https://cdimage.debian.org/cdimage/archive/ for the 12.x folder names."
-            exit 1
-          fi
-          wget -q "$FOUND" -O netinst.iso
-          ls -lh netinst.iso
+          make ARCH=i386 olddefconfig
+          make ARCH=i386 -j$(nproc) bzImage
+          cp arch/x86/boot/bzImage $GITHUB_WORKSPACE/vmlinuz
 
-      - name: Extract ISO
+      - name: Build static BusyBox (i386)
         run: |
-          xorriso -osirrox on -indev netinst.iso -extract / src
-          chmod -R u+w src
+          cd busybox-${BB}
+          make defconfig
+          sed -i 's/# CONFIG_STATIC is not set/CONFIG_STATIC=y/' .config
+          yes "" | make oldconfig
+          make -j$(nproc) CC="gcc -m32" HOSTCC=gcc
+          make CONFIG_PREFIX=$GITHUB_WORKSPACE/root install
 
-      - name: Add settings, wallpaper, preseed
+      - name: Build initramfs with menu
         run: |
-          python3 - <<'PY'
-          import zlib, struct
-          from pathlib import Path
+          cd $GITHUB_WORKSPACE/root
+          mkdir -p proc sys dev etc tmp run mnt root usr/local/bin
+          printf 'dyano\n' > etc/hostname
+          cat > init <<'EOF'
+          #!/bin/sh
+          export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+          mount -t proc proc /proc
+          mount -t sysfs sysfs /sys
+          mount -t devtmpfs devtmpfs /dev 2>/dev/null
+          mount -t tmpfs tmpfs /tmp
+          hostname dyano
+          exec /bin/sh /usr/local/bin/dyano-menu
+          EOF
+          chmod 755 init
+          cat > usr/local/bin/dyano-menu <<'EOF'
+          #!/bin/sh
+          while true; do
+            clear
+            echo "===== Dyano OS 1.0 ====="
+            echo "1) List files"
+            echo "2) System info"
+            echo "3) Shell"
+            echo "4) Reboot"
+            echo "5) Power off"
+            printf "Choose: "
+            read c
+            case "$c" in
+              1) ls -la / ; sleep 3 ;;
+              2) uname -a; sleep 3 ;;
+              3) /bin/sh ;;
+              4) reboot -f ;;
+              5) poweroff -f ;;
+            esac
+          done
+          EOF
+          chmod 755 usr/local/bin/dyano-menu
+          find . | cpio -H newc -o | gzip -9 > $GITHUB_WORKSPACE/initramfs.gz
 
-          src = Path("src")
-
-          def png(w, h, path):
-              rows = b""
-              for y in range(h):
-                  t = y / h
-                  r = int(90 + 120 * t); g = int(20 + 40 * t); b = int(90 + 20 * t)
-                  rows += b"\x00" + bytes([r, g, b]) * w
-              def chunk(tag, data):
-                  c = tag + data
-                  return struct.pack(">I", len(data)) + c + struct.pack(">I", zlib.crc32(c) & 0xffffffff)
-              data = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) \
-                     + chunk(b"IDAT", zlib.compress(rows, 9)) + chunk(b"IEND", b"")
-              Path(path).write_bytes(data)
-          png(1280, 800, src / "dyano-wallpaper.png")
-
-          late = """#!/bin/sh
-          mkdir -p /usr/share/backgrounds
-          cp /cdrom/dyano-wallpaper.png /usr/share/backgrounds/dyano-wallpaper.png
-          mkdir -p /home/dyano/.config/xfce4/xfconf/xfce-perchannel-xml
-          cat > /home/dyano/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml <<'X'
-          <?xml version="1.0" encoding="UTF-8"?>
-          <channel name="xfce4-desktop" version="1.0">
-            <property name="backdrop" type="empty">
-              <property name="screen0" type="empty">
-                <property name="monitor0" type="empty">
-                  <property name="workspace0" type="empty">
-                    <property name="last-image" type="string" value="/usr/share/backgrounds/dyano-wallpaper.png"/>
-                    <property name="image-style" type="int" value="5"/>
-                  </property>
-                </property>
-              </property>
-            </property>
-          </channel>
-          X
-          mkdir -p /etc/xdg/autostart
-          printf '[Desktop Entry]\\nType=Application\\nName=Plank\\nExec=plank\\n' > /etc/xdg/autostart/plank.desktop
-          chown -R dyano:dyano /home/dyano/.config
-          mkdir -p /etc/lightdm/lightdm.conf.d
-          printf '[Seat:*]\\nautologin-user=dyano\\nautologin-user-timeout=0\\nuser-session=xfce\\n' > /etc/lightdm/lightdm.conf.d/50-autologin.conf
-          """
-          (src / "late.sh").write_text(late)
-
-          preseed = """d-i debian-installer/locale string en_US.UTF-8
-          d-i keyboard-configuration/xkb-keymap select us
-          d-i netcfg/get_hostname string dyano
-          d-i netcfg/get_domain string local
-          d-i mirror/country string manual
-          d-i mirror/http/hostname string deb.debian.org
-          d-i mirror/http/directory string /debian
-          d-i time/zone string Asia/Riyadh
-          d-i clock-setup/utc boolean true
-          d-i passwd/root-login boolean false
-          d-i passwd/make-user boolean true
-          d-i passwd/user-fullname string Dyano User
-          d-i passwd/username string dyano
-          d-i passwd/user-password password dyano
-          d-i passwd/user-password-again password dyano
-          popularity-contest popularity-contest/participate boolean false
-          tasksel tasksel/first multiselect standard, xfce-desktop
-          d-i pkgsel/include string plank netsurf-gtk fonts-noto-core fonts-hosny-amiri ibus ibus-m17n network-manager-gnome xfce4-settings firmware-linux firmware-linux-nonfree firmware-misc-nonfree firmware-iwlwifi firmware-realtek firmware-atheros firmware-brcm80211 firmware-ralink firmware-amd-graphics firmware-intel-sound firmware-sof-signed wpasupplicant wireless-tools iw sound-theme-freedesktop pulseaudio alsa-utils
-          d-i pkgsel/update-policy select none
-          d-i grub-installer/only_debian boolean true
-          d-i grub-installer/with_other_os boolean true
-          d-i preseed/late_command string cp /cdrom/late.sh /target/tmp/late.sh; cp /cdrom/dyano-wallpaper.png /target/usr/share/backgrounds/ 2>/dev/null; in-target sh /tmp/late.sh
-          d-i finish-install/reboot_in_progress note
-          """
-          (src / "preseed.cfg").write_text(preseed)
-
-          txt = src / "isolinux" / "txt.cfg"
-          txt.write_text(txt.read_text().replace("---", "auto=true priority=critical file=/cdrom/preseed.cfg ---"))
-          PY
-
-      - name: Build ISO
+      - name: Build text desktop (multiboot C)
         run: |
-          xorriso -as mkisofs -r -V 'DYANO_OS_1_0' -o dyano-os-1.0-i386.iso -J -joliet-long -cache-inodes \
-            -isohybrid-mbr /usr/lib/ISOLINUX/isohdpfx.bin \
-            -b isolinux/isolinux.bin -c isolinux/boot.cat \
-            -no-emul-boot -boot-load-size 4 -boot-info-table src
-          ls -lh dyano-os-1.0-i386.iso
+          mkdir -p $GITHUB_WORKSPACE/desk && cd $GITHUB_WORKSPACE/desk
+          cat > boot.S <<'EOF'
+          .set MAGIC, 0x1BADB002
+          .set FLAGS, 0x00000003
+          .set CHECK, -(MAGIC+FLAGS)
+          .section .multiboot
+          .align 4
+          .long MAGIC
+          .long FLAGS
+          .long CHECK
+          .section .bss
+          .align 16
+          stack: .skip 16384
+          .section .text
+          .global _start
+          _start:
+            mov $stack+16384, %esp
+            push %ebx
+            call kmain
+          1: cli
+            hlt
+            jmp 1b
+          EOF
+          cat > kernel.c <<'EOF'
+          #include <stdint.h>
+          #define VGA ((volatile uint16_t *)0xB8000)
+          #define COLS 80
+          #define ROWS 25
+          static inline void outb(uint16_t p, uint8_t v){ __asm__ volatile("outb %0,%1"::"a"(v),"Nd"(p)); }
+          static inline uint8_t inb(uint16_t p){ uint8_t r; __asm__ volatile("inb %1,%0":"=a"(r):"Nd"(p)); return r; }
+          static void put(int r,int c,char ch,uint8_t a){ VGA[r*COLS+c]=((uint16_t)a<<8)|(uint8_t)ch; }
+          static void txt(int r,int c,const char*s,uint8_t a){ for(int i=0;s[i]&&c+i<COLS;i++) put(r,c+i,s[i],a); }
+          static void fill(int r0,int r1,int c0,int c1,uint8_t a){ for(int r=r0;r<r1;r++) for(int c=c0;c<c1;c++) put(r,c,' ',a); }
+          #define BG 0x1F
+          #define BAR 0x70
+          #define MENU 0x70
+          #define SEL 0x2F
+          static const char *apps[]={"Terminal","Files","Text Editor","Calculator","Web Browser","Settings","Clock","Reboot"};
+          #define NAPPS 8
+          static int sel=0, open=0;
+          static void draw(void){
+            fill(0,ROWS-1,0,COLS,BG);
+            txt(0,2," Dyano OS 1.0 ",0x1E);
+            txt(2,4,"Welcome to the Dyano desktop.",BG);
+            fill(ROWS-1,ROWS,0,COLS,BAR);
+            txt(ROWS-1,1,open?"[ Apps v ]":"[ Apps ]",0x2F);
+            txt(ROWS-1,16,"Dyano Taskbar",BAR);
+            if(open){
+              fill(4,4+NAPPS+2,2,30,MENU);
+              for(int i=0;i<NAPPS;i++){
+                uint8_t a=(i==sel)?SEL:MENU;
+                fill(5+i,6+i,3,29,a);
+                txt(5+i,4,apps[i],a);
+              }
+            }
+          }
+          static int key(void){ while(!(inb(0x64)&1)); return inb(0x60); }
+          void kmain(uint32_t info){
+            (void)info; draw();
+            for(;;){
+              int k=key();
+              if(k==0x01){ open=0; draw(); }
+              else if(k==0x1C){
+                if(!open){ open=1; draw(); }
+                else if(sel==NAPPS-1){ outb(0x64,0xFE); }
+                else { open=0; draw(); }
+              }
+              else if(k==0x48 && sel>0){ sel--; draw(); }
+              else if(k==0x50 && sel<NAPPS-1){ sel++; draw(); }
+            }
+          }
+          EOF
+          cat > link.ld <<'EOF'
+          ENTRY(_start)
+          SECTIONS {
+            . = 1M;
+            .text : { *(.multiboot) *(.text*) }
+            .rodata : { *(.rodata*) }
+            .data : { *(.data*) }
+            .bss : { *(.bss*) *(COMMON) }
+          }
+          EOF
+          as --32 boot.S -o boot.o
+          gcc -m32 -ffreestanding -fno-stack-protector -fno-pic -nostdlib -O2 -c kernel.c -o kernel.o
+          ld -m elf_i386 -T link.ld -o kernel.elf boot.o kernel.o
+
+      - name: Build single ISO
+        run: |
+          mkdir -p $GITHUB_WORKSPACE/iso/boot/grub
+          cd $GITHUB_WORKSPACE
+          cp vmlinuz initramfs.gz iso/boot/
+          cp desk/kernel.elf iso/boot/
+          cat > iso/boot/grub/grub.cfg <<'EOF'
+          set timeout=5
+          set default=0
+          menuentry "Dyano OS 1.0 - Shell menu" {
+            linux /boot/vmlinuz console=tty0 quiet
+            initrd /boot/initramfs.gz
+          }
+          menuentry "Dyano OS 1.0 - Text desktop" {
+            multiboot /boot/kernel.elf
+            boot
+          }
+          EOF
+          grub-mkrescue -o dyano-os-1.0.iso iso
+          ls -lh dyano-os-1.0.iso
 
       - name: Upload ISO
         uses: actions/upload-artifact@v4
         with:
-          name: dyano-os-1.0-i386
-          path: dyano-os-1.0-i386.iso
+          name: dyano-os-1.0
+          path: dyano-os-1.0.iso
           retention-days: 14
