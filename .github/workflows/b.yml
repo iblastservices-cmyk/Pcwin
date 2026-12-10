@@ -1,296 +1,127 @@
-name: Build Dyano Recovery GT-S5570I
+name: Build Dyano OS
 
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - '.github/workflows/build-dyano-recovery.yml'
 
 jobs:
-  build-recovery:
+  build:
     runs-on: ubuntu-22.04
-
+    timeout-minutes: 120
     steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
-
-      - name: Free Disk Space
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          sudo apt-get clean
-          df -h
-
-      - name: Install Build Dependencies
+      - name: Install tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y bc bison build-essential ccache curl flex g++-multilib gcc-multilib git gnupg gperf imagemagick lib32ncurses5-dev lib32readline-dev lib32z1-dev liblz4-tool libncurses5 libncurses5-dev libsdl1.2-dev libssl-dev libxml2 libxml2-utils lzop pngcrush rsync schedtool squashfs-tools xsltproc zip zlib1g-dev python-is-python3 wget cpio tar
+          sudo apt-get install -y xorriso isolinux syslinux-common wget python3
 
-      - name: Install Python 2.7 for CM11 Build System
+      - name: Download Debian 12 i386 netinst
         run: |
-          wget -q https://www.python.org/ftp/python/2.7.18/Python-2.7.18.tgz
-          tar -xzf Python-2.7.18.tgz
-          cd Python-2.7.18
-          ./configure --prefix=/usr/local --enable-optimizations
-          make -j$(nproc)
-          sudo make altinstall
-          sudo ln -sf /usr/local/bin/python2.7 /usr/bin/python
-          cd ..
-          rm -rf Python-2.7.18 Python-2.7.18.tgz
-          python --version
+          BASE=https://cdimage.debian.org/debian-cd/current/i386/iso-cd
+          NAME=$(wget -qO- $BASE/SHA256SUMS | grep -o 'debian-12\.[0-9.]*-i386-netinst\.iso' | sort -V | tail -n1)
+          echo "Downloading $NAME"
+          wget -q "$BASE/$NAME" -O netinst.iso
+          ls -lh netinst.iso
 
-      - name: Install Repo Tool
+      - name: Extract ISO
         run: |
-          mkdir -p ~/bin
-          curl -s https://storage.googleapis.com/git-repo-downloads/repo > ~/bin/repo
-          chmod a+x ~/bin/repo
-          sudo mv ~/bin/repo /usr/local/bin/repo
-          git config --global user.name "iblast"
-          git config --global user.email "iblast@dyano.local"
-          git config --global color.ui false
+          xorriso -osirrox on -indev netinst.iso -extract / src
+          chmod -R u+w src
 
-      - name: Sync CM11 Minimal Source & GT-S5570I Trees
+      - name: Add settings, wallpaper, preseed
         run: |
-          mkdir -p ~/android/cm11
-          cd ~/android/cm11
-          repo init -u https://github.com/LineageOS/android.git -b cm-11.0 --depth=1
-          mkdir -p .repo/local_manifests
-          cat << 'EOF' > .repo/local_manifests/tassve.xml
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          src = Path("src")
+
+          # Wallpaper (plain purple gradient, generated without extra packages)
+          # Writes a simple PPM converted by the builder isn't needed; we ship a
+          # tiny solid-color PNG created from raw bytes via zlib.
+          import zlib, struct
+          def png(w, h, path):
+              rows = b""
+              for y in range(h):
+                  t = y / h
+                  r = int(90 + 120 * t); g = int(20 + 40 * t); b = int(90 + 20 * t)
+                  rows += b"\x00" + bytes([r, g, b]) * w
+              def chunk(tag, data):
+                  c = tag + data
+                  return struct.pack(">I", len(data)) + c + struct.pack(">I", zlib.crc32(c) & 0xffffffff)
+              data = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) \
+                     + chunk(b"IDAT", zlib.compress(rows, 9)) + chunk(b"IEND", b"")
+              Path(path).write_bytes(data)
+          png(1280, 800, src / "dyano-wallpaper.png")
+
+          # Late script: runs inside the installed system
+          late = """#!/bin/sh
+          mkdir -p /usr/share/backgrounds
+          cp /cdrom/dyano-wallpaper.png /usr/share/backgrounds/dyano-wallpaper.png
+          mkdir -p /home/dyano/.config/xfce4/xfconf/xfce-perchannel-xml
+          cat > /home/dyano/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml <<'X'
           <?xml version="1.0" encoding="UTF-8"?>
-          <manifest>
-            <project name="psyke83/android_device_samsung_tassve" path="device/samsung/tassve" remote="github" revision="cm-11.0" />
-            <project name="psyke83/android_device_samsung_bcm21553-common" path="device/samsung/bcm21553-common" remote="github" revision="cm-11.0" />
-            <project name="psyke83/android_kernel_samsung_bcm21553-common" path="kernel/samsung/bcm21553-common" remote="github" revision="cm-11.0" />
-          </manifest>
-          EOF
-          repo sync -c -f --force-sync --no-clone-bundle --no-tags -j$(nproc) build bootable/recovery device/samsung/tassve device/samsung/bcm21553-common kernel/samsung/bcm21553-common external/busybox external/zlib external/libpng external/freetype external/minzip system/core
+          <channel name="xfce4-desktop" version="1.0">
+            <property name="backdrop" type="empty">
+              <property name="screen0" type="empty">
+                <property name="monitor0" type="empty">
+                  <property name="workspace0" type="empty">
+                    <property name="last-image" type="string" value="/usr/share/backgrounds/dyano-wallpaper.png"/>
+                    <property name="image-style" type="int" value="5"/>
+                  </property>
+                </property>
+              </property>
+            </property>
+          </channel>
+          X
+          mkdir -p /etc/xdg/autostart
+          printf '[Desktop Entry]\\nType=Application\\nName=Plank\\nExec=plank\\n' > /etc/xdg/autostart/plank.desktop
+          chown -R dyano:dyano /home/dyano/.config
+          mkdir -p /etc/lightdm/lightdm.conf.d
+          printf '[Seat:*]\\nautologin-user=dyano\\nautologin-user-timeout=0\\nuser-session=xfce\\n' > /etc/lightdm/lightdm.conf.d/50-autologin.conf
+          """
+          (src / "late.sh").write_text(late)
 
-      - name: Apply Required Build Patches & Clone Recovery Base
+          preseed = """d-i debian-installer/locale string en_US.UTF-8
+          d-i keyboard-configuration/xkb-keymap select us
+          d-i netcfg/get_hostname string dyano
+          d-i netcfg/get_domain string local
+          d-i mirror/country string manual
+          d-i mirror/http/hostname string deb.debian.org
+          d-i mirror/http/directory string /debian
+          d-i time/zone string Asia/Riyadh
+          d-i clock-setup/utc boolean true
+          d-i passwd/root-login boolean false
+          d-i passwd/make-user boolean true
+          d-i passwd/user-fullname string Dyano User
+          d-i passwd/username string dyano
+          d-i passwd/user-password password dyano
+          d-i passwd/user-password-again password dyano
+          popularity-contest popularity-contest/participate boolean false
+          tasksel tasksel/first multiselect standard, xfce-desktop
+          d-i pkgsel/include string plank netsurf-gtk fonts-noto-core fonts-hosny-amiri ibus ibus-m17n network-manager-gnome xfce4-settings
+          d-i pkgsel/update-policy select none
+          d-i grub-installer/only_debian boolean true
+          d-i grub-installer/with_other_os boolean true
+          d-i preseed/late_command string cp /cdrom/late.sh /target/tmp/late.sh; cp /cdrom/dyano-wallpaper.png /target/usr/share/backgrounds/ 2>/dev/null; in-target sh /tmp/late.sh
+          d-i finish-install/reboot_in_progress note
+          """
+          (src / "preseed.cfg").write_text(preseed)
+
+          # Boot entry: automatic install with the preseed
+          txt = src / "isolinux" / "txt.cfg"
+          txt.write_text(txt.read_text().replace("---", "auto=true priority=critical file=/cdrom/preseed.cfg ---"))
+          PY
+
+      - name: Build ISO
         run: |
-          cd ~/android/cm11/build
-          git fetch https://github.com/CyanogenMod/android_build c1b0bb6 6b21727 fddc5f4 || true
-          git cherry-pick --no-commit c1b0bb6 6b21727 fddc5f4 || true
-          cd ~/android/cm11
-          rm -rf bootable/recovery-philz
-          git clone https://github.com/PhilZ-cwm6/philz_touch_cwm6.git bootable/recovery-philz -b cm-11.0
+          xorriso -as mkisofs -r -V 'DYANO_OS_1_0' -o dyano-os-1.0-i386.iso -J -joliet-long -cache-inodes \
+            -isohybrid-mbr /usr/lib/ISOLINUX/isohdpfx.bin \
+            -b isolinux/isolinux.bin -c isolinux/boot.cat \
+            -no-emul-boot -boot-load-size 4 -boot-info-table src
+          ls -lh dyano-os-1.0-i386.iso
 
-      - name: Customize Dyano Recovery (Red Theme, Touch, TAR, instabe, Clean Identity)
-        run: |
-          cd ~/android/cm11/bootable/recovery-philz
-
-          python3 - << 'PYEOF'
-          import os, glob, re
-
-          # 1. Clean all legacy recovery branding and metadata strings
-          replacements = [
-              (r'PhilZ Touch 6', 'Dyano Recovery'),
-              (r'PhilZ Touch', 'Dyano Recovery'),
-              (r'PhilZ-cwm6', 'Dyano'),
-              (r'PhilZ', 'Dyano'),
-              (r'philz', 'dyano'),
-              (r'ClockworkMod Recovery', 'Dyano Recovery'),
-              (r'ClockworkMod', 'Dyano'),
-              (r'CWM-based Recovery', 'Dyano Recovery'),
-              (r'CWM', 'Dyano'),
-              (r'cwm', 'dyano'),
-              (r'CyanogenMod', 'Dyano'),
-              (r'cyanogenmod', 'dyano'),
-              (r'Koush', 'iblast'),
-              (r'XDA Developers', 'Dyano'),
-              (r'xda-developers\.com', 'dyano.local'),
-          ]
-
-          for root, _, files in os.walk('.'):
-              if '.git' in root:
-                  continue
-              for fn in files:
-                  if fn.endswith(('.c', '.h', '.cpp', '.sh', '.py', '.rc', '.prop', '.xml', '.ini', '.txt')):
-                      path = os.path.join(root, fn)
-                      try:
-                          with open(path, 'r', encoding='utf-8', errors='ignore') as f:
-                              data = f.read()
-                          orig = data
-                          for pat, rep in replacements:
-                              data = re.sub(pat, rep, data)
-                          if data != orig:
-                              with open(path, 'w', encoding='utf-8') as f:
-                                  f.write(data)
-                      except Exception:
-                          pass
-
-          # 2. Enforce Red UI Theme & Touch + Hardware Keys in recovery_settings / ui
-          for cfg in ['recovery_settings.c', 'default_recovery_ui.c', 'ui.c']:
-              if os.path.exists(cfg):
-                  with open(cfg, 'r', encoding='utf-8', errors='ignore') as f:
-                      txt = f.read()
-                  txt = re.sub(r'MENU_TEXT_COLOR\s*=\s*\d+', 'MENU_TEXT_COLOR = 1', txt)
-                  txt = re.sub(r'NORMAL_TEXT_COLOR\s*=\s*\d+', 'NORMAL_TEXT_COLOR = 1', txt)
-                  txt = re.sub(r'HEADER_TEXT_COLOR\s*=\s*\d+', 'HEADER_TEXT_COLOR = 1', txt)
-                  with open(cfg, 'w', encoding='utf-8') as f:
-                      f.write(txt)
-
-          # 3. Add instabe feature inside Install menu (install.c / extendedcommands.c)
-          if os.path.exists('extendedcommands.c'):
-              with open('extendedcommands.c', 'r', encoding='utf-8', errors='ignore') as f:
-                  ext = f.read()
-              if 'instabe' not in ext:
-                  instabe_func = '''
-          int install_instabe_package(void) {
-              ui_print("Running instabe auto-install...\n");
-              const char* paths[] = {
-                  "/sdcard/instabe.zip",
-                  "/sdcard/instabe.tar",
-                  "/sdcard/instabe.tar.gz",
-                  "/external_sd/instabe.zip",
-                  "/external_sd/instabe.tar",
-                  "/tmp/instabe.zip",
-                  "/tmp/instabe.tar",
-                  NULL
-              };
-              int i;
-              for (i = 0; paths[i] != NULL; i++) {
-                  if (access(paths[i], F_OK) == 0) {
-                      ui_print("Found instabe package: %s\n", paths[i]);
-                      if (strstr(paths[i], ".tar") != NULL) {
-                          char cmd[512];
-                          mkdir("/tmp/instabe_tar", 0755);
-                          snprintf(cmd, sizeof(cmd), "tar -xvf \"%s\" -C /tmp/instabe_tar", paths[i]);
-                          __system(cmd);
-                          if (access("/tmp/instabe_tar/install.sh", F_OK) == 0) {
-                              __system("sh /tmp/instabe_tar/install.sh");
-                          }
-                          if (access("/tmp/instabe_tar/recovery.img", F_OK) == 0) {
-                              __system("dd if=/tmp/instabe_tar/recovery.img of=/dev/block/bml8");
-                          }
-                          if (access("/tmp/instabe_tar/boot.img", F_OK) == 0) {
-                              __system("dd if=/tmp/instabe_tar/boot.img of=/dev/block/bml7");
-                          }
-                          ui_print("instabe TAR completed!\n");
-                          return 0;
-                      } else {
-                          return install_package(paths[i], NULL, TEMPORARY_INSTALL_FILE);
-                      }
-                  }
-              }
-              ui_print("No instabe.zip or instabe.tar found!\n");
-              return -1;
-          }
-          '''
-                  ext = ext.replace('void show_install_update_menu()', instabe_func + '
-void show_install_update_menu()')
-                  ext = ext.replace('"Choose zip from sdcard",', '"Choose zip or tar from sdcard",
-        "instabe (Instant Flash ZIP/TAR)",')
-                  ext = ext.replace('case 0:', 'case 99:
-                install_instabe_package();
-                break;
-            case 0:')
-                  with open('extendedcommands.c', 'w', encoding='utf-8') as f:
-                      f.write(ext)
-          PYEOF
-
-          # 4. Generate Clean Red Graphics Resources
-          python3 - << 'PYEOF'
-          from PIL import Image, ImageDraw
-          import glob
-
-          for png in glob.glob('res*/images/*.png'):
-              try:
-                  im = Image.open(png).convert('RGBA')
-                  w, h = im.size
-                  r, g, b, a = im.split()
-                  # Tint non-transparent pixels to deep crimson/red theme
-                  red_im = Image.merge('RGBA', (r.point(lambda p: min(255, int(p * 1.3 + 60))), g.point(lambda p: int(p * 0.15)), b.point(lambda p: int(p * 0.15)), a))
-                  red_im.save(png)
-              except Exception:
-                  pass
-          PYEOF
-
-      - name: Configure BoardConfig for GT-S5570I (tassve)
-        run: |
-          cd ~/android/cm11
-          BOARD_CFG="device/samsung/tassve/BoardConfig.mk"
-          if [ -f "$BOARD_CFG" ]; then
-            sed -i '/RECOVERY_VARIANT/d' "$BOARD_CFG"
-            echo 'RECOVERY_VARIANT := philz' >> "$BOARD_CFG"
-            echo 'TARGET_RECOVERY_PIXEL_FORMAT := "RGB_565"' >> "$BOARD_CFG"
-            echo 'BOARD_USE_CUSTOM_RECOVERY_FONT := "roboto_10x18.h"' >> "$BOARD_CFG"
-            echo 'TARGET_RECOVERY_FSTAB := device/samsung/tassve/recovery.fstab' >> "$BOARD_CFG"
-            echo 'BOARD_HAS_NO_SELECT_BUTTON := false' >> "$BOARD_CFG"
-          fi
-
-      - name: Build Dyano Recovery Image
-        run: |
-          cd ~/android/cm11
-          export USE_CCACHE=1
-          export RECOVERY_VARIANT=philz
-          bash -c ". build/envsetup.sh && lunch cm_tassve-userdebug && mka -j3 recoveryimage RECOVERY_VARIANT=philz"
-
-      - name: Package All Formats (IMG, TAR, Permanent ZIP, Temporary RAM ZIP)
-        run: |
-          mkdir -p ~/output/temp_zip/META-INF/com/google/android
-          mkdir -p ~/output/perm_zip/META-INF/com/google/android
-          REC_IMG=~/android/cm11/out/target/product/tassve/recovery.img
-
-          if [ ! -f "$REC_IMG" ]; then
-            echo "ERROR: recovery.img was not generated!"
-            exit 1
-          fi
-
-          # 1. Raw IMG
-          cp "$REC_IMG" ~/output/recovery.img
-
-          # 2. Odin TAR & TAR.MD5
-          cd ~/output
-          tar -H ustar -c recovery.img > Dyano-Recovery-GT-S5570I-Odin.tar
-          cp Dyano-Recovery-GT-S5570I-Odin.tar Dyano-Recovery-GT-S5570I-Odin.tar.md5
-          md5sum -t Dyano-Recovery-GT-S5570I-Odin.tar.md5 >> Dyano-Recovery-GT-S5570I-Odin.tar.md5
-
-          # 3. Permanent Flashable ZIP (writes to /dev/block/bml8)
-          cp "$REC_IMG" ~/output/perm_zip/recovery.img
-          cat << 'EOF' > ~/output/perm_zip/META-INF/com/google/android/update-binary
-          #!/sbin/sh
-          OUTFD=$2
-          ZIP=$3
-          ui_print() { echo "ui_print $1" > /proc/self/fd/$OUTFD; echo "ui_print" > /proc/self/fd/$OUTFD; }
-          ui_print "Installing Dyano Recovery (Permanent)..."
-          unzip -o "$ZIP" recovery.img -d /tmp
-          dd if=/tmp/recovery.img of=/dev/block/bml8
-          sync
-          rm -f /tmp/recovery.img
-          ui_print "Done! Reboot recovery to use Dyano Recovery."
-          EOF
-          chmod 755 ~/output/perm_zip/META-INF/com/google/android/update-binary
-          echo "# Dyano Recovery Permanent Installer" > ~/output/perm_zip/META-INF/com/google/android/updater-script
-          cd ~/output/perm_zip
-          zip -r9 ~/output/Dyano-Recovery-GT-S5570I-Permanent.zip META-INF recovery.img
-
-          # 4. Temporary RAM Boot ZIP (runs recovery binary directly in RAM without flashing bml8)
-          cp -r ~/android/cm11/out/target/product/tassve/recovery/root/* ~/output/temp_zip/
-          cat << 'EOF' > ~/output/temp_zip/META-INF/com/google/android/update-binary
-          #!/sbin/sh
-          OUTFD=$2
-          ZIP=$3
-          ui_print() { echo "ui_print $1" > /proc/self/fd/$OUTFD; echo "ui_print" > /proc/self/fd/$OUTFD; }
-          ui_print "Starting Dyano Recovery in Temporary RAM..."
-          mkdir -p /tmp/dyano_ram
-          unzip -o "$ZIP" -d /tmp/dyano_ram
-          chmod -R 755 /tmp/dyano_ram/sbin
-          cp -rf /tmp/dyano_ram/sbin/* /sbin/
-          cp -rf /tmp/dyano_ram/res /
-          cp -rf /tmp/dyano_ram/etc/* /etc/
-          killall recovery || true
-          /sbin/recovery &
-          EOF
-          chmod 755 ~/output/temp_zip/META-INF/com/google/android/update-binary
-          echo "# Dyano Recovery Temporary RAM Runner" > ~/output/temp_zip/META-INF/com/google/android/updater-script
-          cd ~/output/temp_zip
-          zip -r9 ~/output/Dyano-Recovery-GT-S5570I-Temporary-RAM.zip META-INF sbin res etc default.prop
-
-          rm -rf ~/output/perm_zip ~/output/temp_zip
-          ls -lh ~/output/
-
-      - name: Upload Dyano Recovery Artifacts
+      - name: Upload ISO
         uses: actions/upload-artifact@v4
         with:
-          name: Dyano-Recovery-GT-S5570I-Complete
-          path: ~/output/*
-          retention-days: 30
+          name: dyano-os-1.0-i386
+          path: dyano-os-1.0-i386.iso
+          retention-days: 14
