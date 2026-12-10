@@ -15,10 +15,21 @@ jobs:
 
       - name: Download Debian 12 i386 netinst
         run: |
-          BASE=https://cdimage.debian.org/debian-cd/current/i386/iso-cd
-          NAME=$(wget -qO- $BASE/SHA256SUMS | grep -o 'debian-12\.[0-9.]*-i386-netinst\.iso' | sort -V | tail -n1)
-          echo "Downloading $NAME"
-          wget -q "$BASE/$NAME" -O netinst.iso
+          set -e
+          FOUND=""
+          for v in 12.13.0 12.12.0 12.11.0 12.10.0 12.9.0 12.8.0; do
+            URL="https://cdimage.debian.org/cdimage/archive/$v/i386/iso-cd/debian-$v-i386-netinst.iso"
+            if wget -q --spider "$URL"; then
+              FOUND="$URL"
+              echo "Found: $URL"
+              break
+            fi
+          done
+          if [ -z "$FOUND" ]; then
+            echo "No Debian 12 i386 netinst found. Check https://cdimage.debian.org/cdimage/archive/ for the 12.x folder names."
+            exit 1
+          fi
+          wget -q "$FOUND" -O netinst.iso
           ls -lh netinst.iso
 
       - name: Extract ISO
@@ -29,15 +40,11 @@ jobs:
       - name: Add settings, wallpaper, preseed
         run: |
           python3 - <<'PY'
-          import os
+          import zlib, struct
           from pathlib import Path
 
           src = Path("src")
 
-          # Wallpaper (plain purple gradient, generated without extra packages)
-          # Writes a simple PPM converted by the builder isn't needed; we ship a
-          # tiny solid-color PNG created from raw bytes via zlib.
-          import zlib, struct
           def png(w, h, path):
               rows = b""
               for y in range(h):
@@ -52,7 +59,6 @@ jobs:
               Path(path).write_bytes(data)
           png(1280, 800, src / "dyano-wallpaper.png")
 
-          # Late script: runs inside the installed system
           late = """#!/bin/sh
           mkdir -p /usr/share/backgrounds
           cp /cdrom/dyano-wallpaper.png /usr/share/backgrounds/dyano-wallpaper.png
@@ -97,7 +103,7 @@ jobs:
           d-i passwd/user-password-again password dyano
           popularity-contest popularity-contest/participate boolean false
           tasksel tasksel/first multiselect standard, xfce-desktop
-          d-i pkgsel/include string plank netsurf-gtk fonts-noto-core fonts-hosny-amiri ibus ibus-m17n network-manager-gnome xfce4-settings
+          d-i pkgsel/include string plank netsurf-gtk fonts-noto-core fonts-hosny-amiri ibus ibus-m17n network-manager-gnome xfce4-settings firmware-linux firmware-linux-nonfree firmware-misc-nonfree firmware-iwlwifi firmware-realtek firmware-atheros firmware-brcm80211 firmware-ralink firmware-amd-graphics firmware-intel-sound firmware-sof-signed wpasupplicant wireless-tools iw sound-theme-freedesktop pulseaudio alsa-utils
           d-i pkgsel/update-policy select none
           d-i grub-installer/only_debian boolean true
           d-i grub-installer/with_other_os boolean true
@@ -106,7 +112,6 @@ jobs:
           """
           (src / "preseed.cfg").write_text(preseed)
 
-          # Boot entry: automatic install with the preseed
           txt = src / "isolinux" / "txt.cfg"
           txt.write_text(txt.read_text().replace("---", "auto=true priority=critical file=/cdrom/preseed.cfg ---"))
           PY
