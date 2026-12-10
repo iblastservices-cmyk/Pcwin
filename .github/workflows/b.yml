@@ -1,4 +1,4 @@
-name: Build Dyano OS Mini
+name: Build Dyano OS Installer
 
 on:
   workflow_dispatch:
@@ -6,58 +6,46 @@ on:
 jobs:
   build:
     runs-on: ubuntu-22.04
-    timeout-minutes: 180
+    timeout-minutes: 30
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Install tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y xorriso isolinux syslinux-common syslinux-utils \
-            debootstrap squashfs-tools wget grub-pc-bin grub-common mtools
+          sudo apt-get install -y xorriso grub-pc-bin grub-common mtools wget
 
       - name: Download Debian netboot installer (i386)
         run: |
           set -e
-          mkdir -p work/netboot
-          BASE=https://deb.debian.org/debian/dists/bookworm/main/installer-i386/current/images/netboot
-          wget -q $BASE/mini.iso -O work/dyano-installer.iso
-          ls -lh work/dyano-installer.iso
+          BASE=https://deb.debian.org/debian/dists/bookworm/main/installer-i386/current/images/netboot/debian-installer/i386
+          mkdir -p work/iso/boot/grub
+          wget -q "$BASE/linux" -O work/iso/boot/linux
+          wget -q "$BASE/initrd.gz" -O work/iso/boot/initrd.gz
+          ls -lh work/iso/boot
 
-      - name: Build Live system (Debian i386 rootfs)
+      - name: Write GRUB config and license files
         run: |
-          set -e
-          sudo debootstrap --arch=i386 --variant=minbase \
-            --include=linux-image-686-pae,live-boot,systemd-sysv,xserver-xorg-core,xinit,xfce4,xfce4-terminal,netsurf-gtk,network-manager,sudo,locales \
-            bookworm work/rootfs http://deb.debian.org/debian
-          sudo mkdir -p work/rootfs/etc/skel
-          sudo chroot work/rootfs useradd -m -s /bin/bash -G sudo dyano || true
-          sudo chroot work/rootfs sh -c 'echo "dyano:dyano" | chpasswd'
-          sudo mksquashfs work/rootfs work/filesystem.squashfs -comp xz -noappend
-
-      - name: Assemble ISO with two entries
-        run: |
-          set -e
-          mkdir -p work/iso/boot/grub work/iso/live
-          cp work/filesystem.squashfs work/iso/live/
-          sudo cp work/rootfs/boot/vmlinuz-* work/iso/live/vmlinuz
-          sudo cp work/rootfs/boot/initrd.img-* work/iso/live/initrd.img
           cat > work/iso/boot/grub/grub.cfg <<'EOF'
-          set timeout=10
+          set timeout=0
           set default=0
-          menuentry "1 - Install Dyano OS (Installer)" {
-            linux (cd)/install.386/vmlinuz --- quiet
-            initrd (cd)/install.386/initrd.gz
-          }
-          menuentry "2 - Live Dyano OS (Try)" {
-            linux /live/vmlinuz boot=live quiet
-            initrd /live/initrd.img
+          menuentry "Install Dyano OS 1.0" {
+            linux /boot/linux priority=medium --- quiet
+            initrd /boot/initrd.gz
           }
           EOF
-          grub-mkrescue -o dyano-os-mini.iso work/iso
-          ls -lh dyano-os-mini.iso
+          cp LICENSE work/iso/LICENSE-DYANO.txt 2>/dev/null || true
+          cp README.md work/iso/README-DYANO.txt 2>/dev/null || true
+
+      - name: Build ISO
+        run: |
+          grub-mkrescue -o dyano-os-1.0-installer.iso work/iso -- -volid DYANO_OS_1_0
+          ls -lh dyano-os-1.0-installer.iso
 
       - name: Upload ISO
         uses: actions/upload-artifact@v4
         with:
-          name: dyano-os-mini
-          path: dyano-os-mini.iso
+          name: dyano-os-1.0-installer
+          path: dyano-os-1.0-installer.iso
           retention-days: 14
