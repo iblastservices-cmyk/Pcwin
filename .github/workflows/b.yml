@@ -1,97 +1,128 @@
-name: Dyano OS - Staged Build
+name: Dyano OS - All Stages + Certificates
 
 on:
   workflow_dispatch:
 
-jobs:
-  stage1-text-kernel:
-    runs-on: ubuntu-22.04
-    timeout-minutes: 20
-    steps:
-      - name: Install tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y gcc-multilib binutils grub-pc-bin grub-common xorriso mtools
+env:
+  KV: "6.6.35"
+  BB: "1.36.1"
 
-      - name: Write kernel
+jobs:
+  # ---------- Certificates: self-signed PEM for testing ----------
+  certificates:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - name: Generate self-signed certificate (PEM)
         run: |
-          mkdir -p kernel/iso/boot/grub && cd kernel
-          cat > boot.S <<'EOF'
-          .set MAGIC, 0x1BADB002
-          .set FLAGS, 0
-          .set CHECK, -(MAGIC+FLAGS)
-          .section .multiboot
-          .align 4
-          .long MAGIC
-          .long FLAGS
-          .long CHECK
-          .section .bss
-          .align 16
-          stack: .skip 16384
-          .section .text
-          .global _start
-          _start:
-            mov $stack+16384, %esp
-            call kmain
-          1: cli
-            hlt
-            jmp 1b
-          EOF
-          cat > kernel.c <<'EOF'
-          #include <stdint.h>
-          #define VGA ((volatile uint16_t *)0xB8000)
-          static void text(int row, const char *s, uint8_t attr) {
-            for (int i = 0; s[i] && i < 80; i++)
-              VGA[row * 80 + i] = ((uint16_t)attr << 8) | (uint8_t)s[i];
-          }
-          void kmain(void) {
-            for (int i = 0; i < 80 * 25; i++) VGA[i] = 0x1F20;
-            text(0, " Dyano OS 1.0 - Stage 1 ", 0x1E);
-            text(2, "Kernel is running.", 0x1F);
-            for (;;) __asm__ volatile("hlt");
-          }
-          EOF
-          cat > link.ld <<'EOF'
-          ENTRY(_start)
-          SECTIONS {
-            . = 1M;
-            .text : { *(.multiboot) *(.text*) }
-            .rodata : { *(.rodata*) }
-            .data : { *(.data*) }
-            .bss : { *(.bss*) *(COMMON) }
-          }
-          EOF
-          cat > iso/boot/grub/grub.cfg <<'EOF'
-          set timeout=0
-          set default=0
-          menuentry "Dyano OS 1.0" {
-            multiboot /boot/kernel.elf
-            boot
-          }
-          EOF
-          as --32 boot.S -o boot.o
-          gcc -m32 -ffreestanding -fno-stack-protector -fno-pic -nostdlib -O2 -c kernel.c -o kernel.o
-          ld -m elf_i386 -T link.ld -o iso/boot/kernel.elf boot.o kernel.o
-          grub-mkrescue -o dyano-stage1.iso iso
+          mkdir -p certs
+          openssl req -x509 -newkey rsa:2048 -nodes -days 365 \
+            -subj "/CN=dyano.local/O=Dyano Project" \
+            -keyout certs/dyano.key.pem -out certs/dyano.cert.pem
+          openssl x509 -in certs/dyano.cert.pem -noout -subject -enddate
 
       - uses: actions/upload-artifact@v4
         with:
-          name: dyano-stage1
-          path: kernel/dyano-stage1.iso
+          name: dyano-certificates
+          path: certs/
+          retention-days: 14
 
-  stage2-framebuffer:
-    needs: stage1-text-kernel
+  # ---------- Stage A: kernel + BusyBox shell ----------
+  stage-a-shell:
     runs-on: ubuntu-22.04
-    timeout-minutes: 20
+    timeout-minutes: 180
     steps:
       - name: Install tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-multilib binutils grub-pc-bin grub-common xorriso mtools
+          sudo apt-get install -y gcc-multilib libc6-dev-i386 binutils bc bison flex \
+            libelf-dev libssl-dev make perl wget xz-utils bzip2 cpio gzip file \
+            xorriso grub-pc-bin grub-common mtools
 
-      - name: Write framebuffer kernel
+      - name: Download sources
         run: |
-          mkdir -p fb/iso/boot/grub && cd fb
+          wget -q https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-${KV}.tar.xz
+          wget -q https://busybox.net/downloads/busybox-${BB}.tar.bz2
+          tar -xf linux-${KV}.tar.xz
+          tar -xjf busybox-${BB}.tar.bz2
+
+      - name: Build kernel (i386)
+        run: |
+          cd linux-${KV}
+          make ARCH=i386 tinyconfig
+          for o in BLK_DEV_INITRD RD_GZIP BINFMT_ELF BINFMT_SCRIPT PROC_FS SYSFS TMPFS \
+                   DEVTMPFS DEVTMPFS_MOUNT TTY VT VT_CONSOLE VGA_CONSOLE PRINTK \
+                   SERIAL_8250 SERIAL_8250_CONSOLE EXT4_FS BLOCK PCI ATA ATA_SFF \
+                   ATA_BMDMA ATA_PIIX SCSI BLK_DEV_SD MULTIUSER UNIX FILE_LOCKING; do
+            scripts/config --enable $o
+          done
+          make ARCH=i386 olddefconfig
+          make ARCH=i386 -j$(nproc) bzImage
+          cp arch/x86/boot/bzImage $GITHUB_WORKSPACE/vmlinuz
+
+      - name: Build static BusyBox (i386)
+        run: |
+          cd busybox-${BB}
+          make defconfig
+          sed -i 's/# CONFIG_STATIC is not set/CONFIG_STATIC=y/' .config
+          yes "" | make oldconfig
+          make -j$(nproc) CC="gcc -m32" HOSTCC=gcc
+          file busybox | grep -q "80386" || { echo "BusyBox is not 32-bit"; exit 1; }
+          make CONFIG_PREFIX=$GITHUB_WORKSPACE/root install
+
+      - name: Build initramfs
+        run: |
+          cd $GITHUB_WORKSPACE/root
+          mkdir -p proc sys dev etc tmp root
+          cat > init <<'EOF'
+          #!/bin/sh
+          mount -t proc proc /proc
+          mount -t sysfs sysfs /sys
+          mount -t devtmpfs devtmpfs /dev 2>/dev/null
+          echo "Dyano OS Stage A - shell ready"
+          exec /bin/sh
+          EOF
+          chmod 755 init
+          find . | cpio -H newc -o | gzip -9 > $GITHUB_WORKSPACE/initramfs.gz
+
+      - name: Build ISO
+        run: |
+          mkdir -p $GITHUB_WORKSPACE/iso-a/boot/grub
+          cp $GITHUB_WORKSPACE/vmlinuz $GITHUB_WORKSPACE/initramfs.gz $GITHUB_WORKSPACE/iso-a/boot/
+          cat > $GITHUB_WORKSPACE/iso-a/boot/grub/grub.cfg <<'EOF'
+          set timeout=0
+          set default=0
+          menuentry "Dyano OS Stage A" {
+            linux /boot/vmlinuz console=tty0
+            initrd /boot/initramfs.gz
+          }
+          EOF
+          grub-mkrescue -o $GITHUB_WORKSPACE/dyano-stage-a.iso $GITHUB_WORKSPACE/iso-a
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dyano-stage-a
+          path: dyano-stage-a.iso
+          retention-days: 14
+
+  # ---------- Stage B: graphics + mouse ----------
+  stage-b-desktop:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-multilib binutils grub-pc-bin grub-common xorriso mtools imagemagick
+
+      - name: Convert wallpaper to raw pixels
+        run: |
+          mkdir -p build
+          convert -size 1024x768 gradient:'#000033'-'#003333' -alpha off BGRA:build/bg.raw
+
+      - name: Build kernel and ISO
+        run: |
+          cd build
           cat > boot.S <<'EOF'
           .set MAGIC, 0x1BADB002
           .set FLAGS, 0x00000004
@@ -121,18 +152,96 @@ jobs:
           EOF
           cat > kernel.c <<'EOF'
           #include <stdint.h>
-          struct mb { uint32_t flags; uint32_t pad[21]; uint64_t fb; uint32_t pitch, w, h; uint8_t bpp, type; } __attribute__((packed));
-          static uint8_t *fb; static int W, H, P;
-          static void px(int x,int y,uint32_t c){ if(x>=0&&y>=0&&x<W&&y<H) *(volatile uint32_t*)(fb+y*P+x*4)=c; }
-          static void rect(int x,int y,int w,int h,uint32_t c){ for(int j=0;j<h;j++) for(int i=0;i<w;i++) px(x+i,y+j,c); }
+          #define W 1024
+          #define H 768
+          #define PITCH (W*4)
+          #define TASKBAR_H 40
+          #define CW 11
+          #define CH 16
+          extern const uint8_t _binary_bg_raw_start[];
+          static uint8_t *fb;
+          static int mx = 512, my = 384;
+          static uint8_t pk[3];
+          static int idx = 0;
+          static uint32_t under[CH][CW];
+          static inline void outb(uint16_t p, uint8_t v){ __asm__ volatile("outb %0,%1"::"a"(v),"Nd"(p)); }
+          static inline uint8_t inb(uint16_t p){ uint8_t r; __asm__ volatile("inb %1,%0":"=a"(r):"Nd"(p)); return r; }
+          static uint32_t bg(int x,int y){
+            if (y >= H - TASKBAR_H) return 0x00202428;
+            return ((const uint32_t*)_binary_bg_raw_start)[y*W+x];
+          }
+          static void put(int x,int y,uint32_t c){ *(volatile uint32_t*)(fb + y*PITCH + x*4) = c; }
+          static void scene(void){
+            for(int y=0;y<H;y++) for(int x=0;x<W;x++) put(x,y,bg(x,y));
+            for(int y=H-34;y<H-6;y++) for(int x=8;x<108;x++) put(x,y,0x002E8B57);
+          }
+          static const char arrow[CH][CW+1] = {
+            "2..........","22.........","212........","2112.......",
+            "21112......","211112.....","2111112....","21111112...",
+            "211111112..","2111111122.","21111122...","2112.2112..",
+            "22..2112...","2....2112..",".....22112..","......22..."
+          };
+          static void save_under(int x,int y){
+            for(int r=0;r<CH;r++) for(int c=0;c<CW;c++){
+              int px=x+c, py=y+r;
+              if(px>=0&&py>=0&&px<W&&py<H) under[r][c]=bg(px,py);
+            }
+          }
+          static void restore_under(int x,int y){
+            for(int r=0;r<CH;r++) for(int c=0;c<CW;c++){
+              int px=x+c, py=y+r;
+              if(px>=0&&py>=0&&px<W&&py<H) put(px,py,under[r][c]);
+            }
+          }
+          static void draw_cursor(int x,int y){
+            for(int r=0;r<CH;r++) for(int c=0;c<CW;c++){
+              char p=arrow[r][c];
+              if(p=='1') put(x+c,y+r,0x00FFFFFF);
+              else if(p=='2') put(x+c,y+r,0x00000000);
+            }
+          }
+          static void ps2_wait_w(void){ while(inb(0x64)&2); }
+          static void ps2_wait_r(void){ while(!(inb(0x64)&1)); }
+          static void ps2_cmd(uint8_t c){ ps2_wait_w(); outb(0x64,c); }
+          static void ps2_out(uint8_t d){ ps2_wait_w(); outb(0x60,d); }
+          static void mouse_init(void){
+            ps2_cmd(0xA8);
+            ps2_cmd(0x20); ps2_wait_r();
+            uint8_t cfg = inb(0x60) | 2;
+            ps2_cmd(0x60); ps2_out(cfg);
+            ps2_cmd(0xD4); ps2_out(0xF6); ps2_wait_r(); inb(0x60);
+            ps2_cmd(0xD4); ps2_out(0xF4); ps2_wait_r(); inb(0x60);
+          }
+          static void packet(void){
+            int dx=pk[1], dy=pk[2];
+            if(pk[0]&0x10) dx-=256;
+            if(pk[0]&0x20) dy-=256;
+            int nx=mx+dx, ny=my-dy;
+            if(nx<0) nx=0;
+            if(ny<0) ny=0;
+            if(nx>W-CW) nx=W-CW;
+            if(ny>H-CH) ny=H-CH;
+            if(nx==mx&&ny==my) return;
+            restore_under(mx,my);
+            mx=nx; my=ny;
+            save_under(mx,my);
+            draw_cursor(mx,my);
+          }
           void kmain(uint32_t info){
-            struct mb *m = (struct mb*)info;
-            fb = (uint8_t*)(uint32_t)m->fb; W=m->w; H=m->h; P=m->pitch;
-            for(int y=0;y<H;y++) rect(0,y,W,1, 0x0020 + (y*40/H)*0x0100);
-            rect(0,H-40,W,40,0x202428);
-            rect(8,H-34,100,28,0x2E8B57);
-            rect(120,80,400,260,0x3A6EA5);
-            for(;;) __asm__ volatile("hlt");
+            fb = (uint8_t*)(uint32_t)(*(uint64_t*)(info+88));
+            scene();
+            mouse_init();
+            save_under(mx,my);
+            draw_cursor(mx,my);
+            for(;;){
+              uint8_t st=inb(0x64);
+              if(!(st&1)) continue;
+              uint8_t d=inb(0x60);
+              if(!(st&0x20)) continue;
+              if(idx==0 && !(d&8)) continue;
+              pk[idx++]=d;
+              if(idx==3){ idx=0; packet(); }
+            }
           }
           EOF
           cat > link.ld <<'EOF'
@@ -145,43 +254,26 @@ jobs:
             .bss : { *(.bss*) *(COMMON) }
           }
           EOF
+          as --32 boot.S -o boot.o
+          gcc -m32 -ffreestanding -fno-stack-protector -fno-pic -nostdlib -O2 -c kernel.c -o kernel.o
+          ld -m elf_i386 -r -b binary -o bg.o bg.raw
+          ld -m elf_i386 -T link.ld -o kernel.elf boot.o kernel.o bg.o
+          mkdir -p iso/boot/grub
+          cp kernel.elf iso/boot/
           cat > iso/boot/grub/grub.cfg <<'EOF'
           set timeout=0
           set default=0
           insmod all_video
           set gfxpayload=1024x768x32
-          menuentry "Dyano OS 1.0 - Graphics" {
+          menuentry "Dyano OS Stage B - Desktop" {
             multiboot /boot/kernel.elf
             boot
           }
           EOF
-          as --32 boot.S -o boot.o
-          gcc -m32 -ffreestanding -fno-stack-protector -fno-pic -nostdlib -O2 -c kernel.c -o kernel.o
-          ld -m elf_i386 -T link.ld -o iso/boot/kernel.elf boot.o kernel.o
-          grub-mkrescue -o dyano-stage2.iso iso
+          grub-mkrescue -o dyano-stage-b.iso iso
 
       - uses: actions/upload-artifact@v4
         with:
-          name: dyano-stage2
-          path: fb/dyano-stage2.iso
-
-  stage3-input:
-    needs: stage2-framebuffer
-    runs-on: ubuntu-22.04
-    timeout-minutes: 20
-    steps:
-      - run: echo "Stage 3 (keyboard and mouse input) is next. Send the stage 2 result first."
-
-  stage4-apps:
-    needs: stage3-input
-    runs-on: ubuntu-22.04
-    timeout-minutes: 20
-    steps:
-      - run: echo "Stage 4 (file manager and app menu) comes after stage 3 works."
-
-  stage5-installer:
-    needs: stage4-apps
-    runs-on: ubuntu-22.04
-    timeout-minutes: 20
-    steps:
-      - run: echo "Stage 5 (installer) is intentionally not built yet. It can erase disks, so it needs testing on a virtual disk first."
+          name: dyano-stage-b
+          path: build/dyano-stage-b.iso
+          retention-days: 14
