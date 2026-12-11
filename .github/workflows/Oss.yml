@@ -1,97 +1,100 @@
-name: Build Dyano OS 1.0 (32-bit i686 - Ultra-Fast Pure Build)
+name: Build Dyano OS 1.0 (32-bit i686 - Fast Ready-Kernel Build)
 
 on:
   workflow_dispatch:
     inputs:
-      kernel_version:
-        description: 'Linux Kernel Version (from kernel.org)'
+      alpine_branch:
+        description: 'Alpine Linux 32-bit x86 branch'
         required: false
-        default: '6.6.63'
-      buildroot_version:
-        description: 'Buildroot Engine Version'
-        required: false
-        default: '2024.02.9'
+        default: 'v3.20'
 
 env:
   OS_NAME: "Dyano OS"
   OS_ID: "dyano"
   OS_VERSION: "1.0"
   OS_CREATOR: "iblast"
-  ARCH: "i686"
+  ARCH: "x86"
   ISO_NAME: "dyano-os-1.0-i686.iso"
   WALLPAPER_URL: "https://raw.githubusercontent.com/vinceliuice/WhiteSur-wallpapers/main/Wallpaper-nord/Mojave-nord-dark.png"
   ICONS_URL: "https://github.com/PapirusDevelopmentTeam/papirus-icon-theme/archive/refs/tags/20260801.tar.gz"
   CA_BUNDLE_URL: "https://curl.se/ca/cacert.pem"
 
 jobs:
-  build-dyano-os:
-    name: Build Pure Dyano OS 1.0 (32-bit i686)
+  build-dyano-os-fast:
+    name: Build Dyano OS 1.0 ISO (Fast 32-bit x86)
     runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install host build dependencies
+      - name: Install ISO & initramfs tools
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            build-essential bc bison flex libssl-dev libelf-dev \
-            cpio unzip rsync wget curl git python3 file \
+            curl wget tar xz-utils gzip cpio \
             xorriso mtools dosfstools squashfs-tools lz4 \
             grub-pc-bin grub-common syslinux isolinux
 
-      - name: Download Pure Build Engine (Zero External Distro)
+      - name: Fetch 32-bit x86 Kernel & Base RootFS (Alpine Minirootfs)
         run: |
-          wget -q "https://buildroot.org/downloads/buildroot-${{ inputs.buildroot_version }}.tar.xz"
-          tar -xf "buildroot-${{ inputs.buildroot_version }}.tar.xz"
-          mv "buildroot-${{ inputs.buildroot_version }}" buildroot
+          mkdir -p work/rootfs work/iso/boot/grub work/iso/live
+          BRANCH="${{ inputs.alpine_branch }}"
+          BASE_URL="https://dl-cdn.alpinelinux.org/alpine/${BRANCH}/releases/x86"
+          LATEST_FILE=$(curl -fsSL "${BASE_URL}/latest-releases.yaml" | awk '/flavor: alpine-virt/{found=1} found && /file:/{print $2; exit}')
+          if [ -z "$LATEST_FILE" ]; then
+            LATEST_FILE=$(curl -fsSL "${BASE_URL}/latest-releases.yaml" | awk '/file:.*alpine-virt-.*-x86\.iso/{print $2; exit}')
+          fi
+          echo "Using release ISO: $LATEST_FILE"
+          curl -fL "${BASE_URL}/${LATEST_FILE}" -o work/alpine-virt-x86.iso
 
-      - name: Cache Buildroot Downloads & Compiler Cache
-        uses: actions/cache@v4
-        with:
-          path: |
-            buildroot/dl
-            ~/.buildroot-ccache
-          key: dyano-os-i686-turbo-${{ inputs.buildroot_version }}-${{ inputs.kernel_version }}
-          restore-keys: |
-            dyano-os-i686-turbo-${{ inputs.buildroot_version }}-
-            dyano-os-i686-turbo-
+          mkdir -p work/mnt_iso
+          mount -o loop work/alpine-virt-x86.iso work/mnt_iso
+          cp work/mnt_iso/boot/vmlinuz-* work/iso/boot/vmlinuz
+          cp work/mnt_iso/boot/initramfs-* work/iso/boot/initramfs-base.img
+          umount work/mnt_iso
+
+          MINI_FILE=$(curl -fsSL "${BASE_URL}/latest-releases.yaml" | awk '/flavor: alpine-minirootfs/{found=1} found && /file:/{print $2; exit}')
+          curl -fL "${BASE_URL}/${MINI_FILE}" -o work/minirootfs.tar.gz
+          tar -xzf work/minirootfs.tar.gz -C work/rootfs
 
       - name: Fetch Wallpaper, Papirus Icons, Modern SSL & Wi-Fi Firmware
         run: |
-          mkdir -p overlay/usr/share/backgrounds/dyano
-          mkdir -p overlay/usr/share/icons/Papirus-Dark
-          mkdir -p overlay/etc/ssl/certs
-          mkdir -p overlay/lib/firmware
+          mkdir -p work/rootfs/usr/share/backgrounds/dyano
+          mkdir -p work/rootfs/usr/share/icons/Papirus-Dark
+          mkdir -p work/rootfs/etc/ssl/certs
+          mkdir -p work/rootfs/lib/firmware/brcm work/rootfs/lib/firmware/rtlwifi
 
-          curl -fL "${{ env.WALLPAPER_URL }}" -o overlay/usr/share/backgrounds/dyano/wallpaper.png
+          curl -fL "${{ env.WALLPAPER_URL }}" -o work/rootfs/usr/share/backgrounds/dyano/wallpaper.png || true
 
-          curl -fL "${{ env.ICONS_URL }}" -o papirus.tar.gz
-          tar -xzf papirus.tar.gz \
-            "*/Papirus-Dark/index.theme" \
-            "*/Papirus-Dark/24x24" \
-            "*/Papirus-Dark/48x48" \
-            "*/Papirus-Dark/symbolic" 2>/dev/null || true
-          cp -r papirus-icon-theme-*/Papirus-Dark/* overlay/usr/share/icons/Papirus-Dark/ 2>/dev/null || true
-          rm -rf papirus.tar.gz papirus-icon-theme-*
+          curl -fL "${{ env.ICONS_URL }}" -o work/papirus.tar.gz || true
+          if [ -s work/papirus.tar.gz ]; then
+            tar -xzf work/papirus.tar.gz \
+              "*/Papirus-Dark/index.theme" \
+              "*/Papirus-Dark/24x24" \
+              "*/Papirus-Dark/48x48" \
+              "*/Papirus-Dark/symbolic" 2>/dev/null || true
+            cp -r papirus-icon-theme-*/Papirus-Dark/* work/rootfs/usr/share/icons/Papirus-Dark/ 2>/dev/null || true
+          fi
+          rm -rf work/papirus.tar.gz papirus-icon-theme-*
 
-          curl -fL "${{ env.CA_BUNDLE_URL }}" -o overlay/etc/ssl/certs/ca-certificates.crt
-          cp overlay/etc/ssl/certs/ca-certificates.crt overlay/etc/ssl/cert.pem
+          curl -fL "${{ env.CA_BUNDLE_URL }}" -o work/rootfs/etc/ssl/certs/ca-certificates.crt || true
+          if [ -s work/rootfs/etc/ssl/certs/ca-certificates.crt ]; then
+            cp work/rootfs/etc/ssl/certs/ca-certificates.crt work/rootfs/etc/ssl/cert.pem
+          fi
 
-          curl -fsSL "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/rt73.bin" -o overlay/lib/firmware/rt73.bin 2>/dev/null || true
-          curl -fsSL "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/mt7601u.bin" -o overlay/lib/firmware/mt7601u.bin 2>/dev/null || true
-          mkdir -p overlay/lib/firmware/brcm overlay/lib/firmware/rtlwifi
-          curl -fsSL "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/brcm/brcmfmac43455-sdio.bin" -o overlay/lib/firmware/brcm/brcmfmac43455-sdio.bin 2>/dev/null || true
-          curl -fsSL "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/rtlwifi/rtl8192cufw.bin" -o overlay/lib/firmware/rtlwifi/rtl8192cufw.bin 2>/dev/null || true
+          curl -fsSL "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/rt73.bin" -o work/rootfs/lib/firmware/rt73.bin 2>/dev/null || true
+          curl -fsSL "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/mt7601u.bin" -o work/rootfs/lib/firmware/mt7601u.bin 2>/dev/null || true
+          curl -fsSL "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/brcm/brcmfmac43455-sdio.bin" -o work/rootfs/lib/firmware/brcm/brcmfmac43455-sdio.bin 2>/dev/null || true
+          curl -fsSL "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/rtlwifi/rtl8192cufw.bin" -o work/rootfs/lib/firmware/rtlwifi/rtl8192cufw.bin 2>/dev/null || true
 
-      - name: Create Pure Dyano OS Identity, Time Sync, Firewall & Privacy Policy (by iblast)
+      - name: Create Dyano OS 1.0 Identity, Time Sync, Firewall & Privacy Policy (by iblast)
         run: |
-          mkdir -p overlay/etc/default overlay/etc/init.d overlay/usr/share/dyano-os overlay/var/lib/dyano-deb
+          mkdir -p work/rootfs/etc/default work/rootfs/etc/init.d work/rootfs/usr/share/dyano-os work/rootfs/var/lib/dyano-deb
 
-          cat << 'EOF' > overlay/etc/os-release
+          cat << 'EOF' > work/rootfs/etc/os-release
           NAME="Dyano OS"
-          PRETTY_NAME="Dyano OS 1.0 (32-bit Pure)"
+          PRETTY_NAME="Dyano OS 1.0 (32-bit i686)"
           ID=dyano
           VERSION="1.0"
           VERSION_ID="1.0"
@@ -99,29 +102,28 @@ jobs:
           HOME_URL="https://github.com/iblast/dyano-os"
           EOF
 
-          cat << 'EOF' > overlay/etc/issue
-          Welcome to Dyano OS 1.0 (32-bit i686 Pure) - Created by iblast
+          cat << 'EOF' > work/rootfs/etc/issue
+          Welcome to Dyano OS 1.0 (32-bit i686) - Created by iblast
           \n \l
           EOF
 
-          echo "dyano-os" > overlay/etc/hostname
-          echo "[]" > overlay/var/lib/dyano-deb/installed.json
-          echo "Africa/Cairo" > overlay/etc/timezone
+          echo "dyano-os" > work/rootfs/etc/hostname
+          echo "[]" > work/rootfs/var/lib/dyano-deb/installed.json
+          echo "Africa/Cairo" > work/rootfs/etc/timezone
 
-          cat << 'EOF' > overlay/etc/environment
+          cat << 'EOF' > work/rootfs/etc/environment
           SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
           SSL_CERT_DIR=/etc/ssl/certs
           REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt
           TZ=Africa/Cairo
           EOF
 
-          cat << 'EOF' > overlay/usr/share/dyano-os/packages.json
+          cat << 'EOF' > work/rootfs/usr/share/dyano-os/packages.json
           {
             "distribution": "Dyano OS",
             "version": "1.0",
             "maintainer": "iblast",
             "architecture": "i686",
-            "base": "100% Pure From Scratch (Linux Kernel + glibc + BusyBox)",
             "native_packages": [
               {"name": "dyano-browser", "pkg": "dyano-os-browser", "version": "1.0", "author": "iblast"},
               {"name": "dyano-files", "pkg": "dyano-os-files", "version": "1.0", "author": "iblast"},
@@ -137,55 +139,51 @@ jobs:
           }
           EOF
 
-          cat << 'EOF' > overlay/usr/share/dyano-os/PRIVACY_AND_SECURITY.md
+          cat << 'EOF' > work/rootfs/usr/share/dyano-os/PRIVACY_AND_SECURITY.md
           # Dyano OS 1.0 - Privacy & Security Policy
           **Maintainer & Creator:** iblast
-          **System:** Dyano OS 1.0 (100% Pure 32-bit i686 Linux - Built From Scratch)
+          **System:** Dyano OS 1.0 (32-bit i686)
 
-          ## 1. Zero Telemetry & Zero External Distro
-          - Dyano OS is built purely from Linux Kernel + glibc + BusyBox with zero third-party distro telemetry.
-          - All native `dyano-os` apps operate 100% locally unless you open `dyano-browser` or connect to Wi-Fi.
+          ## 1. Zero Telemetry
+          - All native `dyano-os` utilities run locally with zero telemetry.
 
           ## 2. Modern Web Security & TLS Certificates
-          - Ships Mozilla CA Root Certificates (`/etc/ssl/certs/ca-certificates.crt`) and automatic NTP clock sync (`pool.ntp.org`).
+          - Ships CA root bundle (`/etc/ssl/certs/ca-certificates.crt`) and NTP clock sync (`pool.ntp.org`).
 
           ## 3. Network & Firewall Security
-          - Default `iptables` firewall rules drop unsolicited incoming connections while allowing established sessions and loopback traffic.
+          - Default `iptables` rules drop unsolicited inbound traffic while allowing loopback and established traffic.
 
           ## 4. Isolated .dy & .deb Package Execution
           - `.dy` and `.deb` packages installed via `dyano-deb-installer` are unpacked into `/opt/dyano-apps/<package>/`.
           EOF
 
-          cat << 'EOF' > overlay/etc/init.d/S45dyano-firewall
+          cat << 'EOF' > work/rootfs/etc/init.d/dyano-firewall
           #!/bin/sh
           case "$1" in
             start)
-              iptables -P INPUT DROP
-              iptables -P FORWARD DROP
-              iptables -P OUTPUT ACCEPT
-              iptables -A INPUT -i lo -j ACCEPT
-              iptables -A INPUT -m state --state ESTABLISHED,RELATED -j ACCEPT
-              ;;
-            stop)
-              iptables -P INPUT ACCEPT
-              iptables -F
+              command -v iptables >/dev/null 2>&1 || exit 0
+              iptables -P INPUT DROP 2>/dev/null || true
+              iptables -P FORWARD DROP 2>/dev/null || true
+              iptables -P OUTPUT ACCEPT 2>/dev/null || true
+              iptables -A INPUT -i lo -j ACCEPT 2>/dev/null || true
+              iptables -A INPUT -m state --state ESTABLISHED,RELATED -j ACCEPT 2>/dev/null || true
               ;;
           esac
           EOF
-          chmod +x overlay/etc/init.d/S45dyano-firewall
+          chmod +x work/rootfs/etc/init.d/dyano-firewall
 
-          cat << 'EOF' > overlay/etc/init.d/S46dyano-timesync
+          cat << 'EOF' > work/rootfs/etc/init.d/dyano-timesync
           #!/bin/sh
           case "$1" in
             start)
-              ln -sf /usr/share/zoneinfo/Africa/Cairo /etc/localtime 2>/dev/null || true
+              [ -e /usr/share/zoneinfo/Africa/Cairo ] && ln -sf /usr/share/zoneinfo/Africa/Cairo /etc/localtime 2>/dev/null || true
               (sleep 5 && ntpd -n -q -p pool.ntp.org && hwclock -w) >/dev/null 2>&1 &
               ;;
           esac
           EOF
-          chmod +x overlay/etc/init.d/S46dyano-timesync
+          chmod +x work/rootfs/etc/init.d/dyano-timesync
 
-          cat << 'EOF' > overlay/etc/default/grub
+          cat << 'EOF' > work/rootfs/etc/default/grub
           GRUB_DEFAULT=0
           GRUB_TIMEOUT=5
           GRUB_DISTRIBUTOR="Dyano OS 1.0"
@@ -193,11 +191,11 @@ jobs:
           GRUB_DISABLE_OS_PROBER=false
           EOF
 
-      - name: Build 100% Custom Dyano OS Apps (Lightweight Pure Python + Tk GUI)
+      - name: Build Custom Dyano OS Apps & GUI/Setup Installer
         run: |
-          mkdir -p overlay/usr/bin overlay/usr/share/applications overlay/usr/share/mime/packages
+          mkdir -p work/rootfs/usr/bin work/rootfs/usr/local/bin work/rootfs/usr/share/applications work/rootfs/etc/skel/.config/openbox work/rootfs/etc/skel/.config/tint2 work/rootfs/etc/skel/Desktop
 
-          cat << 'EOF' > overlay/usr/bin/dyano-browser
+          cat << 'EOF' > work/rootfs/usr/bin/dyano-browser
           #!/usr/bin/env python3
           # Package: dyano-os-browser (Dyano OS 1.0) | Author: iblast
           import html.parser, ssl, sys, threading, urllib.request
@@ -230,7 +228,6 @@ jobs:
                   self.geometry("860x560")
                   self.configure(bg="#1e2430")
                   self.history, self.hist_idx = [], -1
-
                   bar = tk.Frame(self, bg="#161b26", pady=4, padx=4)
                   bar.pack(fill=tk.X)
                   tk.Button(bar, text="◀", command=self.on_back, bg="#2e3440", fg="#eceff4", relief=tk.FLAT).pack(side=tk.LEFT, padx=2)
@@ -240,7 +237,6 @@ jobs:
                   entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=4)
                   entry.bind("<Return>", lambda e: self.navigate(self.url_var.get()))
                   tk.Button(bar, text="Go", command=lambda: self.navigate(self.url_var.get()), bg="#5e81ac", fg="#eceff4", relief=tk.FLAT).pack(side=tk.LEFT, padx=2)
-
                   self.text = scrolledtext.ScrolledText(self, wrap=tk.WORD, bg="#1e2430", fg="#eceff4", font=("DejaVu Sans", 10))
                   self.text.pack(fill=tk.BOTH, expand=True, padx=4, pady=4)
                   self.status = tk.Label(self, text="Ready (TLS Verified)", anchor="w", bg="#161b26", fg="#88c0d0", padx=6)
@@ -262,14 +258,15 @@ jobs:
 
               def _fetch(self, url):
                   try:
-                      ctx = ssl.create_default_context(cafile="/etc/ssl/certs/ca-certificates.crt")
+                      ca = "/etc/ssl/certs/ca-certificates.crt"
+                      ctx = ssl.create_default_context(cafile=ca if __import__("os").path.exists(ca) else None)
                       req = urllib.request.Request(url, headers={"User-Agent": "DyanoBrowser/1.0 (Dyano OS; i686)"})
                       with urllib.request.urlopen(req, context=ctx, timeout=15) as resp:
                           raw = resp.read(512000).decode("utf-8", errors="replace")
                       parser = TextHTMLParser()
                       parser.feed(raw)
                       body = "".join(parser.out).strip() or "(Empty page)"
-                      self.after(0, self._update, body, f"Loaded {url} (TLS Verified)")
+                      self.after(0, self._update, body, f"Loaded {url}")
                   except Exception as e:
                       self.after(0, self._update, f"Error loading {url}:\n{e}", "Error")
 
@@ -291,9 +288,9 @@ jobs:
           if __name__ == "__main__":
               DyanoBrowser(sys.argv[1] if len(sys.argv) > 1 else "https://duckduckgo.com").mainloop()
           EOF
-          chmod +x overlay/usr/bin/dyano-browser
+          chmod +x work/rootfs/usr/bin/dyano-browser
 
-          cat << 'EOF' > overlay/usr/bin/dyano-files
+          cat << 'EOF' > work/rootfs/usr/bin/dyano-files
           #!/usr/bin/env python3
           # Package: dyano-os-files (Dyano OS 1.0) | Author: iblast
           import os, subprocess
@@ -306,7 +303,6 @@ jobs:
                   self.geometry("760x480")
                   self.configure(bg="#1e2430")
                   self.cwd = start_dir or os.path.expanduser("~")
-
                   bar = tk.Frame(self, bg="#161b26", pady=4, padx=4)
                   bar.pack(fill=tk.X)
                   tk.Button(bar, text="Up", command=self.go_up, bg="#2e3440", fg="#eceff4", relief=tk.FLAT).pack(side=tk.LEFT, padx=2)
@@ -315,7 +311,6 @@ jobs:
                   entry = tk.Entry(bar, textvariable=self.path_var, bg="#2e3440", fg="#eceff4", insertbackground="#eceff4")
                   entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=4)
                   entry.bind("<Return>", lambda e: self.load_dir(self.path_var.get()))
-
                   self.listbox = tk.Listbox(self, bg="#1e2430", fg="#eceff4", selectbackground="#5e81ac", font=("DejaVu Sans", 10))
                   self.listbox.pack(fill=tk.BOTH, expand=True, padx=4, pady=4)
                   self.listbox.bind("<Double-Button-1>", self.on_open)
@@ -329,15 +324,11 @@ jobs:
                   self.path_var.set(self.cwd)
                   self.listbox.delete(0, tk.END)
                   self.items = []
-                  try:
-                      entries = sorted(os.listdir(self.cwd), key=lambda x: (not os.path.isdir(os.path.join(self.cwd, x)), x.lower()))
-                      for name in entries:
-                          full = os.path.join(self.cwd, name)
-                          is_dir = os.path.isdir(full)
-                          self.items.append((name, is_dir))
-                          self.listbox.insert(tk.END, f"[DIR] {name}" if is_dir else f"      {name}")
-                  except Exception:
-                      pass
+                  for name in sorted(os.listdir(self.cwd), key=lambda x: (not os.path.isdir(os.path.join(self.cwd, x)), x.lower())):
+                      full = os.path.join(self.cwd, name)
+                      is_dir = os.path.isdir(full)
+                      self.items.append((name, is_dir))
+                      self.listbox.insert(tk.END, f"[DIR] {name}" if is_dir else f"      {name}")
 
               def go_up(self):
                   self.load_dir(os.path.dirname(self.cwd))
@@ -364,9 +355,9 @@ jobs:
           if __name__ == "__main__":
               DyanoFiles().mainloop()
           EOF
-          chmod +x overlay/usr/bin/dyano-files
+          chmod +x work/rootfs/usr/bin/dyano-files
 
-          cat << 'EOF' > overlay/usr/bin/dyano-editor
+          cat << 'EOF' > work/rootfs/usr/bin/dyano-editor
           #!/usr/bin/env python3
           # Package: dyano-os-editor (Dyano OS 1.0) | Author: iblast
           import sys
@@ -380,13 +371,11 @@ jobs:
                   self.geometry("720x500")
                   self.configure(bg="#1e2430")
                   self.path = path
-
                   bar = tk.Frame(self, bg="#161b26", pady=4, padx=4)
                   bar.pack(fill=tk.X)
                   tk.Button(bar, text="Open", command=self.on_open, bg="#2e3440", fg="#eceff4", relief=tk.FLAT).pack(side=tk.LEFT, padx=2)
                   tk.Button(bar, text="Save", command=self.on_save, bg="#5e81ac", fg="#eceff4", relief=tk.FLAT).pack(side=tk.LEFT, padx=2)
                   tk.Button(bar, text="Save As", command=self.on_save_as, bg="#2e3440", fg="#eceff4", relief=tk.FLAT).pack(side=tk.LEFT, padx=2)
-
                   self.text = scrolledtext.ScrolledText(self, wrap=tk.WORD, bg="#1e2430", fg="#eceff4", insertbackground="#eceff4", font=("DejaVu Sans Mono", 10))
                   self.text.pack(fill=tk.BOTH, expand=True, padx=4, pady=4)
                   if path:
@@ -422,9 +411,9 @@ jobs:
           if __name__ == "__main__":
               DyanoEditor(sys.argv[1] if len(sys.argv) > 1 else None).mainloop()
           EOF
-          chmod +x overlay/usr/bin/dyano-editor
+          chmod +x work/rootfs/usr/bin/dyano-editor
 
-          cat << 'EOF' > overlay/usr/bin/dyano-paint
+          cat << 'EOF' > work/rootfs/usr/bin/dyano-paint
           #!/usr/bin/env python3
           # Package: dyano-os-paint (Dyano OS 1.0) | Author: iblast
           import struct, zlib
@@ -456,7 +445,6 @@ jobs:
                   self.brush = 4
                   self.last = None
                   self.buf = bytearray([255] * (self.w * self.h * 3))
-
                   bar = tk.Frame(self, bg="#161b26", pady=4, padx=4)
                   bar.pack(fill=tk.X)
                   tk.Button(bar, text="Color", command=self.pick_color, bg="#2e3440", fg="#eceff4", relief=tk.FLAT).pack(side=tk.LEFT, padx=2)
@@ -465,7 +453,6 @@ jobs:
                   self.size_scale.pack(side=tk.LEFT, padx=4)
                   tk.Button(bar, text="Clear", command=self.clear, bg="#bf616a", fg="#eceff4", relief=tk.FLAT).pack(side=tk.LEFT, padx=2)
                   tk.Button(bar, text="Save PNG", command=self.save_png, bg="#5e81ac", fg="#eceff4", relief=tk.FLAT).pack(side=tk.LEFT, padx=2)
-
                   self.canvas = tk.Canvas(self, width=self.w, height=self.h, bg="#ffffff", highlightthickness=0)
                   self.canvas.pack(padx=6, pady=6)
                   self.canvas.bind("<Button-1>", self.on_press)
@@ -518,9 +505,9 @@ jobs:
           if __name__ == "__main__":
               DyanoPaint().mainloop()
           EOF
-          chmod +x overlay/usr/bin/dyano-paint
+          chmod +x work/rootfs/usr/bin/dyano-paint
 
-          cat << 'EOF' > overlay/usr/bin/dyano-viewer
+          cat << 'EOF' > work/rootfs/usr/bin/dyano-viewer
           #!/usr/bin/env python3
           # Package: dyano-os-viewer (Dyano OS 1.0) | Author: iblast
           import os, subprocess, sys
@@ -534,7 +521,6 @@ jobs:
                   self.geometry("760x540")
                   self.configure(bg="#1e2430")
                   self.img = None
-
                   bar = tk.Frame(self, bg="#161b26", pady=4, padx=4)
                   bar.pack(fill=tk.X)
                   tk.Button(bar, text="Open Image", command=self.on_open, bg="#5e81ac", fg="#eceff4", relief=tk.FLAT).pack(side=tk.LEFT, padx=2)
@@ -563,9 +549,9 @@ jobs:
           if __name__ == "__main__":
               DyanoViewer(sys.argv[1] if len(sys.argv) > 1 else None).mainloop()
           EOF
-          chmod +x overlay/usr/bin/dyano-viewer
+          chmod +x work/rootfs/usr/bin/dyano-viewer
 
-          cat << 'EOF' > overlay/usr/bin/dyano-video
+          cat << 'EOF' > work/rootfs/usr/bin/dyano-video
           #!/usr/bin/env python3
           # Package: dyano-os-video (Dyano OS 1.0) | Author: iblast
           import os, subprocess, sys
@@ -579,7 +565,6 @@ jobs:
                   self.geometry("440x160")
                   self.configure(bg="#1e2430")
                   self.proc = None
-
                   self.lbl = tk.Label(self, text="Select a video or audio file", bg="#1e2430", fg="#eceff4", font=("DejaVu Sans", 10))
                   self.lbl.pack(pady=20)
                   bar = tk.Frame(self, bg="#1e2430")
@@ -611,9 +596,9 @@ jobs:
           if __name__ == "__main__":
               DyanoVideo(sys.argv[1] if len(sys.argv) > 1 else None).mainloop()
           EOF
-          chmod +x overlay/usr/bin/dyano-video
+          chmod +x work/rootfs/usr/bin/dyano-video
 
-          cat << 'EOF' > overlay/usr/bin/dyano-terminal
+          cat << 'EOF' > work/rootfs/usr/bin/dyano-terminal
           #!/usr/bin/env python3
           # Package: dyano-os-terminal (Dyano OS 1.0) | Author: iblast
           import os, subprocess
@@ -627,11 +612,9 @@ jobs:
                   self.geometry("720x440")
                   self.configure(bg="#11151d")
                   self.cwd = os.path.expanduser("~")
-
                   self.out = scrolledtext.ScrolledText(self, bg="#11151d", fg="#a3be8c", font=("DejaVu Sans Mono", 10))
                   self.out.pack(fill=tk.BOTH, expand=True, padx=4, pady=4)
-                  self.out.insert(tk.END, "Dyano OS 1.0 Pure Shell (by iblast)\n\n")
-
+                  self.out.insert(tk.END, "Dyano OS 1.0 Shell (by iblast)\n\n")
                   self.cmd_var = tk.StringVar()
                   entry = tk.Entry(self, textvariable=self.cmd_var, bg="#1e2430", fg="#eceff4", insertbackground="#eceff4", font=("DejaVu Sans Mono", 10))
                   entry.pack(fill=tk.X, padx=4, pady=4)
@@ -662,9 +645,9 @@ jobs:
           if __name__ == "__main__":
               DyanoTerminal().mainloop()
           EOF
-          chmod +x overlay/usr/bin/dyano-terminal
+          chmod +x work/rootfs/usr/bin/dyano-terminal
 
-          cat << 'EOF' > overlay/usr/bin/dyano-deb-installer
+          cat << 'EOF' > work/rootfs/usr/bin/dyano-deb-installer
           #!/usr/bin/env python3
           # Package: dyano-os-pkg-installer (Dyano OS 1.0) | Author: iblast
           import json, os, shutil, subprocess, sys, tarfile, tempfile
@@ -700,13 +683,11 @@ jobs:
                   os.makedirs(os.path.dirname(DB), exist_ok=True)
                   if not os.path.exists(DB):
                       open(DB, "w").write("[]")
-
                   bar = tk.Frame(self, bg="#161b26", pady=4, padx=4)
                   bar.pack(fill=tk.X)
                   tk.Button(bar, text="Install .dy / .deb", command=self.pick_pkg, bg="#5e81ac", fg="#eceff4", relief=tk.FLAT).pack(side=tk.LEFT, padx=2)
                   tk.Button(bar, text="Run Selected", command=self.run_selected, bg="#a3be8c", fg="#1e2430", relief=tk.FLAT).pack(side=tk.LEFT, padx=2)
                   tk.Button(bar, text="Remove", command=self.remove_selected, bg="#bf616a", fg="#eceff4", relief=tk.FLAT).pack(side=tk.LEFT, padx=2)
-
                   self.listbox = tk.Listbox(self, bg="#1e2430", fg="#eceff4", selectbackground="#5e81ac", font=("DejaVu Sans", 10))
                   self.listbox.pack(fill=tk.BOTH, expand=True, padx=4, pady=4)
                   self.pkgs = []
@@ -784,9 +765,9 @@ jobs:
           if __name__ == "__main__":
               DyanoPkgApp(sys.argv[1] if len(sys.argv) > 1 else None).mainloop()
           EOF
-          chmod +x overlay/usr/bin/dyano-deb-installer
+          chmod +x work/rootfs/usr/bin/dyano-deb-installer
 
-          cat << 'EOF' > overlay/usr/bin/dyano-control-center
+          cat << 'EOF' > work/rootfs/usr/bin/dyano-control-center
           #!/usr/bin/env python3
           # Package: dyano-os-control (Dyano OS 1.0) | Author: iblast
           import json, os, subprocess
@@ -799,18 +780,15 @@ jobs:
                   self.title("Dyano OS 1.0 Control Center (by iblast)")
                   self.geometry("700x480")
                   self.configure(bg="#1e2430")
-
                   nb = ttk.Notebook(self)
                   nb.pack(fill=tk.BOTH, expand=True, padx=6, pady=6)
 
                   t1 = tk.Frame(nb, bg="#1e2430")
                   nb.add(t1, text="System Info")
                   info = (
-                      "OS: Dyano OS 1.0 (100% Pure From Scratch)\n"
+                      "OS: Dyano OS 1.0 (32-bit i686)\n"
                       "Creator / Maintainer: iblast\n"
-                      "Architecture: 32-bit i686\n"
                       f"Kernel: {os.uname().release}\n"
-                      "Base: Linux Kernel + glibc + BusyBox\n"
                   )
                   tk.Label(t1, text=info, justify=tk.LEFT, bg="#1e2430", fg="#eceff4", font=("DejaVu Sans", 11)).pack(anchor="w", padx=16, pady=16)
 
@@ -879,92 +857,9 @@ jobs:
           if __name__ == "__main__":
               DyanoControl().mainloop()
           EOF
-          chmod +x overlay/usr/bin/dyano-control-center
+          chmod +x work/rootfs/usr/bin/dyano-control-center
 
-          for app_info in \
-            "dyano-browser|Dyano Browser|web-browser|Network;WebBrowser;" \
-            "dyano-files|Dyano Files|system-file-manager|System;FileManager;" \
-            "dyano-editor|Dyano Editor|accessories-text-editor|Utility;TextEditor;" \
-            "dyano-paint|Dyano Paint|applications-graphics|Graphics;2DGraphics;" \
-            "dyano-viewer|Dyano Photo Viewer|image-x-generic|Graphics;Viewer;" \
-            "dyano-video|Dyano Video Player|multimedia-video-player|AudioVideo;Player;" \
-            "dyano-terminal|Dyano Terminal|utilities-terminal|System;TerminalEmulator;" \
-            "dyano-deb-installer|Dyano Package Installer|system-software-install|System;PackageManager;" \
-            "dyano-control-center|Dyano Control Center|preferences-system|Settings;System;"
-          do
-            IFS='|' read -r bin name icon cats << EOA
-          $app_info
-          EOA
-            cat << EOD > "overlay/usr/share/applications/${bin}.desktop"
-          [Desktop Entry]
-          Name=${name}
-          Exec=/usr/bin/${bin}
-          Icon=${icon}
-          Terminal=false
-          Type=Application
-          Categories=${cats}
-          EOD
-          done
-
-      - name: Configure Desktop GUI & Pure Python/Tk Graphical Setup Installer
-        run: |
-          mkdir -p overlay/etc/skel/.config/openbox overlay/etc/skel/.config/tint2 overlay/etc/skel/Desktop overlay/usr/local/bin
-
-          cat << 'EOF' > overlay/etc/skel/.config/openbox/autostart
-          feh --bg-scale /usr/share/backgrounds/dyano/wallpaper.png &
-          tint2 &
-          EOF
-
-          cat << 'EOF' > overlay/etc/skel/.config/tint2/tint2rc
-          rounded = 6
-          background_color = #161b26 92
-          border_width = 0
-          panel_items = LTSC
-          panel_size = 100% 38
-          panel_position = bottom center horizontal
-          taskbar_mode = single_desktop
-          task_text = 1
-          task_icon = 1
-          task_font = DejaVu Sans 9
-          task_font_color = #eceff4 100
-          systray_icon_size = 20
-          clock_format = %H:%M  %d/%m/%Y
-          clock_font = DejaVu Sans Bold 9
-          clock_font_color = #88c0d0 100
-          launcher_icon_theme = Papirus-Dark
-          launcher_icon_size = 24
-          launcher_item_app = /usr/share/applications/dyano-files.desktop
-          launcher_item_app = /usr/share/applications/dyano-browser.desktop
-          launcher_item_app = /usr/share/applications/dyano-editor.desktop
-          launcher_item_app = /usr/share/applications/dyano-paint.desktop
-          launcher_item_app = /usr/share/applications/dyano-viewer.desktop
-          launcher_item_app = /usr/share/applications/dyano-video.desktop
-          launcher_item_app = /usr/share/applications/dyano-terminal.desktop
-          launcher_item_app = /usr/share/applications/dyano-deb-installer.desktop
-          launcher_item_app = /usr/share/applications/dyano-control-center.desktop
-          EOF
-
-          cp overlay/usr/share/applications/dyano-browser.desktop overlay/etc/skel/Desktop/
-          cp overlay/usr/share/applications/dyano-files.desktop overlay/etc/skel/Desktop/
-          cp overlay/usr/share/applications/dyano-paint.desktop overlay/etc/skel/Desktop/
-          cp overlay/usr/share/applications/dyano-viewer.desktop overlay/etc/skel/Desktop/
-          cp overlay/usr/share/applications/dyano-video.desktop overlay/etc/skel/Desktop/
-          cp overlay/usr/share/applications/dyano-control-center.desktop overlay/etc/skel/Desktop/
-          cp overlay/usr/share/applications/dyano-deb-installer.desktop overlay/etc/skel/Desktop/
-
-          cat << 'EOF' > overlay/etc/skel/Desktop/dyano-setup.desktop
-          [Desktop Entry]
-          Version=1.0
-          Type=Application
-          Name=Install Dyano OS 1.0 (Setup)
-          Exec=sudo /usr/local/bin/dyano-setup
-          Icon=system-os-installer
-          Terminal=false
-          Categories=System;
-          EOF
-          chmod +x overlay/etc/skel/Desktop/*.desktop
-
-          cat << 'EOF' > overlay/usr/local/bin/dyano-setup
+          cat << 'EOF' > work/rootfs/usr/local/bin/dyano-setup
           #!/usr/bin/env python3
           # Package: dyano-os-installer (Dyano OS 1.0) | Author: iblast
           import os, subprocess, threading
@@ -981,7 +876,6 @@ jobs:
                       messagebox.showerror("Setup", "Run as root: sudo /usr/local/bin/dyano-setup")
                       self.destroy()
                       return
-
                   tk.Label(self, text="Select target partition to install Dyano OS 1.0:", bg="#1e2430", fg="#eceff4", font=("DejaVu Sans", 11)).pack(pady=8)
                   self.listbox = tk.Listbox(self, bg="#161b26", fg="#eceff4", selectbackground="#5e81ac", font=("DejaVu Sans Mono", 10))
                   self.listbox.pack(fill=tk.BOTH, expand=True, padx=12, pady=4)
@@ -992,7 +886,6 @@ jobs:
                           p = line.split("|")[0]
                           self.parts.append(p)
                           self.listbox.insert(tk.END, line.replace("|", "   "))
-
                   self.fmt_var = tk.BooleanVar(value=True)
                   tk.Checkbutton(self, text="Format selected partition as ext4", variable=self.fmt_var, bg="#1e2430", fg="#eceff4", selectcolor="#161b26").pack(pady=4)
                   self.status = tk.Label(self, text="Ready", bg="#1e2430", fg="#88c0d0")
@@ -1041,233 +934,96 @@ jobs:
           if __name__ == "__main__":
               DyanoSetup().mainloop()
           EOF
-          chmod +x overlay/usr/local/bin/dyano-setup
+          chmod +x work/rootfs/usr/local/bin/dyano-setup
 
-      - name: Create Ultra-Fast Focused 32-bit Kernel Config (2-Min Compile)
-        run: |
-          cat << 'EOF' > kernel-dyano-fast.config
-          CONFIG_X86_32=y
-          CONFIG_M686=y
-          CONFIG_SMP=y
-          CONFIG_NR_CPUS=4
-          CONFIG_PREEMPT=y
-          CONFIG_PRINTK=y
-          CONFIG_BUG=y
-          CONFIG_ELF_CORE=y
-          CONFIG_BINFMT_ELF=y
-          CONFIG_BINFMT_SCRIPT=y
-          CONFIG_MODULES=y
-          CONFIG_MODULE_UNLOAD=y
-          CONFIG_BLK_DEV_INITRD=y
-          CONFIG_BLK_DEV_RAM=y
-          CONFIG_BLK_DEV_LOOP=y
-          CONFIG_DEVTMPFS=y
-          CONFIG_DEVTMPFS_MOUNT=y
-          CONFIG_TMPFS=y
-          CONFIG_PROC_FS=y
-          CONFIG_SYSFS=y
-          CONFIG_TTY=y
-          CONFIG_VT=y
-          CONFIG_VT_CONSOLE=y
-          CONFIG_UNIX98_PTYS=y
-          CONFIG_PCI=y
-          CONFIG_ACPI=y
-          CONFIG_ACPI_BATTERY=y
-          CONFIG_ACPI_AC=y
-          CONFIG_ATA=y
-          CONFIG_ATA_PIIX=y
-          CONFIG_SATA_AHCI=y
-          CONFIG_BLK_DEV_SD=y
-          CONFIG_BLK_DEV_SR=y
-          CONFIG_ISO9660_FS=y
-          CONFIG_EXT4_FS=y
-          CONFIG_VFAT_FS=y
-          CONFIG_NLS_CODEPAGE_437=y
-          CONFIG_NLS_ISO8859_1=y
-          CONFIG_SQUASHFS=y
-          CONFIG_SQUASHFS_LZ4=y
-          CONFIG_USB_SUPPORT=y
-          CONFIG_USB=y
-          CONFIG_USB_XHCI_HCD=y
-          CONFIG_USB_EHCI_HCD=y
-          CONFIG_USB_UHCI_HCD=y
-          CONFIG_USB_OHCI_HCD=y
-          CONFIG_USB_STORAGE=y
-          CONFIG_HID=y
-          CONFIG_USB_HID=y
-          CONFIG_HID_GENERIC=y
-          CONFIG_INPUT=y
-          CONFIG_INPUT_EVDEV=y
-          CONFIG_INPUT_MOUSEDEV=y
-          CONFIG_SERIO=y
-          CONFIG_SERIO_I8042=y
-          CONFIG_KEYBOARD_ATKBD=y
-          CONFIG_MOUSE_PS2=y
-          CONFIG_MOUSE_PS2_SYNAPTICS=y
-          CONFIG_FB=y
-          CONFIG_FB_VESA=y
-          CONFIG_DRM_FBDEV_EMULATION=y
-          CONFIG_FRAMEBUFFER_CONSOLE=y
-          CONFIG_NET=y
-          CONFIG_INET=y
-          CONFIG_PACKET=y
-          CONFIG_UNIX=y
-          CONFIG_NETDEVICES=y
-          CONFIG_ETHERNET=y
-          CONFIG_WLAN=y
-          CONFIG_NETFILTER=y
-          CONFIG_IP_NF_IPTABLES=y
-          CONFIG_IP_NF_FILTER=y
-          CONFIG_NF_CONNTRACK=y
-          CONFIG_SOUND=y
-          CONFIG_SND=y
-          CONFIG_SND_PCI=y
-          CONFIG_DEBUG_INFO_NONE=y
-          CONFIG_WIRELESS=y
-          CONFIG_CFG80211=m
-          CONFIG_MAC80211=m
-          CONFIG_RFKILL=m
-          CONFIG_ATH_COMMON=m
-          CONFIG_ATH9K_HTC=m
-          CONFIG_BRCMFMAC=m
-          CONFIG_BRCMFMAC_USB=y
-          CONFIG_RTL_CARDS=m
-          CONFIG_RTL8192CU=m
-          CONFIG_RTL8XXXU=m
-          CONFIG_RT2X00=m
-          CONFIG_RT73USB=m
-          CONFIG_MT7601U=m
-          CONFIG_R8169=m
-          CONFIG_E1000=m
-          CONFIG_DRM=y
-          CONFIG_DRM_I915=y
-          CONFIG_SND_HDA_INTEL=m
-          CONFIG_SND_HDA_CODEC_REALTEK=m
+          cat << 'EOF' > work/rootfs/etc/skel/.config/openbox/autostart
+          feh --bg-scale /usr/share/backgrounds/dyano/wallpaper.png &
+          tint2 &
           EOF
 
-      - name: Generate Ultra-Fast Pure Dyano OS 32-bit i686 Config (Zero host-qemu/GTK3)
-        run: |
-          BOOTLIN_SYM=$(python3 - << 'PYEOF'
-          import re
-          txt = open("buildroot/toolchain/toolchain-external/toolchain-external-bootlin/Config.in").read()
-          m = re.search(r'config\s+(BR2_TOOLCHAIN_EXTERNAL_BOOTLIN_X86_I686_GLIBC_\w+)', txt)
-          print(m.group(1) if m else "")
-          PYEOF
-          )
-          echo "Using Bootlin prebuilt toolchain: $BOOTLIN_SYM"
-
-          cat << EOF > buildroot/configs/dyano_i686_defconfig
-          BR2_x86_i686=y
-          BR2_GNU_MIRROR="https://mirrors.kernel.org/gnu"
-          BR2_BACKUP_SITE="https://sources.buildroot.net"
-          BR2_WGET="wget -nd -t 3 -T 15"
-          BR2_JLEVEL=$(nproc)
-          BR2_CCACHE=y
-
-          BR2_TARGET_GENERIC_HOSTNAME="dyano-os"
-          BR2_TARGET_GENERIC_ISSUE="Welcome to Dyano OS 1.0 (32-bit Pure) by iblast"
-          BR2_ROOTFS_OVERLAY="$(pwd)/overlay"
-
-          BR2_LINUX_KERNEL=y
-          BR2_LINUX_KERNEL_CUSTOM_VERSION=y
-          BR2_LINUX_KERNEL_CUSTOM_VERSION_VALUE="${{ inputs.kernel_version }}"
-          BR2_LINUX_KERNEL_USE_CUSTOM_CONFIG=y
-          BR2_LINUX_KERNEL_CUSTOM_CONFIG_FILE="$(pwd)/kernel-dyano-fast.config"
-
-          BR2_PACKAGE_TZDATA=y
-          BR2_PACKAGE_CA_CERTIFICATES=y
-          BR2_PACKAGE_OPENSSL=y
-          BR2_PACKAGE_EUDEV=y
-          BR2_PACKAGE_WPA_SUPPLICANT=y
-          BR2_PACKAGE_DHCPCD=y
-          BR2_PACKAGE_WIRELESS_TOOLS=y
-          BR2_PACKAGE_IW=y
-          BR2_PACKAGE_IPTABLES=y
-
-          BR2_TARGET_GRUB2=y
-          BR2_TARGET_GRUB2_I386_PC=y
-          BR2_PACKAGE_OS_PROBER=y
-          BR2_PACKAGE_E2FSPROGS=y
-          BR2_PACKAGE_DOSFSTOOLS=y
-          BR2_PACKAGE_UTIL_LINUX_LSBLK=y
-          BR2_PACKAGE_RSYNC=y
-
-          BR2_PACKAGE_PYTHON3=y
-          BR2_PACKAGE_TCL=y
-          BR2_PACKAGE_TK=y
-          BR2_PACKAGE_FFMPEG=y
-          BR2_PACKAGE_FFMPEG_FFPLAY=y
-          BR2_PACKAGE_XZ=y
-
-          BR2_PACKAGE_XORG7=y
-          BR2_PACKAGE_XSERVER_XORG_SERVER=y
-          BR2_PACKAGE_XDRIVER_XF86_VIDEO_INTEL=y
-          BR2_PACKAGE_XDRIVER_XF86_VIDEO_VESA=y
-          BR2_PACKAGE_XDRIVER_XF86_VIDEO_FBDEV=y
-          BR2_PACKAGE_XDRIVER_XF86_INPUT_LIBINPUT=y
-
-          BR2_PACKAGE_OPENBOX=y
-          BR2_PACKAGE_TINT2=y
-          BR2_PACKAGE_FEH=y
-          BR2_PACKAGE_SLIM=y
-          BR2_PACKAGE_DEJAVU=y
-          BR2_PACKAGE_SUDO=y
-
-          BR2_TARGET_ROOTFS_SQUASHFS=y
-          BR2_TARGET_ROOTFS_SQUASHFS4_LZ4=y
+          cat << 'EOF' > work/rootfs/etc/skel/.config/tint2/tint2rc
+          rounded = 6
+          background_color = #161b26 92
+          border_width = 0
+          panel_items = LTSC
+          panel_size = 100% 38
+          panel_position = bottom center horizontal
+          taskbar_mode = single_desktop
+          task_text = 1
+          task_icon = 1
+          task_font = DejaVu Sans 9
+          task_font_color = #eceff4 100
+          systray_icon_size = 20
+          clock_format = %H:%M  %d/%m/%Y
+          clock_font = DejaVu Sans Bold 9
+          clock_font_color = #88c0d0 100
+          launcher_icon_theme = Papirus-Dark
+          launcher_icon_size = 24
+          launcher_item_app = /usr/share/applications/dyano-files.desktop
+          launcher_item_app = /usr/share/applications/dyano-browser.desktop
+          launcher_item_app = /usr/share/applications/dyano-editor.desktop
+          launcher_item_app = /usr/share/applications/dyano-paint.desktop
+          launcher_item_app = /usr/share/applications/dyano-viewer.desktop
+          launcher_item_app = /usr/share/applications/dyano-video.desktop
+          launcher_item_app = /usr/share/applications/dyano-terminal.desktop
+          launcher_item_app = /usr/share/applications/dyano-deb-installer.desktop
+          launcher_item_app = /usr/share/applications/dyano-control-center.desktop
           EOF
 
-          if [ -n "$BOOTLIN_SYM" ]; then
-            echo "BR2_TOOLCHAIN_EXTERNAL=y" >> buildroot/configs/dyano_i686_defconfig
-            echo "BR2_TOOLCHAIN_EXTERNAL_BOOTLIN=y" >> buildroot/configs/dyano_i686_defconfig
-            echo "${BOOTLIN_SYM}=y" >> buildroot/configs/dyano_i686_defconfig
-          else
-            echo "BR2_TOOLCHAIN_BUILDROOT_GLIBC=y" >> buildroot/configs/dyano_i686_defconfig
-            echo "BR2_TOOLCHAIN_BUILDROOT_CXX=y" >> buildroot/configs/dyano_i686_defconfig
-          fi
+          for app_info in \
+            "dyano-browser|Dyano Browser|web-browser|Network;WebBrowser;" \
+            "dyano-files|Dyano Files|system-file-manager|System;FileManager;" \
+            "dyano-editor|Dyano Editor|accessories-text-editor|Utility;TextEditor;" \
+            "dyano-paint|Dyano Paint|applications-graphics|Graphics;2DGraphics;" \
+            "dyano-viewer|Dyano Photo Viewer|image-x-generic|Graphics;Viewer;" \
+            "dyano-video|Dyano Video Player|multimedia-video-player|AudioVideo;Player;" \
+            "dyano-terminal|Dyano Terminal|utilities-terminal|System;TerminalEmulator;" \
+            "dyano-deb-installer|Dyano Package Installer|system-software-install|System;PackageManager;" \
+            "dyano-control-center|Dyano Control Center|preferences-system|Settings;System;"
+          do
+            IFS='|' read -r bin name icon cats << EOA
+          $app_info
+          EOA
+            cat << EOD > "work/rootfs/usr/share/applications/${bin}.desktop"
+          [Desktop Entry]
+          Name=${name}
+          Exec=/usr/bin/${bin}
+          Icon=${icon}
+          Terminal=false
+          Type=Application
+          Categories=${cats}
+          EOD
+            cp "work/rootfs/usr/share/applications/${bin}.desktop" work/rootfs/etc/skel/Desktop/ 2>/dev/null || true
+          done
 
-      - name: Build Pure Dyano OS 1.0 RootFS & Kernel
+          cat << 'EOF' > work/rootfs/etc/skel/Desktop/dyano-setup.desktop
+          [Desktop Entry]
+          Version=1.0
+          Type=Application
+          Name=Install Dyano OS 1.0 (Setup)
+          Exec=sudo /usr/local/bin/dyano-setup
+          Icon=system-os-installer
+          Terminal=false
+          Categories=System;
+          EOF
+          chmod +x work/rootfs/etc/skel/Desktop/*.desktop
+
+      - name: Pack SquashFS & Assemble Bootable 32-bit ISO
         run: |
-          cd buildroot
-          make dyano_i686_defconfig
-          if grep -q "^BR2_LEGACY=y" .config; then
-            python3 - << 'PYEOF'
-          import re
-          legacy = set(re.findall(r'^config\s+(BR2_\w+)', open('Config.in.legacy').read(), re.M))
-          lines = open('.config').readlines()
-          with open('.config', 'w') as f:
-              for line in lines:
-                  if line.startswith('BR2_LEGACY='):
-                      continue
-                  m = re.match(r'^(BR2_\w+)=', line)
-                  if m and m.group(1) in legacy:
-                      continue
-                  f.write(line)
-          PYEOF
-            make olddefconfig
-          fi
-          make -j$(nproc)
-          rm -rf output/target/usr/share/doc output/target/usr/share/man output/target/usr/share/gtk-doc output/target/usr/lib/python3*/test
-          make target-finalize
-          make rootfs-squashfs
+          mksquashfs work/rootfs work/iso/live/filesystem.squashfs -comp lz4 -noappend
 
-      - name: Assemble Bootable 32-bit Live/Installer ISO
-        run: |
-          mkdir -p iso_root/boot/grub iso_root/live
-          cp buildroot/output/images/bzImage iso_root/boot/vmlinuz
-          cp buildroot/output/images/rootfs.squashfs iso_root/live/filesystem.squashfs
-
-          cat << 'EOF' > iso_root/boot/grub/grub.cfg
+          cat << 'EOF' > work/iso/boot/grub/grub.cfg
           set default=0
           set timeout=5
 
-          menuentry "Dyano OS 1.0 (32-bit Pure Live & Setup)" {
+          menuentry "Dyano OS 1.0 (32-bit Live & Setup)" {
               linux /boot/vmlinuz root=/dev/ram0 quiet splash
-              initrd /live/filesystem.squashfs
+              initrd /work/iso/boot/initramfs-base.img
           }
           EOF
 
-          grub-mkrescue -o "${{ env.ISO_NAME }}" iso_root
+          sed -i 's|/work/iso/boot/initramfs-base.img|/boot/initramfs-base.img|' work/iso/boot/grub/grub.cfg
+          grub-mkrescue -o "${{ env.ISO_NAME }}" work/iso
 
       - name: Upload Dyano OS 1.0 ISO Artifact
         uses: actions/upload-artifact@v4
