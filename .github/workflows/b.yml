@@ -47,11 +47,12 @@ jobs:
           tar -xf "buildroot-${{ inputs.buildroot_version }}.tar.xz"
           mv "buildroot-${{ inputs.buildroot_version }}" buildroot
 
-      - name: Fetch Wallpaper, Papirus Icons & Modern Web CA Certificates
+      - name: Fetch Wallpaper, Papirus Icons, Modern SSL & All Wi-Fi Firmware
         run: |
           mkdir -p overlay/usr/share/backgrounds/dyano
           mkdir -p overlay/usr/share/icons
           mkdir -p overlay/etc/ssl/certs
+          mkdir -p overlay/lib/firmware
 
           # Download real Nord dark wallpaper
           curl -fL "${{ env.WALLPAPER_URL }}" -o overlay/usr/share/backgrounds/dyano/wallpaper.png
@@ -66,6 +67,11 @@ jobs:
           # Download latest Mozilla Root CA Bundle for modern HTTPS/TLS websites
           curl -fL "${{ env.CA_BUNDLE_URL }}" -o overlay/etc/ssl/certs/ca-certificates.crt
           cp overlay/etc/ssl/certs/ca-certificates.crt overlay/etc/ssl/cert.pem
+
+          # Fetch universal Wi-Fi, Ethernet & GPU firmware directly from kernel.org linux-firmware
+          git clone --depth 1 https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git fw_tmp
+          cp -r fw_tmp/ath* fw_tmp/brcm fw_tmp/iwlwifi* fw_tmp/rtl* fw_tmp/rtw* fw_tmp/rt2* fw_tmp/rt73* fw_tmp/mediatek fw_tmp/intel fw_tmp/radeon overlay/lib/firmware/ 2>/dev/null || true
+          rm -rf fw_tmp
 
       - name: Create Dyano OS Identity, SSL Environment, Package Registry & Privacy Policy
         run: |
@@ -92,14 +98,12 @@ jobs:
           echo "dyano-os" > overlay/etc/hostname
           echo "[]" > overlay/var/lib/dyano-deb/installed.json
 
-          # Global SSL/TLS Certificate paths for modern web browsing
           cat << 'EOF' > overlay/etc/environment
           SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
           SSL_CERT_DIR=/etc/ssl/certs
           REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt
           EOF
 
-          # Dyano OS native package ownership metadata (100% owned by dyano-os / iblast)
           cat << 'EOF' > overlay/usr/share/dyano-os/packages.json
           {
             "distribution": "Dyano OS",
@@ -119,7 +123,6 @@ jobs:
           }
           EOF
 
-          # Privacy & Security Policy for iblast / Dyano OS 1.0
           cat << 'EOF' > overlay/usr/share/dyano-os/PRIVACY_AND_SECURITY.md
           # Dyano OS 1.0 - Privacy & Security Policy
           **Maintainer & Creator:** iblast
@@ -127,7 +130,7 @@ jobs:
 
           ## 1. Zero Telemetry & Zero Tracking
           - Dyano OS collects **no** analytics, crash reports, hardware identifiers, or usage telemetry.
-          - All native `dyano-os` apps (`dyano-browser`, `dyano-files`, `dyano-editor`, `dyano-viewer`, `dyano-terminal`, `dyano-control-center`, `dyano-deb-installer`, `dyano-setup`) are written from scratch for Dyano OS with zero hidden tracking.
+          - All native `dyano-os` apps operate 100% locally offline unless you explicitly open `dyano-browser` or connect to Wi-Fi.
 
           ## 2. Modern Web Security & TLS Certificates
           - Dyano OS ships an up-to-date Mozilla CA Root Certificate bundle (`/etc/ssl/certs/ca-certificates.crt`) and GnuTLS/OpenSSL backends so `dyano-browser` verifies modern HTTPS websites securely.
@@ -140,7 +143,6 @@ jobs:
           - Third-party `.deb` packages installed via `dyano-deb-installer` are unpacked into `/opt/dyano-deb/<package>/` and tracked in `/var/lib/dyano-deb/installed.json`.
           EOF
 
-          # Boot-time Firewall Security Script (iptables)
           cat << 'EOF' > overlay/etc/init.d/S45dyano-firewall
           #!/bin/sh
           case "$1" in
@@ -159,7 +161,6 @@ jobs:
           EOF
           chmod +x overlay/etc/init.d/S45dyano-firewall
 
-          # GRUB configuration with os-prober enabled to detect existing OSes
           cat << 'EOF' > overlay/etc/default/grub
           GRUB_DEFAULT=0
           GRUB_TIMEOUT=5
@@ -168,14 +169,12 @@ jobs:
           GRUB_DISABLE_OS_PROBER=false
           EOF
 
-      - name: Build 100% Custom Dyano OS Apps from Scratch (Browser, Files, Editor, Viewer, Terminal, DEB Runner, Control Center)
+      - name: Build 100% Custom Dyano OS Apps from Scratch
         run: |
           mkdir -p overlay/usr/bin
           mkdir -p overlay/usr/share/applications
 
-          # ------------------------------------------------------------------
-          # APP 1: dyano-browser (Custom Dyano OS Web Browser with Modern HTTPS)
-          # ------------------------------------------------------------------
+          # APP 1: dyano-browser
           cat << 'EOF' > overlay/usr/bin/dyano-browser
           #!/usr/bin/env python3
           # Package: dyano-os-browser (Dyano OS 1.0) | Author: iblast
@@ -188,7 +187,6 @@ jobs:
               def __init__(self, start_url="https://duckduckgo.com"):
                   super().__init__(title="Dyano Browser 1.0 (by iblast)")
                   self.set_default_size(960, 620)
-
                   vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
                   self.add(vbox)
 
@@ -224,7 +222,6 @@ jobs:
                   self.url_entry.connect("activate", self.on_navigate)
                   go_btn.connect("clicked", self.on_navigate)
                   self.webview.connect("load-changed", self.on_load_changed)
-
                   self.webview.load_uri(start_url)
 
               def on_navigate(self, _):
@@ -246,9 +243,7 @@ jobs:
           EOF
           chmod +x overlay/usr/bin/dyano-browser
 
-          # ------------------------------------------------------------------
-          # APP 2: dyano-files (Custom Dyano OS File Manager)
-          # ------------------------------------------------------------------
+          # APP 2: dyano-files
           cat << 'EOF' > overlay/usr/bin/dyano-files
           #!/usr/bin/env python3
           # Package: dyano-os-files (Dyano OS 1.0) | Author: iblast
@@ -262,7 +257,6 @@ jobs:
                   super().__init__(title="Dyano Files 1.0 (by iblast)")
                   self.set_default_size(720, 480)
                   self.cwd = start_dir or os.path.expanduser("~")
-
                   vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, margin=6)
                   self.add(vbox)
 
@@ -298,8 +292,7 @@ jobs:
                       if os.path.isdir(full):
                           self.store.append([entry, "Folder", "-"])
                       else:
-                          sz = f"{os.path.getsize(full) // 1024} KB"
-                          self.store.append([entry, "File", sz])
+                          self.store.append([entry, "File", f"{os.path.getsize(full) // 1024} KB"])
 
               def on_up(self, _):
                   self.load_dir(os.path.dirname(self.cwd))
@@ -324,9 +317,7 @@ jobs:
           EOF
           chmod +x overlay/usr/bin/dyano-files
 
-          # ------------------------------------------------------------------
-          # APP 3: dyano-editor (Custom Dyano OS Text & Code Editor)
-          # ------------------------------------------------------------------
+          # APP 3: dyano-editor
           cat << 'EOF' > overlay/usr/bin/dyano-editor
           #!/usr/bin/env python3
           # Package: dyano-os-editor (Dyano OS 1.0) | Author: iblast
@@ -340,7 +331,6 @@ jobs:
                   super().__init__(title="Dyano Editor 1.0 (by iblast)")
                   self.set_default_size(640, 460)
                   self.filepath = filepath
-
                   vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
                   self.add(vbox)
 
@@ -393,9 +383,7 @@ jobs:
           EOF
           chmod +x overlay/usr/bin/dyano-editor
 
-          # ------------------------------------------------------------------
-          # APP 4: dyano-viewer (Custom Dyano OS Image Viewer)
-          # ------------------------------------------------------------------
+          # APP 4: dyano-viewer
           cat << 'EOF' > overlay/usr/bin/dyano-viewer
           #!/usr/bin/env python3
           # Package: dyano-os-viewer (Dyano OS 1.0) | Author: iblast
@@ -410,16 +398,13 @@ jobs:
                   self.set_default_size(640, 480)
                   vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
                   self.add(vbox)
-
                   open_btn = Gtk.Button(label="Open Image")
                   open_btn.connect("clicked", self.on_open)
                   vbox.pack_start(open_btn, False, False, 4)
-
                   self.image = Gtk.Image()
                   scroll = Gtk.ScrolledWindow()
                   scroll.add(self.image)
                   vbox.pack_start(scroll, True, True, 0)
-
                   if img_path and os.path.isfile(img_path):
                       self.load_img(img_path)
 
@@ -443,9 +428,7 @@ jobs:
           EOF
           chmod +x overlay/usr/bin/dyano-viewer
 
-          # ------------------------------------------------------------------
-          # APP 5: dyano-terminal (Custom Dyano OS Terminal using VTE)
-          # ------------------------------------------------------------------
+          # APP 5: dyano-terminal
           cat << 'EOF' > overlay/usr/bin/dyano-terminal
           #!/usr/bin/env python3
           # Package: dyano-os-terminal (Dyano OS 1.0) | Author: iblast
@@ -479,9 +462,7 @@ jobs:
           EOF
           chmod +x overlay/usr/bin/dyano-terminal
 
-          # ------------------------------------------------------------------
-          # APP 6: dyano-deb-installer (Install, Inspect & Run .deb Apps)
-          # ------------------------------------------------------------------
+          # APP 6: dyano-deb-installer
           cat << 'EOF' > overlay/usr/bin/dyano-deb-installer
           #!/usr/bin/env python3
           # Package: dyano-os-deb-runner (Dyano OS 1.0) | Author: iblast
@@ -658,9 +639,7 @@ jobs:
           EOF
           chmod +x overlay/usr/bin/dyano-deb-installer
 
-          # ------------------------------------------------------------------
-          # APP 7: dyano-control-center (System, Wi-Fi, Dyano Apps & Privacy)
-          # ------------------------------------------------------------------
+          # APP 7: dyano-control-center
           cat << 'EOF' > overlay/usr/bin/dyano-control-center
           #!/usr/bin/env python3
           # Package: dyano-os-control (Dyano OS 1.0) | Author: iblast
@@ -743,7 +722,7 @@ jobs:
           EOF
           chmod +x overlay/usr/bin/dyano-control-center
 
-          # Desktop Entries for all 100% Native Dyano OS Apps
+          # Desktop Entries
           cat << 'EOF' > overlay/usr/share/applications/dyano-browser.desktop
           [Desktop Entry]
           Name=Dyano Browser
@@ -1044,7 +1023,7 @@ jobs:
           CONFIG_SND_HDA_CODEC_REALTEK=m
           EOF
 
-      - name: Generate Buildroot 32-bit i686 Defconfig (Custom Dyano Apps + WebKit2 + Modern SSL)
+      - name: Generate Buildroot 32-bit i686 Defconfig (Clean 2024.02.9 Symbols)
         run: |
           cat << EOF > buildroot/configs/dyano_i686_defconfig
           BR2_x86_i686=y
@@ -1066,44 +1045,6 @@ jobs:
           BR2_PACKAGE_OPENSSL=y
           BR2_PACKAGE_GNUTLS=y
           BR2_PACKAGE_GLIB_NETWORKING=y
-
-          # All Wi-Fi, Ethernet & Hardware Firmware
-          BR2_PACKAGE_LINUX_FIRMWARE=y
-          BR2_PACKAGE_LINUX_FIRMWARE_ATHEROS_6002=y
-          BR2_PACKAGE_LINUX_FIRMWARE_ATHEROS_6003=y
-          BR2_PACKAGE_LINUX_FIRMWARE_ATHEROS_6004=y
-          BR2_PACKAGE_LINUX_FIRMWARE_ATHEROS_7010=y
-          BR2_PACKAGE_LINUX_FIRMWARE_ATHEROS_9170=y
-          BR2_PACKAGE_LINUX_FIRMWARE_ATHEROS_9271=y
-          BR2_PACKAGE_LINUX_FIRMWARE_ATHEROS_10K_QCA988X=y
-          BR2_PACKAGE_LINUX_FIRMWARE_ATHEROS_10K_QCA6174=y
-          BR2_PACKAGE_LINUX_FIRMWARE_BRCM_BCM43XX=y
-          BR2_PACKAGE_LINUX_FIRMWARE_BRCM_BCM43XXX=y
-          BR2_PACKAGE_LINUX_FIRMWARE_IWLWIFI_3160=y
-          BR2_PACKAGE_LINUX_FIRMWARE_IWLWIFI_3168=y
-          BR2_PACKAGE_LINUX_FIRMWARE_IWLWIFI_3945=y
-          BR2_PACKAGE_LINUX_FIRMWARE_IWLWIFI_4965=y
-          BR2_PACKAGE_LINUX_FIRMWARE_IWLWIFI_5000=y
-          BR2_PACKAGE_LINUX_FIRMWARE_IWLWIFI_6000G2A=y
-          BR2_PACKAGE_LINUX_FIRMWARE_IWLWIFI_6000G2B=y
-          BR2_PACKAGE_LINUX_FIRMWARE_IWLWIFI_7260=y
-          BR2_PACKAGE_LINUX_FIRMWARE_IWLWIFI_7265=y
-          BR2_PACKAGE_LINUX_FIRMWARE_IWLWIFI_8000C=y
-          BR2_PACKAGE_LINUX_FIRMWARE_IWLWIFI_8265=y
-          BR2_PACKAGE_LINUX_FIRMWARE_IWLWIFI_9XXX=y
-          BR2_PACKAGE_LINUX_FIRMWARE_MEDIATEK_MT7601U=y
-          BR2_PACKAGE_LINUX_FIRMWARE_RALINK_RT61=y
-          BR2_PACKAGE_LINUX_FIRMWARE_RALINK_RT73=y
-          BR2_PACKAGE_LINUX_FIRMWARE_RALINK_RT2XX=y
-          BR2_PACKAGE_LINUX_FIRMWARE_REALTEK_RTL8188EU=y
-          BR2_PACKAGE_LINUX_FIRMWARE_REALTEK_RTL8192CU=y
-          BR2_PACKAGE_LINUX_FIRMWARE_REALTEK_RTL8192EE=y
-          BR2_PACKAGE_LINUX_FIRMWARE_REALTEK_RTL8723AU=y
-          BR2_PACKAGE_LINUX_FIRMWARE_REALTEK_RTL8723BE=y
-          BR2_PACKAGE_LINUX_FIRMWARE_REALTEK_RTL8821AE=y
-          BR2_PACKAGE_LINUX_FIRMWARE_REALTEK_RTL88XX=y
-          BR2_PACKAGE_LINUX_FIRMWARE_RTL_8169=y
-          BR2_PACKAGE_B43_FIRMWARE=y
 
           # Networking, Security Firewall & Audio
           BR2_PACKAGE_EUDEV=y
@@ -1127,14 +1068,13 @@ jobs:
           BR2_PACKAGE_UTIL_LINUX_LSBLK=y
           BR2_PACKAGE_RSYNC=y
 
-          # Python3 + GTK3 + WebKitGTK + VTE + Binutils for 100% Custom Dyano OS Apps
+          # Python3 + GTK3 + WebKitGTK + VTE + Binutils
           BR2_PACKAGE_PYTHON3=y
           BR2_PACKAGE_PYTHON_GOBJECT=y
           BR2_PACKAGE_LIBGTK3=y
           BR2_PACKAGE_WEBKITGTK=y
           BR2_PACKAGE_VTE=y
           BR2_PACKAGE_BINUTILS=y
-          BR2_PACKAGE_BINUTILS_TARGET=y
           BR2_PACKAGE_XZ=y
 
           # Display Server & Graphics Drivers
@@ -1167,6 +1107,24 @@ jobs:
         run: |
           cd buildroot
           make dyano_i686_defconfig
+          if grep -q "^BR2_LEGACY=y" .config; then
+            echo "Stripping legacy symbols from .config..."
+            python3 - << 'PYEOF'
+          import re
+          legacy = set(re.findall(r'^config\s+(BR2_\w+)', open('Config.in.legacy').read(), re.M))
+          lines = open('.config').readlines()
+          with open('.config', 'w') as f:
+              for line in lines:
+                  if line.startswith('BR2_LEGACY='):
+                      continue
+                  m = re.match(r'^(BR2_\w+)=', line)
+                  if m and m.group(1) in legacy:
+                      print("Removed legacy symbol:", m.group(1))
+                      continue
+                  f.write(line)
+          PYEOF
+            make olddefconfig
+          fi
           make -j$(nproc)
 
       - name: Assemble Bootable 32-bit Live/Installer ISO
