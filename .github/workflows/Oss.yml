@@ -38,7 +38,7 @@ jobs:
           sudo apt-get install -y \
             build-essential bc bison flex libssl-dev libelf-dev \
             cpio unzip rsync wget curl git python3 file \
-            xorriso mtools dosfstools squashfs-tools \
+            xorriso mtools dosfstools squashfs-tools lz4 \
             grub-pc-bin grub-common syslinux isolinux
 
       - name: Download Pure Build Engine (Zero External Distro)
@@ -54,6 +54,9 @@ jobs:
             buildroot/dl
             ~/.buildroot-ccache
           key: dyano-os-i686-turbo-${{ inputs.buildroot_version }}-${{ inputs.kernel_version }}
+          restore-keys: |
+            dyano-os-i686-turbo-${{ inputs.buildroot_version }}-
+            dyano-os-i686-turbo-
 
       - name: Fetch Wallpaper, Papirus Icons, Modern SSL & Wi-Fi Firmware
         run: |
@@ -65,19 +68,22 @@ jobs:
           curl -fL "${{ env.WALLPAPER_URL }}" -o overlay/usr/share/backgrounds/dyano/wallpaper.png
 
           curl -fL "${{ env.ICONS_URL }}" -o papirus.tar.gz
-          tar -xzf papirus.tar.gz
-          cp papirus-icon-theme-*/Papirus-Dark/index.theme overlay/usr/share/icons/Papirus-Dark/
-          cp -r papirus-icon-theme-*/Papirus-Dark/24x24 overlay/usr/share/icons/Papirus-Dark/
-          cp -r papirus-icon-theme-*/Papirus-Dark/48x48 overlay/usr/share/icons/Papirus-Dark/
-          cp -r papirus-icon-theme-*/Papirus-Dark/symbolic overlay/usr/share/icons/Papirus-Dark/ 2>/dev/null || true
+          tar -xzf papirus.tar.gz \
+            "*/Papirus-Dark/index.theme" \
+            "*/Papirus-Dark/24x24" \
+            "*/Papirus-Dark/48x48" \
+            "*/Papirus-Dark/symbolic" 2>/dev/null || true
+          cp -r papirus-icon-theme-*/Papirus-Dark/* overlay/usr/share/icons/Papirus-Dark/ 2>/dev/null || true
           rm -rf papirus.tar.gz papirus-icon-theme-*
 
           curl -fL "${{ env.CA_BUNDLE_URL }}" -o overlay/etc/ssl/certs/ca-certificates.crt
           cp overlay/etc/ssl/certs/ca-certificates.crt overlay/etc/ssl/cert.pem
 
-          git clone --depth 1 https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git fw_tmp
-          cp -r fw_tmp/ath6k fw_tmp/ath9k* fw_tmp/ath10k fw_tmp/brcm fw_tmp/iwlwifi*.ucode fw_tmp/rtlwifi fw_tmp/rtw88 fw_tmp/rt2*.bin fw_tmp/rt73.bin fw_tmp/mt7601u.bin fw_tmp/rtl_nic overlay/lib/firmware/ 2>/dev/null || true
-          rm -rf fw_tmp
+          curl -fsSL "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/rt73.bin" -o overlay/lib/firmware/rt73.bin 2>/dev/null || true
+          curl -fsSL "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/mt7601u.bin" -o overlay/lib/firmware/mt7601u.bin 2>/dev/null || true
+          mkdir -p overlay/lib/firmware/brcm overlay/lib/firmware/rtlwifi
+          curl -fsSL "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/brcm/brcmfmac43455-sdio.bin" -o overlay/lib/firmware/brcm/brcmfmac43455-sdio.bin 2>/dev/null || true
+          curl -fsSL "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/rtlwifi/rtl8192cufw.bin" -o overlay/lib/firmware/rtlwifi/rtl8192cufw.bin 2>/dev/null || true
 
       - name: Create Pure Dyano OS Identity, Time Sync, Firewall & Privacy Policy (by iblast)
         run: |
@@ -191,7 +197,6 @@ jobs:
         run: |
           mkdir -p overlay/usr/bin overlay/usr/share/applications overlay/usr/share/mime/packages
 
-          # APP 1: dyano-browser
           cat << 'EOF' > overlay/usr/bin/dyano-browser
           #!/usr/bin/env python3
           # Package: dyano-os-browser (Dyano OS 1.0) | Author: iblast
@@ -288,7 +293,6 @@ jobs:
           EOF
           chmod +x overlay/usr/bin/dyano-browser
 
-          # APP 2: dyano-files
           cat << 'EOF' > overlay/usr/bin/dyano-files
           #!/usr/bin/env python3
           # Package: dyano-os-files (Dyano OS 1.0) | Author: iblast
@@ -362,7 +366,6 @@ jobs:
           EOF
           chmod +x overlay/usr/bin/dyano-files
 
-          # APP 3: dyano-editor
           cat << 'EOF' > overlay/usr/bin/dyano-editor
           #!/usr/bin/env python3
           # Package: dyano-os-editor (Dyano OS 1.0) | Author: iblast
@@ -421,7 +424,6 @@ jobs:
           EOF
           chmod +x overlay/usr/bin/dyano-editor
 
-          # APP 4: dyano-paint
           cat << 'EOF' > overlay/usr/bin/dyano-paint
           #!/usr/bin/env python3
           # Package: dyano-os-paint (Dyano OS 1.0) | Author: iblast
@@ -518,7 +520,6 @@ jobs:
           EOF
           chmod +x overlay/usr/bin/dyano-paint
 
-          # APP 5: dyano-viewer
           cat << 'EOF' > overlay/usr/bin/dyano-viewer
           #!/usr/bin/env python3
           # Package: dyano-os-viewer (Dyano OS 1.0) | Author: iblast
@@ -564,7 +565,6 @@ jobs:
           EOF
           chmod +x overlay/usr/bin/dyano-viewer
 
-          # APP 6: dyano-video
           cat << 'EOF' > overlay/usr/bin/dyano-video
           #!/usr/bin/env python3
           # Package: dyano-os-video (Dyano OS 1.0) | Author: iblast
@@ -613,7 +613,6 @@ jobs:
           EOF
           chmod +x overlay/usr/bin/dyano-video
 
-          # APP 7: dyano-terminal
           cat << 'EOF' > overlay/usr/bin/dyano-terminal
           #!/usr/bin/env python3
           # Package: dyano-os-terminal (Dyano OS 1.0) | Author: iblast
@@ -665,7 +664,6 @@ jobs:
           EOF
           chmod +x overlay/usr/bin/dyano-terminal
 
-          # APP 8: dyano-deb-installer (Supports .dy & .deb via pure Python ar extractor)
           cat << 'EOF' > overlay/usr/bin/dyano-deb-installer
           #!/usr/bin/env python3
           # Package: dyano-os-pkg-installer (Dyano OS 1.0) | Author: iblast
@@ -788,7 +786,6 @@ jobs:
           EOF
           chmod +x overlay/usr/bin/dyano-deb-installer
 
-          # APP 9: dyano-control-center
           cat << 'EOF' > overlay/usr/bin/dyano-control-center
           #!/usr/bin/env python3
           # Package: dyano-os-control (Dyano OS 1.0) | Author: iblast
@@ -806,7 +803,6 @@ jobs:
                   nb = ttk.Notebook(self)
                   nb.pack(fill=tk.BOTH, expand=True, padx=6, pady=6)
 
-                  # Tab 1: System
                   t1 = tk.Frame(nb, bg="#1e2430")
                   nb.add(t1, text="System Info")
                   info = (
@@ -818,7 +814,6 @@ jobs:
                   )
                   tk.Label(t1, text=info, justify=tk.LEFT, bg="#1e2430", fg="#eceff4", font=("DejaVu Sans", 11)).pack(anchor="w", padx=16, pady=16)
 
-                  # Tab 2: Time & Date
                   t2 = tk.Frame(nb, bg="#1e2430")
                   nb.add(t2, text="Time & Date")
                   self.time_lbl = tk.Label(t2, text="", bg="#1e2430", fg="#88c0d0", font=("DejaVu Sans", 12))
@@ -826,7 +821,6 @@ jobs:
                   tk.Button(t2, text="Sync Time Now (NTP)", command=self.sync_time, bg="#5e81ac", fg="#eceff4", relief=tk.FLAT, padx=12, pady=6).pack()
                   self.update_time()
 
-                  # Tab 3: Wi-Fi
                   t3 = tk.Frame(nb, bg="#1e2430")
                   nb.add(t3, text="Wi-Fi & Drivers")
                   tk.Button(t3, text="Scan Wi-Fi Networks", command=self.scan_wifi, bg="#5e81ac", fg="#eceff4", relief=tk.FLAT).pack(pady=6)
@@ -834,7 +828,6 @@ jobs:
                   self.wifi_list.pack(fill=tk.BOTH, expand=True, padx=10, pady=4)
                   tk.Button(t3, text="Connect Selected Wi-Fi", command=self.connect_wifi, bg="#a3be8c", fg="#1e2430", relief=tk.FLAT).pack(pady=6)
 
-                  # Tab 4: Packages
                   t4 = tk.Frame(nb, bg="#1e2430")
                   nb.add(t4, text="Dyano Packages")
                   pkg_txt = scrolledtext.ScrolledText(t4, bg="#161b26", fg="#eceff4")
@@ -846,7 +839,6 @@ jobs:
                   except Exception:
                       pass
 
-                  # Tab 5: Privacy
                   t5 = tk.Frame(nb, bg="#1e2430")
                   nb.add(t5, text="Privacy & Security")
                   priv = scrolledtext.ScrolledText(t5, wrap=tk.WORD, bg="#161b26", fg="#eceff4")
@@ -889,7 +881,6 @@ jobs:
           EOF
           chmod +x overlay/usr/bin/dyano-control-center
 
-          # Desktop shortcuts
           for app_info in \
             "dyano-browser|Dyano Browser|web-browser|Network;WebBrowser;" \
             "dyano-files|Dyano Files|system-file-manager|System;FileManager;" \
@@ -1094,7 +1085,7 @@ jobs:
           CONFIG_NLS_CODEPAGE_437=y
           CONFIG_NLS_ISO8859_1=y
           CONFIG_SQUASHFS=y
-          CONFIG_SQUASHFS_XZ=y
+          CONFIG_SQUASHFS_LZ4=y
           CONFIG_USB_SUPPORT=y
           CONFIG_USB=y
           CONFIG_USB_XHCI_HCD=y
@@ -1137,54 +1128,17 @@ jobs:
           CONFIG_MAC80211=m
           CONFIG_RFKILL=m
           CONFIG_ATH_COMMON=m
-          CONFIG_ATH5K=m
-          CONFIG_ATH9K=m
           CONFIG_ATH9K_HTC=m
-          CONFIG_ATH10K=m
-          CONFIG_ATH10K_PCI=m
-          CONFIG_IWLWIFI=m
-          CONFIG_IWLDVM=m
-          CONFIG_IWLMVM=m
-          CONFIG_IWL3945=m
-          CONFIG_IWL4965=m
-          CONFIG_B43=m
-          CONFIG_BRCMSMAC=m
           CONFIG_BRCMFMAC=m
-          CONFIG_BRCMFMAC_PCI=y
           CONFIG_BRCMFMAC_USB=y
           CONFIG_RTL_CARDS=m
-          CONFIG_RTL8180=m
-          CONFIG_RTL8187=m
-          CONFIG_RTL8192CE=m
-          CONFIG_RTL8192SE=m
-          CONFIG_RTL8192DE=m
-          CONFIG_RTL8723AE=m
-          CONFIG_RTL8723BE=m
-          CONFIG_RTL8188EE=m
-          CONFIG_RTL8192EE=m
-          CONFIG_RTL8821AE=m
           CONFIG_RTL8192CU=m
           CONFIG_RTL8XXXU=m
-          CONFIG_RTW88=m
-          CONFIG_RTW88_8821CE=m
-          CONFIG_RTW88_8822BE=m
-          CONFIG_RTW88_8822CE=m
           CONFIG_RT2X00=m
-          CONFIG_RT2400PCI=m
-          CONFIG_RT2500PCI=m
-          CONFIG_RT61PCI=m
-          CONFIG_RT2800PCI=m
-          CONFIG_RT2500USB=m
           CONFIG_RT73USB=m
-          CONFIG_RT2800USB=m
           CONFIG_MT7601U=m
           CONFIG_R8169=m
           CONFIG_E1000=m
-          CONFIG_E1000E=m
-          CONFIG_ATL1=m
-          CONFIG_ATL1E=m
-          CONFIG_ATL1C=m
-          CONFIG_TIGON3=m
           CONFIG_DRM=y
           CONFIG_DRM_I915=y
           CONFIG_SND_HDA_INTEL=m
@@ -1260,7 +1214,7 @@ jobs:
           BR2_PACKAGE_SUDO=y
 
           BR2_TARGET_ROOTFS_SQUASHFS=y
-          BR2_TARGET_ROOTFS_SQUASHFS4_XZ=y
+          BR2_TARGET_ROOTFS_SQUASHFS4_LZ4=y
           EOF
 
           if [ -n "$BOOTLIN_SYM" ]; then
