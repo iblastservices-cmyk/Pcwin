@@ -1,4 +1,4 @@
-name: Build Dyano OS 1.0 (Full Custom System + QCOW2)
+name: Build Dyano OS 1.0 (Live ISO for Emulator & Real PC)
 
 on:
   workflow_dispatch:
@@ -11,10 +11,6 @@ on:
         description: 'Alpine Minirootfs Version (for x86 base)'
         required: false
         default: '3.20.3'
-      qcow2_size_gb:
-        description: 'Virtual QCOW2 Disk Size in GB'
-        required: false
-        default: '4'
 
 env:
   OS_NAME: "Dyano OS"
@@ -22,22 +18,21 @@ env:
   OS_VERSION: "1.0"
   OS_CREATOR: "iblast"
   ARCH: "x86"
-  ISO_NAME: "dyano-os-1.0-x86.iso"
-  QCOW2_NAME: "dyano-os-1.0-x86.qcow2"
+  ISO_NAME: "dyano-os-1.0-x86-live.iso"
   WALLPAPER_URL: "https://raw.githubusercontent.com/vinceliuice/WhiteSur-wallpapers/main/Wallpaper-nord/Mojave-nord-dark.png"
   ICONS_URL: "https://github.com/PapirusDevelopmentTeam/papirus-icon-theme/archive/refs/tags/20260801.tar.gz"
   CA_BUNDLE_URL: "https://curl.se/ca/cacert.pem"
 
 jobs:
-  build-dyano-os:
-    name: Build Dyano OS 1.0 ISO & QCOW2
+  build-dyano-os-live-iso:
+    name: Build Dyano OS 1.0 Live ISO
     runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install host build, rootfs & QEMU tools
+      - name: Install host build, initramfs & ISO tools
         run: |
           set -euo pipefail
           sudo apt-get update
@@ -45,19 +40,18 @@ jobs:
             build-essential bc bison flex libssl-dev libelf-dev \
             cpio unzip rsync wget curl git python3 file \
             xorriso mtools dosfstools squashfs-tools lz4 ccache \
-            grub-pc-bin grub-common syslinux isolinux \
-            qemu-utils parted e2fsprogs
+            grub-pc-bin grub-common syslinux isolinux
 
-      - name: Cache Kernel, Rootfs & Host Downloads
+      - name: Cache Kernel, Rootfs & Downloads
         uses: actions/cache@v4
         with:
           path: |
             ~/.cache/dyano-dl
             ~/.ccache
-          key: dyano-os-full-${{ inputs.kernel_version }}-${{ inputs.alpine_version }}
+          key: dyano-os-live-iso-${{ inputs.kernel_version }}-${{ inputs.alpine_version }}
           restore-keys: |
-            dyano-os-full-${{ inputs.kernel_version }}-
-            dyano-os-full-
+            dyano-os-live-iso-${{ inputs.kernel_version }}-
+            dyano-os-live-iso-
 
       - name: Fetch Wallpaper, Papirus Icons, Modern SSL & Wi-Fi Firmware
         run: |
@@ -105,14 +99,14 @@ jobs:
             fi
           done
 
-      - name: Create Dyano OS Custom Identity, Init, Firewall & Privacy Policy (by iblast)
+      - name: Create Dyano OS Custom Identity, Live Init, Firewall & Privacy Policy (by iblast)
         run: |
           set -euo pipefail
           mkdir -p overlay/etc/default overlay/etc/init.d overlay/usr/share/dyano-os overlay/var/lib/dyano-deb overlay/sbin
 
           cat << 'EOF' > overlay/etc/os-release
           NAME="Dyano OS"
-          PRETTY_NAME="Dyano OS 1.0 (Custom System by iblast)"
+          PRETTY_NAME="Dyano OS 1.0 Live (Custom System by iblast)"
           ID=dyano
           VERSION="1.0"
           VERSION_ID="1.0"
@@ -121,7 +115,7 @@ jobs:
           EOF
 
           cat << 'EOF' > overlay/etc/issue
-          Welcome to Dyano OS 1.0 (Custom System) - Created by iblast
+          Welcome to Dyano OS 1.0 Live (Emulator & Real PC) - Created by iblast
           \n \l
           EOF
 
@@ -143,7 +137,7 @@ jobs:
             "version": "1.0",
             "maintainer": "iblast",
             "architecture": "x86",
-            "system_type": "Custom Dyano OS Stack",
+            "system_type": "Custom Dyano OS Live Stack",
             "native_packages": [
               {"name": "dyano-browser", "pkg": "dyano-os-browser", "version": "1.0", "author": "iblast"},
               {"name": "dyano-files", "pkg": "dyano-os-files", "version": "1.0", "author": "iblast"},
@@ -162,7 +156,7 @@ jobs:
           cat << 'EOF' > overlay/usr/share/dyano-os/PRIVACY_AND_SECURITY.md
           # Dyano OS 1.0 - Privacy & Security Policy
           **Maintainer & Creator:** iblast
-          **System:** Dyano OS 1.0 (Custom System)
+          **System:** Dyano OS 1.0 Live (Custom System)
 
           ## 1. Zero Telemetry
           - All native `dyano-os` utilities operate locally with zero third-party telemetry.
@@ -213,13 +207,45 @@ jobs:
           mount -t proc proc /proc 2>/dev/null || true
           mount -t sysfs sysfs /sys 2>/dev/null || true
           mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
-          mkdir -p /dev/pts /tmp /run
+          mkdir -p /dev/pts /tmp /run /mnt/live_media /mnt/live_root
           mount -t devpts devpts /dev/pts 2>/dev/null || true
           hostname -F /etc/hostname 2>/dev/null || true
+
+          # Load storage & ISO filesystem modules if available
+          for mod in loop isofs squashfs lz4 sr_mod sd_mod usb_storage ehci_hcd ehci_pci xhci_hcd xhci_pci uhci_hcd; do
+            modprobe "$mod" 2>/dev/null || true
+          done
+          sleep 1
+
+          SQ_FOUND=""
+          for dev in /dev/sr0 /dev/sr1 /dev/cdrom /dev/sdb1 /dev/sdb /dev/sdc1 /dev/sdc /dev/vda1 /dev/vda /dev/hda /dev/hdb; do
+            if [ -b "$dev" ]; then
+              if mount -o ro "$dev" /mnt/live_media 2>/dev/null; then
+                if [ -f /mnt/live_media/live/filesystem.squashfs ]; then
+                  SQ_FOUND="/mnt/live_media/live/filesystem.squashfs"
+                  break
+                fi
+                umount /mnt/live_media 2>/dev/null || true
+              fi
+            fi
+          done
+
+          if [ -n "$SQ_FOUND" ] && command -v unsquashfs >/dev/null 2>&1; then
+            mount -t tmpfs -o size=75% tmpfs /mnt/live_root 2>/dev/null || true
+            unsquashfs -f -d /mnt/live_root "$SQ_FOUND" >/dev/null 2>&1 || true
+            if [ -x /mnt/live_root/bin/sh ]; then
+              mount --move /proc /mnt/live_root/proc 2>/dev/null || true
+              mount --move /sys /mnt/live_root/sys 2>/dev/null || true
+              mount --move /dev /mnt/live_root/dev 2>/dev/null || true
+              cd /mnt/live_root
+              exec chroot . /bin/sh
+            fi
+          fi
+
           for s in /etc/init.d/S*; do
             [ -x "$s" ] && "$s" start || true
           done
-          echo "Dyano OS 1.0 (Custom System by iblast) ready."
+          echo "Dyano OS 1.0 Live (by iblast) ready."
           exec /bin/sh
           EOF
           chmod +x overlay/sbin/dyano-init
@@ -227,7 +253,7 @@ jobs:
           cat << 'EOF' > overlay/etc/default/grub
           GRUB_DEFAULT=0
           GRUB_TIMEOUT=5
-          GRUB_DISTRIBUTOR="Dyano OS 1.0"
+          GRUB_DISTRIBUTOR="Dyano OS 1.0 Live"
           GRUB_CMDLINE_LINUX_DEFAULT="quiet splash"
           GRUB_DISABLE_OS_PROBER=false
           EOF
@@ -831,7 +857,7 @@ jobs:
                   t1 = tk.Frame(nb, bg="#1e2430")
                   nb.add(t1, text="System Info")
                   info = (
-                      "OS: Dyano OS 1.0 (Custom System)\n"
+                      "OS: Dyano OS 1.0 Live (Custom System)\n"
                       "Creator / Maintainer: iblast\n"
                       f"Kernel: {os.uname().release}\n"
                   )
@@ -1053,11 +1079,11 @@ jobs:
           EOF
           chmod +x overlay/etc/skel/Desktop/*.desktop
 
-      - name: Build Custom Kernel & Verified RootFS Image
+      - name: Build Custom Kernel & Verified Live RootFS Image
         run: |
           set -euo pipefail
-          rm -rf kernel-src rootfs-build iso_root
-          mkdir -p ~/.cache/dyano-dl kernel-src rootfs-build
+          rm -rf kernel-src rootfs-build initramfs-build iso_root
+          mkdir -p ~/.cache/dyano-dl kernel-src rootfs-build initramfs-build
 
           cat << 'EOF' > kernel-dyano-fast.config
           CONFIG_X86_32=y
@@ -1187,27 +1213,64 @@ jobs:
             rsync -a projects/ rootfs-build/opt/dyano-projects/
           fi
 
-          ln -sf /sbin/dyano-init rootfs-build/init
-
           rm -rf rootfs-build/usr/share/doc rootfs-build/usr/share/man
           test -s bzImage
           mksquashfs rootfs-build filesystem.squashfs -comp lz4 -noappend
           test -s filesystem.squashfs
 
-      - name: Assemble & Verify Bootable Dyano OS 1.0 ISO
+          # Build minimal initramfs cpio archive so GRUB boots reliably on both emulators and real PCs
+          mkdir -p initramfs-build/bin initramfs-build/sbin initramfs-build/proc initramfs-build/sys initramfs-build/dev initramfs-build/mnt/live_media initramfs-build/mnt/live_root
+          cp rootfs-build/bin/busybox initramfs-build/bin/busybox 2>/dev/null || cp /bin/busybox initramfs-build/bin/busybox
+          for cmd in sh mount umount mkdir sleep modprobe chroot switch_root ls cat echo mknod; do
+            ln -sf /bin/busybox "initramfs-build/bin/$cmd"
+          done
+          cat << 'EOF' > initramfs-build/init
+          #!/bin/sh
+          mount -t proc proc /proc
+          mount -t sysfs sysfs /sys
+          mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
+          for mod in loop isofs squashfs lz4 sr_mod sd_mod usb_storage ehci_hcd ehci_pci xhci_hcd xhci_pci uhci_hcd; do
+            modprobe "$mod" 2>/dev/null || true
+          done
+          sleep 1
+          for dev in /dev/sr0 /dev/sr1 /dev/cdrom /dev/sdb1 /dev/sdb /dev/sdc1 /dev/sdc /dev/vda1 /dev/vda /dev/hda /dev/hdb; do
+            if [ -b "$dev" ]; then
+              if mount -o ro "$dev" /mnt/live_media 2>/dev/null; then
+                if [ -f /mnt/live_media/live/filesystem.squashfs ]; then
+                  mount -t tmpfs -o size=75% tmpfs /mnt/live_root
+                  mount -o loop /mnt/live_media/live/filesystem.squashfs /mnt/live_root 2>/dev/null || true
+                  if [ -x /mnt/live_root/sbin/dyano-init ]; then
+                    mount --move /proc /mnt/live_root/proc 2>/dev/null || true
+                    mount --move /sys /mnt/live_root/sys 2>/dev/null || true
+                    mount --move /dev /mnt/live_root/dev 2>/dev/null || true
+                    exec switch_root /mnt/live_root /sbin/dyano-init
+                  fi
+                fi
+                umount /mnt/live_media 2>/dev/null || true
+              fi
+            fi
+          done
+          exec /bin/sh
+          EOF
+          chmod +x initramfs-build/init
+          (cd initramfs-build && find . -print0 | cpio --null -ov --format=newc | gzip -9 > ../dyano-initrd.img)
+          test -s dyano-initrd.img
+
+      - name: Assemble & Verify Bootable Live ISO (Emulator + Real PC)
         run: |
           set -euo pipefail
           mkdir -p iso_root/boot/grub iso_root/live
           cp bzImage iso_root/boot/vmlinuz
+          cp dyano-initrd.img iso_root/boot/dyano-initrd.img
           cp filesystem.squashfs iso_root/live/filesystem.squashfs
 
           cat << 'EOF' > iso_root/boot/grub/grub.cfg
           set default=0
           set timeout=5
 
-          menuentry "Dyano OS 1.0 (Custom System by iblast)" {
-              linux /boot/vmlinuz root=/dev/ram0 rdinit=/sbin/dyano-init quiet splash
-              initrd /live/filesystem.squashfs
+          menuentry "Dyano OS 1.0 Live (Emulator & Real PC by iblast)" {
+              linux /boot/vmlinuz root=/dev/ram0 rdinit=/init quiet splash
+              initrd /boot/dyano-initrd.img
           }
           EOF
 
@@ -1215,73 +1278,9 @@ jobs:
           test -s "${{ env.ISO_NAME }}"
           file "${{ env.ISO_NAME }}"
 
-      - name: Build Bootable Dyano OS 1.0 QCOW2 Emulator Image
-        run: |
-          set -euo pipefail
-          rm -f dyano-os-1.0-x86.raw "${{ env.QCOW2_NAME }}"
-          truncate -s "${{ inputs.qcow2_size_gb }}G" dyano-os-1.0-x86.raw
-          parted -s dyano-os-1.0-x86.raw mklabel msdos mkpart primary ext4 1MiB 100% set 1 boot on
-
-          LOOP_DEV=$(sudo losetup --find --partscan --show dyano-os-1.0-x86.raw)
-          PART_DEV="${LOOP_DEV}p1"
-          sudo mkfs.ext4 -F -L DYANO_OS "$PART_DEV"
-
-          sudo mkdir -p /mnt/dyano_qcow /mnt/dyano_iso /mnt/dyano_sq
-          sudo mount "$PART_DEV" /mnt/dyano_qcow
-          sudo mount -o loop "${{ env.ISO_NAME }}" /mnt/dyano_iso
-          sudo mount -o loop /mnt/dyano_iso/live/filesystem.squashfs /mnt/dyano_sq
-
-          sudo rsync -aAX /mnt/dyano_sq/ /mnt/dyano_qcow/
-          sudo mkdir -p /mnt/dyano_qcow/boot/grub
-          sudo cp /mnt/dyano_iso/boot/vmlinuz /mnt/dyano_qcow/boot/vmlinuz
-          sudo mkdir -p /mnt/dyano_qcow/live
-          sudo cp /mnt/dyano_iso/live/filesystem.squashfs /mnt/dyano_qcow/live/filesystem.squashfs
-
-          for d in dev proc sys tmp run; do
-            sudo mkdir -p "/mnt/dyano_qcow/$d"
-          done
-
-          UUID=$(sudo blkid -s UUID -o value "$PART_DEV")
-          sudo tee /mnt/dyano_qcow/etc/fstab >/dev/null << EOF
-          UUID=${UUID}  /  ext4  defaults,noatime  0  1
-          proc  /proc  proc  defaults  0  0
-          sysfs  /sys  sysfs  defaults  0  0
-          tmpfs  /tmp  tmpfs  defaults  0  0
-          EOF
-
-          sudo tee /mnt/dyano_qcow/boot/grub/grub.cfg >/dev/null << EOF
-          set default=0
-          set timeout=3
-
-          menuentry "Dyano OS 1.0 (QCOW2 Emulator Image by iblast)" {
-              linux /boot/vmlinuz root=/dev/ram0 rdinit=/sbin/dyano-init quiet splash
-              initrd /live/filesystem.squashfs
-          }
-          EOF
-
-          for d in dev proc sys; do
-            sudo mount --bind "/$d" "/mnt/dyano_qcow/$d"
-          done
-          sudo chroot /mnt/dyano_qcow grub-install --target=i386-pc "$LOOP_DEV"
-          for d in sys proc dev; do
-            sudo umount "/mnt/dyano_qcow/$d"
-          done
-
-          sudo umount /mnt/dyano_sq
-          sudo umount /mnt/dyano_iso
-          sudo umount /mnt/dyano_qcow
-          sudo losetup -d "$LOOP_DEV"
-
-          qemu-img convert -f raw -O qcow2 -c dyano-os-1.0-x86.raw "${{ env.QCOW2_NAME }}"
-          rm -f dyano-os-1.0-x86.raw
-          test -s "${{ env.QCOW2_NAME }}"
-          qemu-img info "${{ env.QCOW2_NAME }}"
-
-      - name: Upload Dyano OS 1.0 ISO & QCOW2 Artifacts
+      - name: Upload Dyano OS 1.0 Live ISO Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: dyano-os-1.0-x86-build
-          path: |
-            ${{ env.ISO_NAME }}
-            ${{ env.QCOW2_NAME }}
+          name: dyano-os-1.0-x86-live-iso
+          path: ${{ env.ISO_NAME }}
           retention-days: 30
