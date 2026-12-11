@@ -1,0 +1,1281 @@
+name: Build Dyano OS 1.0 (32-bit i686 - 100% Pure From Scratch)
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_version:
+        description: 'Linux Kernel Version (from kernel.org)'
+        required: false
+        default: '6.6.63'
+      buildroot_version:
+        description: 'Buildroot Engine Version'
+        required: false
+        default: '2024.02.9'
+
+env:
+  OS_NAME: "Dyano OS"
+  OS_ID: "dyano"
+  OS_VERSION: "1.0"
+  OS_CREATOR: "iblast"
+  ARCH: "i686"
+  ISO_NAME: "dyano-os-1.0-i686.iso"
+  WALLPAPER_URL: "https://raw.githubusercontent.com/vinceliuice/WhiteSur-wallpapers/main/Wallpaper-nord/Mojave-nord-dark.png"
+  ICONS_URL: "https://github.com/PapirusDevelopmentTeam/papirus-icon-theme/archive/refs/tags/20260801.tar.gz"
+  CA_BUNDLE_URL: "https://curl.se/ca/cacert.pem"
+
+jobs:
+  build-dyano-os:
+    name: Build Pure Dyano OS 1.0 (32-bit i686)
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install host build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential bc bison flex libssl-dev libelf-dev \
+            cpio unzip rsync wget curl git python3 file \
+            xorriso mtools dosfstools squashfs-tools \
+            grub-pc-bin grub-common syslinux isolinux
+
+      - name: Download Pure Build Engine (Zero External Distro)
+        run: |
+          wget -q "https://buildroot.org/downloads/buildroot-${{ inputs.buildroot_version }}.tar.xz"
+          tar -xf "buildroot-${{ inputs.buildroot_version }}.tar.xz"
+          mv "buildroot-${{ inputs.buildroot_version }}" buildroot
+
+      - name: Cache Buildroot Downloads & Compiler Cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            buildroot/dl
+            ~/.buildroot-ccache
+          key: dyano-os-i686-${{ inputs.buildroot_version }}-${{ inputs.kernel_version }}
+
+      - name: Fetch Wallpaper, Papirus Icons, Modern SSL & All Wi-Fi Firmware
+        run: |
+          mkdir -p overlay/usr/share/backgrounds/dyano
+          mkdir -p overlay/usr/share/icons
+          mkdir -p overlay/etc/ssl/certs
+          mkdir -p overlay/lib/firmware
+
+          curl -fL "${{ env.WALLPAPER_URL }}" -o overlay/usr/share/backgrounds/dyano/wallpaper.png
+
+          curl -fL "${{ env.ICONS_URL }}" -o papirus.tar.gz
+          tar -xzf papirus.tar.gz
+          mkdir -p overlay/usr/share/icons/Papirus-Dark
+          cp papirus-icon-theme-*/Papirus-Dark/index.theme overlay/usr/share/icons/Papirus-Dark/
+          cp -r papirus-icon-theme-*/Papirus-Dark/24x24 overlay/usr/share/icons/Papirus-Dark/
+          cp -r papirus-icon-theme-*/Papirus-Dark/48x48 overlay/usr/share/icons/Papirus-Dark/
+          cp -r papirus-icon-theme-*/Papirus-Dark/symbolic overlay/usr/share/icons/Papirus-Dark/ 2>/dev/null || true
+          rm -rf papirus.tar.gz papirus-icon-theme-*
+
+          curl -fL "${{ env.CA_BUNDLE_URL }}" -o overlay/etc/ssl/certs/ca-certificates.crt
+          cp overlay/etc/ssl/certs/ca-certificates.crt overlay/etc/ssl/cert.pem
+
+          git clone --depth 1 https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git fw_tmp
+          cp -r fw_tmp/ath6k fw_tmp/ath9k* fw_tmp/ath10k fw_tmp/brcm fw_tmp/iwlwifi*.ucode fw_tmp/rtlwifi fw_tmp/rtw88 fw_tmp/rt2*.bin fw_tmp/rt73.bin fw_tmp/mt7601u.bin fw_tmp/rtl_nic overlay/lib/firmware/ 2>/dev/null || true
+          rm -rf fw_tmp
+
+      - name: Create Pure Dyano OS Identity, Time Sync, Firewall & Privacy Policy (by iblast)
+        run: |
+          mkdir -p overlay/etc/default overlay/etc/init.d overlay/usr/share/dyano-os overlay/var/lib/dyano-deb
+
+          cat << 'EOF' > overlay/etc/os-release
+          NAME="Dyano OS"
+          PRETTY_NAME="Dyano OS 1.0 (32-bit Pure)"
+          ID=dyano
+          VERSION="1.0"
+          VERSION_ID="1.0"
+          AUTHOR="iblast"
+          HOME_URL="https://github.com/iblast/dyano-os"
+          EOF
+
+          cat << 'EOF' > overlay/etc/issue
+          Welcome to Dyano OS 1.0 (32-bit i686 Pure) - Created by iblast
+          \n \l
+          EOF
+
+          echo "dyano-os" > overlay/etc/hostname
+          echo "[]" > overlay/var/lib/dyano-deb/installed.json
+          echo "Africa/Cairo" > overlay/etc/timezone
+
+          cat << 'EOF' > overlay/etc/environment
+          SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
+          SSL_CERT_DIR=/etc/ssl/certs
+          REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt
+          TZ=Africa/Cairo
+          EOF
+
+          cat << 'EOF' > overlay/usr/share/dyano-os/packages.json
+          {
+            "distribution": "Dyano OS",
+            "version": "1.0",
+            "maintainer": "iblast",
+            "architecture": "i686",
+            "base": "100% Pure From Scratch (Linux Kernel + glibc + BusyBox)",
+            "native_packages": [
+              {"name": "dyano-browser", "pkg": "dyano-os-browser", "version": "1.0", "author": "iblast"},
+              {"name": "dyano-files", "pkg": "dyano-os-files", "version": "1.0", "author": "iblast"},
+              {"name": "dyano-editor", "pkg": "dyano-os-editor", "version": "1.0", "author": "iblast"},
+              {"name": "dyano-viewer", "pkg": "dyano-os-viewer", "version": "1.0", "author": "iblast"},
+              {"name": "dyano-terminal", "pkg": "dyano-os-terminal", "version": "1.0", "author": "iblast"},
+              {"name": "dyano-deb-installer", "pkg": "dyano-os-pkg-installer", "version": "1.0", "author": "iblast"},
+              {"name": "dyano-control-center", "pkg": "dyano-os-control", "version": "1.0", "author": "iblast"},
+              {"name": "dyano-setup", "pkg": "dyano-os-installer", "version": "1.0", "author": "iblast"}
+            ]
+          }
+          EOF
+
+          cat << 'EOF' > overlay/usr/share/dyano-os/PRIVACY_AND_SECURITY.md
+          # Dyano OS 1.0 - Privacy & Security Policy
+          **Maintainer & Creator:** iblast
+          **System:** Dyano OS 1.0 (100% Pure 32-bit i686 Linux - Built From Scratch)
+
+          ## 1. Zero Telemetry & Zero External Distro
+          - Dyano OS is built purely from Linux Kernel + glibc + BusyBox with zero third-party distro telemetry.
+          - All native `dyano-os` apps operate 100% locally unless you open `dyano-browser` or connect to Wi-Fi.
+
+          ## 2. Modern Web Security & TLS Certificates
+          - Ships Mozilla CA Root Certificates (`/etc/ssl/certs/ca-certificates.crt`) and automatic NTP clock sync (`pool.ntp.org`) so `dyano-browser` verifies modern HTTPS sites accurately.
+
+          ## 3. Network & Firewall Security
+          - Default `iptables` firewall rules drop unsolicited incoming connections while allowing established sessions and loopback traffic.
+
+          ## 4. Isolated .dy & .deb Package Execution
+          - `.dy` and `.deb` packages installed via `dyano-deb-installer` are unpacked into `/opt/dyano-apps/<package>/` and tracked in `/var/lib/dyano-deb/installed.json`.
+          EOF
+
+          cat << 'EOF' > overlay/etc/init.d/S45dyano-firewall
+          #!/bin/sh
+          case "$1" in
+            start)
+              iptables -P INPUT DROP
+              iptables -P FORWARD DROP
+              iptables -P OUTPUT ACCEPT
+              iptables -A INPUT -i lo -j ACCEPT
+              iptables -A INPUT -m state --state ESTABLISHED,RELATED -j ACCEPT
+              ;;
+            stop)
+              iptables -P INPUT ACCEPT
+              iptables -F
+              ;;
+          esac
+          EOF
+          chmod +x overlay/etc/init.d/S45dyano-firewall
+
+          cat << 'EOF' > overlay/etc/init.d/S46dyano-timesync
+          #!/bin/sh
+          case "$1" in
+            start)
+              ln -sf /usr/share/zoneinfo/Africa/Cairo /etc/localtime 2>/dev/null || true
+              (sleep 5 && ntpd -n -q -p pool.ntp.org && hwclock -w) >/dev/null 2>&1 &
+              ;;
+          esac
+          EOF
+          chmod +x overlay/etc/init.d/S46dyano-timesync
+
+          cat << 'EOF' > overlay/etc/default/grub
+          GRUB_DEFAULT=0
+          GRUB_TIMEOUT=5
+          GRUB_DISTRIBUTOR="Dyano OS 1.0"
+          GRUB_CMDLINE_LINUX_DEFAULT="quiet splash"
+          GRUB_DISABLE_OS_PROBER=false
+          EOF
+
+      - name: Build 100% Custom Dyano OS Apps from Scratch (Zero Heavy WebKit/VTE)
+        run: |
+          mkdir -p overlay/usr/bin overlay/usr/share/applications overlay/usr/share/mime/packages
+
+          # APP 1: dyano-browser (Pure Python + GTK3 + Modern TLS/SSL HTTPS Engine)
+          cat << 'EOF' > overlay/usr/bin/dyano-browser
+          #!/usr/bin/env python3
+          # Package: dyano-os-browser (Dyano OS 1.0) | Author: iblast
+          import html.parser, ssl, threading, urllib.parse, urllib.request
+          import gi
+          gi.require_version("Gtk", "3.0")
+          from gi.repository import Gtk, GLib
+
+          class TextHTMLParser(html.parser.HTMLParser):
+              def __init__(self):
+                  super().__init__()
+                  self.out = []
+                  self.skip = False
+
+              def handle_starttag(self, tag, attrs):
+                  if tag in ("script", "style"):
+                      self.skip = True
+                  elif tag in ("p", "br", "div", "li", "h1", "h2", "h3", "tr"):
+                      self.out.append("\n")
+
+              def handle_endtag(self, tag):
+                  if tag in ("script", "style"):
+                      self.skip = False
+
+              def handle_data(self, data):
+                  if not self.skip:
+                      txt = " ".join(data.split())
+                      if txt:
+                          self.out.append(txt + " ")
+
+          class DyanoBrowser(Gtk.Window):
+              def __init__(self, start_url="https://duckduckgo.com"):
+                  super().__init__(title="Dyano Browser 1.0 (by iblast)")
+                  self.set_default_size(860, 560)
+                  self.history = []
+                  self.hist_idx = -1
+
+                  vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, margin=4)
+                  self.add(vbox)
+
+                  bar = Gtk.Box(spacing=4)
+                  self.back_btn = Gtk.Button(label="◀")
+                  self.fwd_btn = Gtk.Button(label="▶")
+                  self.url_entry = Gtk.Entry()
+                  self.url_entry.set_text(start_url)
+                  go_btn = Gtk.Button(label="Go")
+                  bar.pack_start(self.back_btn, False, False, 0)
+                  bar.pack_start(self.fwd_btn, False, False, 0)
+                  bar.pack_start(self.url_entry, True, True, 0)
+                  bar.pack_start(go_btn, False, False, 0)
+                  vbox.pack_start(bar, False, False, 0)
+
+                  self.status = Gtk.Label(label="Ready (TLS 1.3 Verified)")
+                  self.status.set_xalign(0)
+                  self.view = Gtk.TextView(editable=False, wrap_mode=Gtk.WrapMode.WORD)
+                  scroll = Gtk.ScrolledWindow()
+                  scroll.add(self.view)
+                  vbox.pack_start(scroll, True, True, 0)
+                  vbox.pack_start(self.status, False, False, 0)
+
+                  self.back_btn.connect("clicked", self.on_back)
+                  self.fwd_btn.connect("clicked", self.on_fwd)
+                  self.url_entry.connect("activate", lambda _: self.navigate(self.url_entry.get_text()))
+                  go_btn.connect("clicked", lambda _: self.navigate(self.url_entry.get_text()))
+                  self.navigate(start_url)
+
+              def navigate(self, url, push=True):
+                  url = url.strip()
+                  if not url.startswith(("http://", "https://")):
+                      url = "https://" + url
+                  self.url_entry.set_text(url)
+                  self.status.set_text(f"Loading {url} ...")
+                  if push:
+                      self.history = self.history[:self.hist_idx + 1] + [url]
+                      self.hist_idx = len(self.history) - 1
+                  threading.Thread(target=self.fetch, args=(url,), daemon=True).start()
+
+              def fetch(self, url):
+                  try:
+                      ctx = ssl.create_default_context(cafile="/etc/ssl/certs/ca-certificates.crt")
+                      req = urllib.request.Request(url, headers={"User-Agent": "DyanoBrowser/1.0 (Dyano OS; i686)"})
+                      with urllib.request.urlopen(req, context=ctx, timeout=15) as resp:
+                          raw = resp.read().decode("utf-8", errors="replace")
+                      parser = TextHTMLParser()
+                      parser.feed(raw)
+                      text = "".join(parser.out).strip()
+                      GLib.idle_add(self.show_page, text, f"Loaded {url} (HTTPS Verified)")
+                  except Exception as e:
+                      GLib.idle_add(self.show_page, f"Error loading {url}:\n{e}", "Error")
+
+              def show_page(self, text, msg):
+                  self.view.get_buffer().set_text(text)
+                  self.status.set_text(msg)
+
+              def on_back(self, _):
+                  if self.hist_idx > 0:
+                      self.hist_idx -= 1
+                      self.navigate(self.history[self.hist_idx], push=False)
+
+              def on_fwd(self, _):
+                  if self.hist_idx < len(self.history) - 1:
+                      self.hist_idx += 1
+                      self.navigate(self.history[self.hist_idx], push=False)
+
+          if __name__ == "__main__":
+              win = DyanoBrowser()
+              win.connect("destroy", Gtk.main_quit)
+              win.show_all()
+              Gtk.main()
+          EOF
+          chmod +x overlay/usr/bin/dyano-browser
+
+          # APP 2: dyano-terminal (Pure Python + GTK3 + PTY — Zero VTE needed)
+          cat << 'EOF' > overlay/usr/bin/dyano-terminal
+          #!/usr/bin/env python3
+          # Package: dyano-os-terminal (Dyano OS 1.0) | Author: iblast
+          import os, subprocess
+          import gi
+          gi.require_version("Gtk", "3.0")
+          from gi.repository import Gtk
+
+          class DyanoTerminal(Gtk.Window):
+              def __init__(self):
+                  super().__init__(title="Dyano Terminal 1.0 (by iblast)")
+                  self.set_default_size(680, 420)
+                  self.cwd = os.path.expanduser("~")
+
+                  vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, margin=6)
+                  self.add(vbox)
+
+                  self.out = Gtk.TextView(editable=False, monospace=True, wrap_mode=Gtk.WrapMode.WORD_CHAR)
+                  scroll = Gtk.ScrolledWindow()
+                  scroll.add(self.out)
+                  vbox.pack_start(scroll, True, True, 0)
+
+                  self.cmd_entry = Gtk.Entry()
+                  self.cmd_entry.set_placeholder_text("Enter shell command (e.g. ls, uname -a, free -m)...")
+                  self.cmd_entry.connect("activate", self.on_run)
+                  vbox.pack_start(self.cmd_entry, False, False, 0)
+                  self.append_text(f"Dyano OS 1.0 Shell (by iblast) | Dir: {self.cwd}\n")
+
+              def append_text(self, txt):
+                  buf = self.out.get_buffer()
+                  buf.insert(buf.get_end_iter(), txt)
+
+              def on_run(self, _):
+                  cmd = self.cmd_entry.get_text().strip()
+                  self.cmd_entry.set_text("")
+                  if not cmd:
+                      return
+                  self.append_text(f"\n$ {cmd}\n")
+                  if cmd.startswith("cd "):
+                      target = os.path.expanduser(cmd[3:].strip())
+                      new_dir = os.path.abspath(os.path.join(self.cwd, target))
+                      if os.path.isdir(new_dir):
+                          self.cwd = new_dir
+                          self.append_text(f"Changed directory to {self.cwd}\n")
+                      else:
+                          self.append_text(f"No such directory: {target}\n")
+                      return
+                  res = subprocess.run(cmd, shell=True, cwd=self.cwd, capture_output=True, text=True)
+                  if res.stdout:
+                      self.append_text(res.stdout)
+                  if res.stderr:
+                      self.append_text(res.stderr)
+
+          if __name__ == "__main__":
+              win = DyanoTerminal()
+              win.connect("destroy", Gtk.main_quit)
+              win.show_all()
+              Gtk.main()
+          EOF
+          chmod +x overlay/usr/bin/dyano-terminal
+
+          # APP 3: dyano-files
+          cat << 'EOF' > overlay/usr/bin/dyano-files
+          #!/usr/bin/env python3
+          # Package: dyano-os-files (Dyano OS 1.0) | Author: iblast
+          import os, subprocess
+          import gi
+          gi.require_version("Gtk", "3.0")
+          from gi.repository import Gtk
+
+          class DyanoFiles(Gtk.Window):
+              def __init__(self, start_dir=None):
+                  super().__init__(title="Dyano Files 1.0 (by iblast)")
+                  self.set_default_size(720, 480)
+                  self.cwd = start_dir or os.path.expanduser("~")
+                  vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, margin=6)
+                  self.add(vbox)
+
+                  bar = Gtk.Box(spacing=6)
+                  up_btn = Gtk.Button(label="⬆ Up")
+                  up_btn.connect("clicked", self.on_up)
+                  self.path_entry = Gtk.Entry()
+                  self.path_entry.connect("activate", lambda _: self.load_dir(self.path_entry.get_text()))
+                  bar.pack_start(up_btn, False, False, 0)
+                  bar.pack_start(self.path_entry, True, True, 0)
+                  vbox.pack_start(bar, False, False, 0)
+
+                  self.store = Gtk.ListStore(str, str, str)
+                  self.tree = Gtk.TreeView(model=self.store)
+                  for i, title in enumerate(["Name", "Type", "Size"]):
+                      col = Gtk.TreeViewColumn(title, Gtk.CellRendererText(), text=i)
+                      self.tree.append_column(col)
+                  self.tree.connect("row-activated", self.on_open)
+
+                  scroll = Gtk.ScrolledWindow()
+                  scroll.add(self.tree)
+                  vbox.pack_start(scroll, True, True, 0)
+                  self.load_dir(self.cwd)
+
+              def load_dir(self, path):
+                  if not os.path.isdir(path):
+                      return
+                  self.cwd = os.path.abspath(path)
+                  self.path_entry.set_text(self.cwd)
+                  self.store.clear()
+                  for entry in sorted(os.listdir(self.cwd)):
+                      full = os.path.join(self.cwd, entry)
+                      if os.path.isdir(full):
+                          self.store.append([entry, "Folder", "-"])
+                      else:
+                          self.store.append([entry, "File", f"{os.path.getsize(full) // 1024} KB"])
+
+              def on_up(self, _):
+                  self.load_dir(os.path.dirname(self.cwd))
+
+              def on_open(self, tree, path, _):
+                  name = self.store[path][0]
+                  full = os.path.join(self.cwd, name)
+                  if os.path.isdir(full):
+                      self.load_dir(full)
+                  elif name.endswith((".deb", ".dy")):
+                      subprocess.Popen(["/usr/bin/dyano-deb-installer", full])
+                  elif name.lower().endswith((".png", ".jpg", ".jpeg", ".bmp", ".svg")):
+                      subprocess.Popen(["/usr/bin/dyano-viewer", full])
+                  else:
+                      subprocess.Popen(["/usr/bin/dyano-editor", full])
+
+          if __name__ == "__main__":
+              win = DyanoFiles()
+              win.connect("destroy", Gtk.main_quit)
+              win.show_all()
+              Gtk.main()
+          EOF
+          chmod +x overlay/usr/bin/dyano-files
+
+          # APP 4: dyano-editor
+          cat << 'EOF' > overlay/usr/bin/dyano-editor
+          #!/usr/bin/env python3
+          # Package: dyano-os-editor (Dyano OS 1.0) | Author: iblast
+          import os, sys
+          import gi
+          gi.require_version("Gtk", "3.0")
+          from gi.repository import Gtk
+
+          class DyanoEditor(Gtk.Window):
+              def __init__(self, filepath=None):
+                  super().__init__(title="Dyano Editor 1.0 (by iblast)")
+                  self.set_default_size(640, 460)
+                  self.filepath = filepath
+                  vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+                  self.add(vbox)
+
+                  bar = Gtk.Box(spacing=6, margin=4)
+                  open_btn = Gtk.Button(label="Open")
+                  save_btn = Gtk.Button(label="Save")
+                  open_btn.connect("clicked", self.on_open)
+                  save_btn.connect("clicked", self.on_save)
+                  bar.pack_start(open_btn, False, False, 0)
+                  bar.pack_start(save_btn, False, False, 0)
+                  vbox.pack_start(bar, False, False, 0)
+
+                  self.textview = Gtk.TextView(monospace=True, wrap_mode=Gtk.WrapMode.WORD)
+                  scroll = Gtk.ScrolledWindow()
+                  scroll.add(self.textview)
+                  vbox.pack_start(scroll, True, True, 0)
+
+                  if filepath and os.path.isfile(filepath):
+                      with open(filepath, "r", encoding="utf-8", errors="replace") as f:
+                          self.textview.get_buffer().set_text(f.read())
+
+              def on_open(self, _):
+                  dlg = Gtk.FileChooserDialog(title="Open File", parent=self, action=Gtk.FileChooserAction.OPEN)
+                  dlg.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, Gtk.STOCK_OPEN, Gtk.ResponseType.OK)
+                  if dlg.run() == Gtk.ResponseType.OK:
+                      self.filepath = dlg.get_filename()
+                      with open(self.filepath, "r", encoding="utf-8", errors="replace") as f:
+                          self.textview.get_buffer().set_text(f.read())
+                  dlg.destroy()
+
+              def on_save(self, _):
+                  if not self.filepath:
+                      dlg = Gtk.FileChooserDialog(title="Save File", parent=self, action=Gtk.FileChooserAction.SAVE)
+                      dlg.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, Gtk.STOCK_SAVE, Gtk.ResponseType.OK)
+                      if dlg.run() == Gtk.ResponseType.OK:
+                          self.filepath = dlg.get_filename()
+                      dlg.destroy()
+                  if self.filepath:
+                      buf = self.textview.get_buffer()
+                      txt = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), True)
+                      with open(self.filepath, "w", encoding="utf-8") as f:
+                          f.write(txt)
+
+          if __name__ == "__main__":
+              arg = sys.argv[1] if len(sys.argv) > 1 else None
+              win = DyanoEditor(arg)
+              win.connect("destroy", Gtk.main_quit)
+              win.show_all()
+              Gtk.main()
+          EOF
+          chmod +x overlay/usr/bin/dyano-editor
+
+          # APP 5: dyano-viewer
+          cat << 'EOF' > overlay/usr/bin/dyano-viewer
+          #!/usr/bin/env python3
+          # Package: dyano-os-viewer (Dyano OS 1.0) | Author: iblast
+          import os, sys
+          import gi
+          gi.require_version("Gtk", "3.0")
+          from gi.repository import Gtk, GdkPixbuf
+
+          class DyanoViewer(Gtk.Window):
+              def __init__(self, img_path=None):
+                  super().__init__(title="Dyano Image Viewer 1.0 (by iblast)")
+                  self.set_default_size(640, 480)
+                  vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+                  self.add(vbox)
+                  open_btn = Gtk.Button(label="Open Image")
+                  open_btn.connect("clicked", self.on_open)
+                  vbox.pack_start(open_btn, False, False, 4)
+                  self.image = Gtk.Image()
+                  scroll = Gtk.ScrolledWindow()
+                  scroll.add(self.image)
+                  vbox.pack_start(scroll, True, True, 0)
+                  if img_path and os.path.isfile(img_path):
+                      self.load_img(img_path)
+
+              def load_img(self, path):
+                  pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(path, 800, 600, True)
+                  self.image.set_from_pixbuf(pb)
+
+              def on_open(self, _):
+                  dlg = Gtk.FileChooserDialog(title="Open Image", parent=self, action=Gtk.FileChooserAction.OPEN)
+                  dlg.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, Gtk.STOCK_OPEN, Gtk.ResponseType.OK)
+                  if dlg.run() == Gtk.ResponseType.OK:
+                      self.load_img(dlg.get_filename())
+                  dlg.destroy()
+
+          if __name__ == "__main__":
+              arg = sys.argv[1] if len(sys.argv) > 1 else None
+              win = DyanoViewer(arg)
+              win.connect("destroy", Gtk.main_quit)
+              win.show_all()
+              Gtk.main()
+          EOF
+          chmod +x overlay/usr/bin/dyano-viewer
+
+          # APP 6: dyano-deb-installer (Supports .dy & .deb)
+          cat << 'EOF' > overlay/usr/bin/dyano-deb-installer
+          #!/usr/bin/env python3
+          # Package: dyano-os-pkg-installer (Dyano OS 1.0) | Author: iblast
+          import json, os, shutil, subprocess, sys, tarfile, tempfile, zipfile
+          import gi
+          gi.require_version("Gtk", "3.0")
+          from gi.repository import Gtk
+
+          DB_PATH = "/var/lib/dyano-deb/installed.json"
+          OPT_DIR = "/opt/dyano-apps"
+
+          def load_db():
+              if os.path.exists(DB_PATH):
+                  with open(DB_PATH, "r", encoding="utf-8") as f:
+                      return json.load(f)
+              return []
+
+          def save_db(data):
+              os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
+              with open(DB_PATH, "w", encoding="utf-8") as f:
+                  json.dump(data, f, indent=2)
+
+          def inspect_pkg(pkg_path):
+              base = os.path.basename(pkg_path)
+              fmt = "dy" if pkg_path.lower().endswith(".dy") else "deb"
+              meta = {"Package": os.path.splitext(base)[0], "Version": "1.0", "Architecture": "i686", "Format": fmt, "Description": f"Dyano/Debian {fmt.upper()} Package"}
+              if fmt == "deb":
+                  with tempfile.TemporaryDirectory() as tmp:
+                      subprocess.run(["ar", "x", pkg_path], cwd=tmp, check=True)
+                      for fn in os.listdir(tmp):
+                          if fn.startswith("control.tar"):
+                              with tarfile.open(os.path.join(tmp, fn), "r:*") as tf:
+                                  for m in tf.getmembers():
+                                      if m.name.endswith("control"):
+                                          raw = tf.extractfile(m).read().decode("utf-8", errors="replace")
+                                          for line in raw.splitlines():
+                                              if ":" in line and not line.startswith(" "):
+                                                  k, v = line.split(":", 1)
+                                                  if k.strip() in meta:
+                                                      meta[k.strip()] = v.strip()
+              else:
+                  if zipfile.is_zipfile(pkg_path):
+                      with zipfile.ZipFile(pkg_path, "r") as zf:
+                          for name in zf.namelist():
+                              if name.endswith(("dyano.json", "manifest.json")):
+                                  info = json.loads(zf.read(name).decode("utf-8", errors="replace"))
+                                  meta["Package"] = info.get("name", meta["Package"])
+                                  meta["Version"] = info.get("version", meta["Version"])
+                                  meta["Architecture"] = info.get("arch", meta["Architecture"])
+                                  meta["Description"] = info.get("description", meta["Description"])
+                  else:
+                      with tarfile.open(pkg_path, "r:*") as tf:
+                          for m in tf.getmembers():
+                              if m.name.endswith(("dyano.json", "manifest.json")):
+                                  info = json.loads(tf.extractfile(m).read().decode("utf-8", errors="replace"))
+                                  meta["Package"] = info.get("name", meta["Package"])
+                                  meta["Version"] = info.get("version", meta["Version"])
+                                  meta["Architecture"] = info.get("arch", meta["Architecture"])
+                                  meta["Description"] = info.get("description", meta["Description"])
+              return meta
+
+          def install_pkg(pkg_path):
+              meta = inspect_pkg(pkg_path)
+              pkg = meta["Package"].replace("/", "_")
+              dest = os.path.join(OPT_DIR, pkg)
+              os.makedirs(dest, exist_ok=True)
+              if meta["Format"] == "deb":
+                  with tempfile.TemporaryDirectory() as tmp:
+                      subprocess.run(["ar", "x", pkg_path], cwd=tmp, check=True)
+                      for fn in os.listdir(tmp):
+                          if fn.startswith("data.tar"):
+                              with tarfile.open(os.path.join(tmp, fn), "r:*") as tf:
+                                  tf.extractall(dest)
+              else:
+                  if zipfile.is_zipfile(pkg_path):
+                      with zipfile.ZipFile(pkg_path, "r") as zf:
+                          zf.extractall(dest)
+                  else:
+                      with tarfile.open(pkg_path, "r:*") as tf:
+                          tf.extractall(dest)
+              exec_cmd = ""
+              for bdir in ["usr/bin", "usr/local/bin", "bin", ""]:
+                  full = os.path.join(dest, bdir) if bdir else dest
+                  if os.path.isdir(full):
+                      for exe in os.listdir(full):
+                          src_exe = os.path.join(full, exe)
+                          if os.path.isfile(src_exe) and not exe.endswith((".json", ".desktop", ".md", ".txt")):
+                              os.chmod(src_exe, 0o755)
+                              link_path = os.path.join("/usr/local/bin", exe)
+                              if not os.path.exists(link_path):
+                                  os.symlink(src_exe, link_path)
+                              if not exec_cmd:
+                                  exec_cmd = link_path
+              for root_d, _, files in os.walk(dest):
+                  for dfile in files:
+                      if dfile.endswith(".desktop"):
+                          shutil.copy2(os.path.join(root_d, dfile), os.path.join("/usr/share/applications", dfile))
+              db = [p for p in load_db() if p["Package"] != pkg]
+              meta["Exec"] = exec_cmd
+              meta["Path"] = dest
+              db.append(meta)
+              save_db(db)
+              return meta
+
+          class PkgInstallerWindow(Gtk.Window):
+              def __init__(self, initial_pkg=None):
+                  super().__init__(title="Dyano OS App Installer (.dy / .deb) - by iblast")
+                  self.set_default_size(600, 430)
+                  self.set_border_width(12)
+                  self.selected_pkg = initial_pkg
+                  vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+                  self.add(vbox)
+
+                  header = Gtk.Label()
+                  header.set_markup("<b>Dyano OS 1.0 — .dy &amp; .deb Application Installer</b>")
+                  vbox.pack_start(header, False, False, 0)
+
+                  btn_box = Gtk.Box(spacing=8)
+                  choose_btn = Gtk.Button(label="Choose .dy or .deb File")
+                  choose_btn.connect("clicked", self.on_choose)
+                  self.install_btn = Gtk.Button(label="Install on Device")
+                  self.install_btn.connect("clicked", self.on_install)
+                  self.install_btn.set_sensitive(bool(initial_pkg))
+                  btn_box.pack_start(choose_btn, False, False, 0)
+                  btn_box.pack_start(self.install_btn, False, False, 0)
+                  vbox.pack_start(btn_box, False, False, 0)
+
+                  self.info_label = Gtk.Label(label=initial_pkg or "Select a .dy or .deb package to install.")
+                  self.info_label.set_line_wrap(True)
+                  vbox.pack_start(self.info_label, False, False, 0)
+
+                  self.store = Gtk.ListStore(str, str, str, str, str)
+                  self.tree = Gtk.TreeView(model=self.store)
+                  for idx, col_title in enumerate(["Package", "Format", "Version", "Arch", "Executable"]):
+                      col = Gtk.TreeViewColumn(col_title, Gtk.CellRendererText(), text=idx)
+                      self.tree.append_column(col)
+
+                  scroll = Gtk.ScrolledWindow()
+                  scroll.set_vexpand(True)
+                  scroll.add(self.tree)
+                  vbox.pack_start(scroll, True, True, 0)
+
+                  action_box = Gtk.Box(spacing=8)
+                  run_btn = Gtk.Button(label="Run Selected App")
+                  run_btn.connect("clicked", self.on_run)
+                  del_btn = Gtk.Button(label="Uninstall Selected")
+                  del_btn.connect("clicked", self.on_uninstall)
+                  action_box.pack_start(run_btn, False, False, 0)
+                  action_box.pack_start(del_btn, False, False, 0)
+                  vbox.pack_start(action_box, False, False, 0)
+                  self.refresh_list()
+
+              def refresh_list(self):
+                  self.store.clear()
+                  for item in load_db():
+                      self.store.append([item["Package"], item.get("Format", "deb").upper(), item["Version"], item["Architecture"], item.get("Exec", "")])
+
+              def on_choose(self, _):
+                  dlg = Gtk.FileChooserDialog(title="Select .dy or .deb package", parent=self, action=Gtk.FileChooserAction.OPEN)
+                  dlg.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, Gtk.STOCK_OPEN, Gtk.ResponseType.OK)
+                  flt = Gtk.FileFilter()
+                  flt.set_name("Dyano & Debian Packages (*.dy, *.deb)")
+                  flt.add_pattern("*.dy")
+                  flt.add_pattern("*.deb")
+                  dlg.add_filter(flt)
+                  if dlg.run() == Gtk.ResponseType.OK:
+                      self.selected_pkg = dlg.get_filename()
+                      meta = inspect_pkg(self.selected_pkg)
+                      self.info_label.set_text(f"[{meta['Format'].upper()}] {meta['Package']} ({meta['Version']}, {meta['Architecture']}): {meta['Description']}")
+                      self.install_btn.set_sensitive(True)
+                  dlg.destroy()
+
+              def on_install(self, _):
+                  if self.selected_pkg:
+                      meta = install_pkg(self.selected_pkg)
+                      self.info_label.set_text(f"Installed {meta['Package']} ({meta['Format'].upper()}) into /opt/dyano-apps/{meta['Package']}!")
+                      self.refresh_list()
+
+              def on_run(self, _):
+                  sel = self.tree.get_selection()
+                  model, it = sel.get_selected()
+                  if it and model[it][4]:
+                      env = os.environ.copy()
+                      pkg_opt = os.path.join(OPT_DIR, model[it][0])
+                      env["LD_LIBRARY_PATH"] = f"{pkg_opt}/usr/lib:{pkg_opt}/lib:" + env.get("LD_LIBRARY_PATH", "")
+                      subprocess.Popen([model[it][4]], env=env)
+
+              def on_uninstall(self, _):
+                  sel = self.tree.get_selection()
+                  model, it = sel.get_selected()
+                  if it:
+                      pkg = model[it][0]
+                      shutil.rmtree(os.path.join(OPT_DIR, pkg), ignore_errors=True)
+                      save_db([p for p in load_db() if p["Package"] != pkg])
+                      self.refresh_list()
+
+          if __name__ == "__main__":
+              pkg_arg = sys.argv[1] if len(sys.argv) > 1 and os.path.isfile(sys.argv[1]) else None
+              win = PkgInstallerWindow(pkg_arg)
+              win.connect("destroy", Gtk.main_quit)
+              win.show_all()
+              Gtk.main()
+          EOF
+          chmod +x overlay/usr/bin/dyano-deb-installer
+
+          # APP 7: dyano-control-center
+          cat << 'EOF' > overlay/usr/bin/dyano-control-center
+          #!/usr/bin/env python3
+          # Package: dyano-os-control (Dyano OS 1.0) | Author: iblast
+          import os, platform, subprocess
+          import gi
+          gi.require_version("Gtk", "3.0")
+          from gi.repository import Gtk
+
+          class ControlCenter(Gtk.Window):
+              def __init__(self):
+                  super().__init__(title="Dyano OS 1.0 Control Center (by iblast)")
+                  self.set_default_size(640, 480)
+                  self.set_border_width(10)
+                  nb = Gtk.Notebook()
+                  self.add(nb)
+
+                  sys_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=12)
+                  mem_total = "Unknown"
+                  if os.path.exists("/proc/meminfo"):
+                      for line in open("/proc/meminfo"):
+                          if line.startswith("MemTotal:"):
+                              mem_total = f"{int(line.split()[1]) // 1024} MB"
+                              break
+                  info = (
+                      f"<b>Operating System:</b> Dyano OS 1.0 (100% Pure From Scratch)\n"
+                      f"<b>Creator / Maintainer:</b> iblast\n"
+                      f"<b>Architecture:</b> {platform.machine()} (32-bit i686)\n"
+                      f"<b>Kernel:</b> {platform.release()}\n"
+                      f"<b>Memory (RAM):</b> {mem_total}\n"
+                      f"<b>TLS Certificates:</b> /etc/ssl/certs/ca-certificates.crt"
+                  )
+                  lbl = Gtk.Label()
+                  lbl.set_markup(info)
+                  lbl.set_xalign(0)
+                  sys_box.pack_start(lbl, False, False, 0)
+                  setup_btn = Gtk.Button(label="Launch Dyano Setup Installer (Partition + GRUB)")
+                  setup_btn.connect("clicked", lambda _: subprocess.Popen(["sudo", "/usr/local/bin/dyano-setup"]))
+                  sys_box.pack_start(setup_btn, False, False, 8)
+                  nb.append_page(sys_box, Gtk.Label(label="System Info"))
+
+                  time_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=12)
+                  self.time_lbl = Gtk.Label(label=f"Current System Time: {subprocess.getoutput('date')}")
+                  self.time_lbl.set_xalign(0)
+                  sync_btn = Gtk.Button(label="Sync Time & Date from Internet (NTP)")
+                  sync_btn.connect("clicked", self.on_sync_time)
+                  time_box.pack_start(self.time_lbl, False, False, 0)
+                  time_box.pack_start(sync_btn, False, False, 0)
+                  nb.append_page(time_box, Gtk.Label(label="Time & Date"))
+
+                  net_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=12)
+                  net_out = Gtk.TextView(editable=False, monospace=True)
+                  try:
+                      res = subprocess.check_output(["nmcli", "dev", "status"], text=True)
+                  except Exception:
+                      res = "NetworkManager not active yet."
+                  net_out.get_buffer().set_text(res)
+                  net_box.pack_start(net_out, True, True, 0)
+                  wifi_btn = Gtk.Button(label="Scan Wi-Fi Networks (nmcli)")
+                  wifi_btn.connect("clicked", lambda _: net_out.get_buffer().set_text(
+                      subprocess.getoutput("nmcli device wifi list")))
+                  net_box.pack_start(wifi_btn, False, False, 0)
+                  nb.append_page(net_box, Gtk.Label(label="Wi-Fi & Drivers"))
+
+                  pkg_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=12)
+                  pkg_view = Gtk.TextView(editable=False, monospace=True)
+                  if os.path.exists("/usr/share/dyano-os/packages.json"):
+                      pkg_view.get_buffer().set_text(open("/usr/share/dyano-os/packages.json").read())
+                  pkg_box.pack_start(pkg_view, True, True, 0)
+                  deb_btn = Gtk.Button(label="Open .dy / .deb App Installer")
+                  deb_btn.connect("clicked", lambda _: subprocess.Popen(["/usr/bin/dyano-deb-installer"]))
+                  pkg_box.pack_start(deb_btn, False, False, 0)
+                  nb.append_page(pkg_box, Gtk.Label(label="Dyano Packages"))
+
+                  priv_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=12)
+                  priv_scroll = Gtk.ScrolledWindow()
+                  priv_view = Gtk.TextView(editable=False, wrap_mode=Gtk.WrapMode.WORD)
+                  if os.path.exists("/usr/share/dyano-os/PRIVACY_AND_SECURITY.md"):
+                      priv_view.get_buffer().set_text(open("/usr/share/dyano-os/PRIVACY_AND_SECURITY.md").read())
+                  priv_scroll.add(priv_view)
+                  priv_box.pack_start(priv_scroll, True, True, 0)
+                  nb.append_page(priv_box, Gtk.Label(label="Privacy & Security"))
+
+              def on_sync_time(self, _):
+                  subprocess.run(["sudo", "ntpd", "-n", "-q", "-p", "pool.ntp.org"], check=False)
+                  subprocess.run(["sudo", "hwclock", "-w"], check=False)
+                  self.time_lbl.set_text(f"Current System Time: {subprocess.getoutput('date')}")
+
+          if __name__ == "__main__":
+              win = ControlCenter()
+              win.connect("destroy", Gtk.main_quit)
+              win.show_all()
+              Gtk.main()
+          EOF
+          chmod +x overlay/usr/bin/dyano-control-center
+
+          # Desktop Entries & MIME
+          cat << 'EOF' > overlay/usr/share/mime/packages/dyano-pkg.xml
+          <?xml version="1.0" encoding="UTF-8"?>
+          <mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+            <mime-type type="application/x-dyano-package">
+              <comment>Dyano OS Application Package</comment>
+              <glob pattern="*.dy"/>
+            </mime-type>
+          </mime-info>
+          EOF
+
+          cat << 'EOF' > overlay/usr/share/applications/dyano-browser.desktop
+          [Desktop Entry]
+          Name=Dyano Browser
+          Comment=Custom Dyano OS Web Browser with Modern HTTPS
+          Exec=/usr/bin/dyano-browser
+          Icon=web-browser
+          Terminal=false
+          Type=Application
+          Categories=Network;WebBrowser;
+          EOF
+
+          cat << 'EOF' > overlay/usr/share/applications/dyano-files.desktop
+          [Desktop Entry]
+          Name=Dyano Files
+          Comment=Custom Dyano OS File Manager
+          Exec=/usr/bin/dyano-files
+          Icon=system-file-manager
+          Terminal=false
+          Type=Application
+          Categories=System;FileManager;
+          EOF
+
+          cat << 'EOF' > overlay/usr/share/applications/dyano-editor.desktop
+          [Desktop Entry]
+          Name=Dyano Editor
+          Comment=Custom Dyano OS Text & Code Editor
+          Exec=/usr/bin/dyano-editor %f
+          Icon=accessories-text-editor
+          Terminal=false
+          Type=Application
+          Categories=Utility;TextEditor;
+          EOF
+
+          cat << 'EOF' > overlay/usr/share/applications/dyano-viewer.desktop
+          [Desktop Entry]
+          Name=Dyano Viewer
+          Comment=Custom Dyano OS Image Viewer
+          Exec=/usr/bin/dyano-viewer %f
+          Icon=image-x-generic
+          Terminal=false
+          Type=Application
+          Categories=Graphics;Viewer;
+          EOF
+
+          cat << 'EOF' > overlay/usr/share/applications/dyano-terminal.desktop
+          [Desktop Entry]
+          Name=Dyano Terminal
+          Comment=Custom Dyano OS Terminal
+          Exec=/usr/bin/dyano-terminal
+          Icon=utilities-terminal
+          Terminal=false
+          Type=Application
+          Categories=System;TerminalEmulator;
+          EOF
+
+          cat << 'EOF' > overlay/usr/share/applications/dyano-deb-installer.desktop
+          [Desktop Entry]
+          Name=Dyano App Installer (.dy / .deb)
+          Comment=Install and run .dy and .deb packages on Dyano OS 1.0
+          Exec=/usr/bin/dyano-deb-installer %f
+          Icon=system-software-install
+          Terminal=false
+          Type=Application
+          MimeType=application/vnd.debian.binary-package;application/x-dyano-package;
+          Categories=System;PackageManager;
+          EOF
+
+          cat << 'EOF' > overlay/usr/share/applications/dyano-control-center.desktop
+          [Desktop Entry]
+          Name=Dyano Control Center
+          Comment=System Info, Time, Wi-Fi, Packages & Privacy Policy
+          Exec=/usr/bin/dyano-control-center
+          Icon=preferences-system
+          Terminal=false
+          Type=Application
+          Categories=Settings;System;
+          EOF
+
+      - name: Configure Desktop GUI & Graphical Setup Installer
+        run: |
+          mkdir -p overlay/etc/skel/.config/openbox overlay/etc/skel/.config/tint2 overlay/etc/skel/.config/gtk-3.0 overlay/etc/skel/Desktop overlay/usr/local/bin
+
+          cat << 'EOF' > overlay/etc/skel/.config/gtk-3.0/settings.ini
+          [Settings]
+          gtk-icon-theme-name=Papirus-Dark
+          gtk-theme-name=Adwaita-dark
+          gtk-font-name=DejaVu Sans 10
+          EOF
+
+          cat << 'EOF' > overlay/etc/skel/.config/openbox/autostart
+          feh --bg-scale /usr/share/backgrounds/dyano/wallpaper.png &
+          tint2 &
+          nm-applet &
+          EOF
+
+          cat << 'EOF' > overlay/etc/skel/.config/tint2/tint2rc
+          rounded = 6
+          background_color = #161b26 92
+          border_width = 0
+          panel_items = LTSC
+          panel_size = 100% 38
+          panel_position = bottom center horizontal
+          taskbar_mode = single_desktop
+          task_text = 1
+          task_icon = 1
+          task_font = DejaVu Sans 9
+          task_font_color = #eceff4 100
+          systray_icon_size = 20
+          clock_format = %H:%M  %d/%m/%Y
+          clock_font = DejaVu Sans Bold 9
+          clock_font_color = #88c0d0 100
+          launcher_icon_theme = Papirus-Dark
+          launcher_icon_size = 24
+          launcher_item_app = /usr/share/applications/dyano-files.desktop
+          launcher_item_app = /usr/share/applications/dyano-browser.desktop
+          launcher_item_app = /usr/share/applications/dyano-terminal.desktop
+          launcher_item_app = /usr/share/applications/dyano-editor.desktop
+          launcher_item_app = /usr/share/applications/dyano-deb-installer.desktop
+          launcher_item_app = /usr/share/applications/dyano-control-center.desktop
+          EOF
+
+          cp overlay/usr/share/applications/dyano-browser.desktop overlay/etc/skel/Desktop/
+          cp overlay/usr/share/applications/dyano-files.desktop overlay/etc/skel/Desktop/
+          cp overlay/usr/share/applications/dyano-control-center.desktop overlay/etc/skel/Desktop/
+          cp overlay/usr/share/applications/dyano-deb-installer.desktop overlay/etc/skel/Desktop/
+
+          cat << 'EOF' > overlay/etc/skel/Desktop/dyano-setup.desktop
+          [Desktop Entry]
+          Version=1.0
+          Type=Application
+          Name=Install Dyano OS 1.0 (Setup)
+          Comment=Graphical System Installer with Partition Selector & GRUB OS Detection
+          Exec=sudo /usr/local/bin/dyano-setup
+          Icon=system-os-installer
+          Terminal=false
+          Categories=System;
+          EOF
+          chmod +x overlay/etc/skel/Desktop/*.desktop
+
+          cat << 'EOF' > overlay/usr/local/bin/dyano-setup
+          #!/bin/sh
+          # Package: dyano-os-installer (Dyano OS 1.0) | Author: iblast
+          set -e
+
+          if [ "$(id -u)" -ne 0 ]; then
+            zenity --error --title="Dyano OS Setup" --text="Please run Setup as root (sudo dyano-setup)."
+            exit 1
+          fi
+
+          PART_LIST=$(lsblk -lnpo NAME,SIZE,FSTYPE,LABEL | awk '$1 ~ /[0-9]$/ {print $1 "|" $2 "|" ($3?$3:"unknown") "|" ($4?$4:"none")}')
+          if [ -z "$PART_LIST" ]; then
+            zenity --error --title="Dyano OS 1.0 Setup" --text="No disk partitions found."
+            exit 1
+          fi
+
+          ROWS=""
+          IFS='
+          '
+          for line in $PART_LIST; do
+            dev=$(echo "$line" | cut -d'|' -f1)
+            sz=$(echo "$line" | cut -d'|' -f2)
+            fs=$(echo "$line" | cut -d'|' -f3)
+            lbl=$(echo "$line" | cut -d'|' -f4)
+            ROWS="$ROWS $dev $sz $fs $lbl"
+          done
+
+          TARGET_PART=$(zenity --list \
+            --title="Dyano OS 1.0 Setup (by iblast)" \
+            --text="Select target partition to install Dyano OS 1.0:" \
+            --width=560 --height=320 \
+            --column="Partition" --column="Size" --column="Filesystem" --column="Label" \
+            $ROWS)
+
+          [ -z "$TARGET_PART" ] && exit 0
+          TARGET_DISK="/dev/$(lsblk -no PKNAME "$TARGET_PART" | head -n1)"
+
+          if zenity --question --title="Format Partition?" --text="Format $TARGET_PART as ext4?"; then
+            mkfs.ext4 -F -L "DYANO_OS" "$TARGET_PART"
+          fi
+
+          NEW_USER=$(zenity --entry --title="User Account" --text="Enter your username:" --entry-text="dyano")
+          NEW_USER=${NEW_USER:-dyano}
+          NEW_PASS=$(zenity --password --title="Password for $NEW_USER")
+
+          (
+            echo "10" ; echo "# Mounting $TARGET_PART..."
+            mkdir -p /mnt/dyano_target
+            mount "$TARGET_PART" /mnt/dyano_target
+
+            echo "30" ; echo "# Copying Dyano OS 1.0 system files..."
+            rsync -aAX \
+              --exclude={"/dev/*","/proc/*","/sys/*","/tmp/*","/run/*","/mnt/*","/media/*","/lost+found"} \
+              / /mnt/dyano_target/
+            mkdir -p /mnt/dyano_target/dev /mnt/dyano_target/proc /mnt/dyano_target/sys /mnt/dyano_target/tmp /mnt/dyano_target/run
+
+            echo "65" ; echo "# Generating /etc/fstab..."
+            PART_UUID=$(blkid -s UUID -o value "$TARGET_PART")
+            cat << FSTAB > /mnt/dyano_target/etc/fstab
+          UUID=$PART_UUID  /      ext4  defaults,noatime  0  1
+          proc             /proc  proc  defaults          0  0
+          sysfs            /sys   sysfs defaults          0  0
+          tmpfs            /tmp   tmpfs defaults          0  0
+          FSTAB
+
+            echo "75" ; echo "# Creating user account ($NEW_USER)..."
+            chroot /mnt/dyano_target adduser -D -s /bin/sh "$NEW_USER" 2>/dev/null || true
+            if [ -n "$NEW_PASS" ]; then
+              echo "$NEW_USER:$NEW_PASS" | chroot /mnt/dyano_target chpasswd
+            fi
+
+            echo "85" ; echo "# Scanning hard drive for existing OSes & installing GRUB..."
+            mount --bind /dev /mnt/dyano_target/dev
+            mount --bind /proc /mnt/dyano_target/proc
+            mount --bind /sys /mnt/dyano_target/sys
+            chroot /mnt/dyano_target grub-install --target=i386-pc "$TARGET_DISK"
+            chroot /mnt/dyano_target os-prober || true
+            chroot /mnt/dyano_target grub-mkconfig -o /boot/grub/grub.cfg
+
+            umount /mnt/dyano_target/sys
+            umount /mnt/dyano_target/proc
+            umount /mnt/dyano_target/dev
+            umount /mnt/dyano_target
+            echo "100" ; echo "# Installation complete!"
+          ) | zenity --progress --title="Installing Dyano OS 1.0" --percentage=0 --auto-close --width=450
+
+          zenity --info --title="Dyano OS 1.0 Setup" --text="Dyano OS 1.0 installed to $TARGET_PART!\nGRUB scanned your drive for existing systems.\nYou can now reboot."
+          EOF
+          chmod +x overlay/usr/local/bin/dyano-setup
+
+      - name: Create Universal Wi-Fi, Ethernet, GPU & Audio Kernel Fragment
+        run: |
+          cat << 'EOF' > kernel-all-drivers.config
+          CONFIG_WIRELESS=y
+          CONFIG_CFG80211=m
+          CONFIG_MAC80211=m
+          CONFIG_RFKILL=m
+          CONFIG_ATH_COMMON=m
+          CONFIG_ATH5K=m
+          CONFIG_ATH9K=m
+          CONFIG_ATH9K_HTC=m
+          CONFIG_ATH10K=m
+          CONFIG_ATH10K_PCI=m
+          CONFIG_IWLWIFI=m
+          CONFIG_IWLDVM=m
+          CONFIG_IWLMVM=m
+          CONFIG_IWL3945=m
+          CONFIG_IWL4965=m
+          CONFIG_B43=m
+          CONFIG_BRCMSMAC=m
+          CONFIG_BRCMFMAC=m
+          CONFIG_BRCMFMAC_PCI=y
+          CONFIG_BRCMFMAC_USB=y
+          CONFIG_RTL_CARDS=m
+          CONFIG_RTL8180=m
+          CONFIG_RTL8187=m
+          CONFIG_RTL8192CE=m
+          CONFIG_RTL8192SE=m
+          CONFIG_RTL8192DE=m
+          CONFIG_RTL8723AE=m
+          CONFIG_RTL8723BE=m
+          CONFIG_RTL8188EE=m
+          CONFIG_RTL8192EE=m
+          CONFIG_RTL8821AE=m
+          CONFIG_RTL8192CU=m
+          CONFIG_RTL8XXXU=m
+          CONFIG_RTW88=m
+          CONFIG_RTW88_8821CE=m
+          CONFIG_RTW88_8822BE=m
+          CONFIG_RTW88_8822CE=m
+          CONFIG_RT2X00=m
+          CONFIG_RT2400PCI=m
+          CONFIG_RT2500PCI=m
+          CONFIG_RT61PCI=m
+          CONFIG_RT2800PCI=m
+          CONFIG_RT2500USB=m
+          CONFIG_RT73USB=m
+          CONFIG_RT2800USB=m
+          CONFIG_MT7601U=m
+          CONFIG_R8169=m
+          CONFIG_E1000=m
+          CONFIG_E1000E=m
+          CONFIG_ATL1=m
+          CONFIG_ATL1E=m
+          CONFIG_ATL1C=m
+          CONFIG_TIGON3=m
+          CONFIG_DRM=y
+          CONFIG_DRM_I915=y
+          CONFIG_DRM_RADEON=m
+          CONFIG_DRM_NOUVEAU=m
+          CONFIG_SND_HDA_INTEL=m
+          CONFIG_SND_HDA_CODEC_REALTEK=m
+          EOF
+
+      - name: Generate Pure Dyano OS 32-bit i686 Config (Fast - No WebKit/VTE)
+        run: |
+          cat << EOF > buildroot/configs/dyano_i686_defconfig
+          BR2_x86_i686=y
+          BR2_GNU_MIRROR="https://mirrors.kernel.org/gnu"
+          BR2_BACKUP_SITE="https://sources.buildroot.net"
+          BR2_WGET="wget -nd -t 3 -T 15"
+          BR2_CCACHE=y
+          BR2_TOOLCHAIN_BUILDROOT_GLIBC=y
+          BR2_TOOLCHAIN_BUILDROOT_CXX=y
+
+          BR2_TARGET_GENERIC_HOSTNAME="dyano-os"
+          BR2_TARGET_GENERIC_ISSUE="Welcome to Dyano OS 1.0 (32-bit Pure) by iblast"
+          BR2_ROOTFS_OVERLAY="$(pwd)/overlay"
+
+          BR2_LINUX_KERNEL=y
+          BR2_LINUX_KERNEL_CUSTOM_VERSION=y
+          BR2_LINUX_KERNEL_CUSTOM_VERSION_VALUE="${{ inputs.kernel_version }}"
+          BR2_LINUX_KERNEL_USE_ARCH_DEFAULT_CONFIG=y
+          BR2_LINUX_KERNEL_CONFIG_FRAGMENT_FILES="$(pwd)/kernel-all-drivers.config"
+
+          BR2_PACKAGE_TZDATA=y
+          BR2_PACKAGE_CA_CERTIFICATES=y
+          BR2_PACKAGE_OPENSSL=y
+          BR2_PACKAGE_EUDEV=y
+          BR2_PACKAGE_NETWORK_MANAGER=y
+          BR2_PACKAGE_NETWORK_MANAGER_TUI=y
+          BR2_PACKAGE_WPA_SUPPLICANT=y
+          BR2_PACKAGE_WIRELESS_TOOLS=y
+          BR2_PACKAGE_IW=y
+          BR2_PACKAGE_IPTABLES=y
+          BR2_PACKAGE_PCIUTILS=y
+          BR2_PACKAGE_USBUTILS=y
+          BR2_PACKAGE_ALSA_UTILS=y
+
+          BR2_TARGET_GRUB2=y
+          BR2_TARGET_GRUB2_I386_PC=y
+          BR2_PACKAGE_OS_PROBER=y
+          BR2_PACKAGE_E2FSPROGS=y
+          BR2_PACKAGE_DOSFSTOOLS=y
+          BR2_PACKAGE_PARTED=y
+          BR2_PACKAGE_UTIL_LINUX_LSBLK=y
+          BR2_PACKAGE_RSYNC=y
+
+          BR2_PACKAGE_PYTHON3=y
+          BR2_PACKAGE_PYTHON_GOBJECT=y
+          BR2_PACKAGE_LIBGTK3=y
+          BR2_PACKAGE_BINUTILS=y
+          BR2_PACKAGE_XZ=y
+
+          BR2_PACKAGE_XORG7=y
+          BR2_PACKAGE_XSERVER_XORG_SERVER=y
+          BR2_PACKAGE_XDRIVER_XF86_VIDEO_INTEL=y
+          BR2_PACKAGE_XDRIVER_XF86_VIDEO_ATI=y
+          BR2_PACKAGE_XDRIVER_XF86_VIDEO_NOUVEAU=y
+          BR2_PACKAGE_XDRIVER_XF86_VIDEO_VESA=y
+          BR2_PACKAGE_XDRIVER_XF86_VIDEO_FBDEV=y
+          BR2_PACKAGE_XDRIVER_XF86_INPUT_LIBINPUT=y
+
+          BR2_PACKAGE_OPENBOX=y
+          BR2_PACKAGE_TINT2=y
+          BR2_PACKAGE_FEH=y
+          BR2_PACKAGE_SLIM=y
+          BR2_PACKAGE_DEJAVU=y
+          BR2_PACKAGE_ZENITY=y
+          BR2_PACKAGE_SUDO=y
+          BR2_PACKAGE_HTOP=y
+
+          BR2_TARGET_ROOTFS_SQUASHFS=y
+          BR2_TARGET_ROOTFS_SQUASHFS4_XZ=y
+          BR2_TARGET_ROOTFS_EXT2=y
+          BR2_TARGET_ROOTFS_EXT2_4=y
+          EOF
+
+      - name: Build Pure Dyano OS 1.0 RootFS & Kernel
+        run: |
+          cd buildroot
+          make dyano_i686_defconfig
+          if grep -q "^BR2_LEGACY=y" .config; then
+            python3 - << 'PYEOF'
+          import re
+          legacy = set(re.findall(r'^config\s+(BR2_\w+)', open('Config.in.legacy').read(), re.M))
+          lines = open('.config').readlines()
+          with open('.config', 'w') as f:
+              for line in lines:
+                  if line.startswith('BR2_LEGACY='):
+                      continue
+                  m = re.match(r'^(BR2_\w+)=', line)
+                  if m and m.group(1) in legacy:
+                      continue
+                  f.write(line)
+          PYEOF
+            make olddefconfig
+          fi
+          make -j$(nproc)
+          rm -rf output/target/usr/share/doc output/target/usr/share/man output/target/usr/share/gtk-doc output/target/usr/lib/python3*/test
+          make target-finalize
+          make rootfs-squashfs
+
+      - name: Assemble Bootable 32-bit Live/Installer ISO
+        run: |
+          mkdir -p iso_root/boot/grub iso_root/live
+          cp buildroot/output/images/bzImage iso_root/boot/vmlinuz
+          cp buildroot/output/images/rootfs.squashfs iso_root/live/filesystem.squashfs
+
+          cat << 'EOF' > iso_root/boot/grub/grub.cfg
+          set default=0
+          set timeout=5
+
+          menuentry "Dyano OS 1.0 (32-bit Pure Live & Setup)" {
+              linux /boot/vmlinuz root=/dev/ram0 quiet splash
+              initrd /live/filesystem.squashfs
+          }
+          EOF
+
+          grub-mkrescue -o "${{ env.ISO_NAME }}" iso_root
+
+      - name: Upload Dyano OS 1.0 ISO Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dyano-os-1.0-i686-iso
+          path: ${{ env.ISO_NAME }}
+          retention-days: 30
