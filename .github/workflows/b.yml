@@ -1,277 +1,504 @@
-name: Dyano OS - Stages to Single ISO
+name: Build Dyano OS 1.0 (32-bit i686 GUI + All Drivers)
 
 on:
   workflow_dispatch:
+    inputs:
+      kernel_version:
+        description: 'Linux Kernel Version'
+        required: false
+        default: '6.6.63'
+      buildroot_version:
+        description: 'Buildroot Version (Independent Base)'
+        required: false
+        default: '2024.02.9'
 
 env:
-  KV: "6.6.35"
-  BB: "1.36.1"
+  OS_NAME: "Dyano OS"
+  OS_ID: "dyano"
+  OS_VERSION: "1.0"
+  OS_CREATOR: "iblast"
+  ARCH: "i686"
+  ISO_NAME: "dyano-os-1.0-i686.iso"
 
 jobs:
-  # ---------- Stage A: kernel + BusyBox shell ----------
-  stage-a:
-    runs-on: ubuntu-22.04
-    timeout-minutes: 180
+  build-dyano-os:
+    name: Build Dyano OS 1.0 (32-bit GUI)
+    runs-on: ubuntu-24.04
+
     steps:
-      - name: Install tools
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install host build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-multilib libc6-dev-i386 binutils bc bison flex \
-            libelf-dev libssl-dev make perl wget xz-utils bzip2 cpio gzip file
+          sudo apt-get install -y \
+            build-essential bc bison flex libssl-dev libelf-dev \
+            cpio unzip rsync wget git python3 python3-pil file \
+            xorriso mtools dosfstools squashfs-tools \
+            grub-pc-bin grub-common syslinux isolinux
 
-      - name: Download sources
+      - name: Download Buildroot (Independent 32-bit Base - Not Debian/Ubuntu)
         run: |
-          wget -q https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-${KV}.tar.xz
-          wget -q https://busybox.net/downloads/busybox-${BB}.tar.bz2
-          tar -xf linux-${KV}.tar.xz
-          tar -xjf busybox-${BB}.tar.bz2
+          wget -q "https://buildroot.org/downloads/buildroot-${{ inputs.buildroot_version }}.tar.xz"
+          tar -xf "buildroot-${{ inputs.buildroot_version }}.tar.xz"
+          mv "buildroot-${{ inputs.buildroot_version }}" buildroot
 
-      - name: Build kernel (i386)
+      - name: Create Dyano OS Overlay, Wallpapers & Custom Icons
         run: |
-          cd linux-${KV}
-          make ARCH=i386 tinyconfig
-          for o in BLK_DEV_INITRD RD_GZIP BINFMT_ELF BINFMT_SCRIPT PROC_FS SYSFS TMPFS \
-                   DEVTMPFS DEVTMPFS_MOUNT TTY VT VT_CONSOLE VGA_CONSOLE PRINTK \
-                   SERIAL_8250 SERIAL_8250_CONSOLE EXT4_FS BLOCK PCI ATA ATA_SFF \
-                   ATA_BMDMA ATA_PIIX SCSI BLK_DEV_SD MULTIUSER UNIX FILE_LOCKING; do
-            scripts/config --enable $o
-          done
-          make ARCH=i386 olddefconfig
-          make ARCH=i386 -j$(nproc) bzImage
-          cp arch/x86/boot/bzImage $GITHUB_WORKSPACE/vmlinuz
+          mkdir -p overlay/etc/skel/.config/openbox
+          mkdir -p overlay/etc/skel/.config/tint2
+          mkdir -p overlay/etc/skel/.config/pcmanfm/default
+          mkdir -p overlay/etc/skel/.config/gtk-3.0
+          mkdir -p overlay/etc/skel/Desktop
+          mkdir -p overlay/etc/default
+          mkdir -p overlay/usr/local/bin
+          mkdir -p overlay/usr/share/backgrounds/dyano
+          mkdir -p overlay/usr/share/icons/hicolor/48x48/apps
 
-      - name: Build static BusyBox (i386)
-        run: |
-          cd busybox-${BB}
-          make defconfig
-          sed -i 's/# CONFIG_STATIC is not set/CONFIG_STATIC=y/' .config
-          yes "" | make oldconfig
-          make -j$(nproc) CC="gcc -m32" HOSTCC=gcc
-          file busybox | grep -q "80386" || { echo "BusyBox is not 32-bit"; exit 1; }
-          make CONFIG_PREFIX=$GITHUB_WORKSPACE/root install
+          # Generate sleek Dyano OS wallpaper & installer icon (PNG images)
+          python3 - << 'PYEOF'
+          from PIL import Image, ImageDraw
 
-      - name: Build initramfs
+          # 1. Wallpaper (1366x768 - ideal for Acer Aspire & 32-bit laptops)
+          w, h = 1366, 768
+          img = Image.new("RGB", (w, h), "#111622")
+          draw = ImageDraw.Draw(img)
+          for y in range(h):
+              r = int(17 + (y / h) * 14)
+              g = int(22 + (y / h) * 28)
+              b = int(34 + (y / h) * 48)
+              draw.line([(0, y), (w, y)], fill=(r, g, b))
+          # Subtle geometric accent circles
+          draw.ellipse([900, -120, 1500, 480], outline="#2e4a7d", width=3)
+          draw.ellipse([960, -60, 1440, 420], outline="#3b6ea5", width=2)
+          img.save("overlay/usr/share/backgrounds/dyano/wallpaper.png")
+
+          # 2. Custom Setup Installer Icon (48x48 PNG)
+          icon = Image.new("RGBA", (48, 48), (0, 0, 0, 0))
+          idraw = ImageDraw.Draw(icon)
+          idraw.rounded_rectangle([2, 2, 46, 46], radius=10, fill="#2b6cb0", outline="#90cdf4", width=2)
+          idraw.polygon([(24, 10), (24, 28), (16, 22), (24, 32), (32, 22), (24, 28)], fill="#ffffff")
+          idraw.rectangle([12, 34, 36, 38], fill="#ffffff")
+          icon.save("overlay/usr/share/icons/hicolor/48x48/apps/dyano-setup.png")
+          PYEOF
+
+          # System identity (/etc/os-release)
+          cat << 'EOF' > overlay/etc/os-release
+          NAME="Dyano OS"
+          PRETTY_NAME="Dyano OS 1.0 (32-bit)"
+          ID=dyano
+          VERSION="1.0"
+          VERSION_ID="1.0"
+          AUTHOR="iblast"
+          HOME_URL="https://github.com/iblast/dyano-os"
+          EOF
+
+          cat << 'EOF' > overlay/etc/issue
+          Welcome to Dyano OS 1.0 (32-bit i686) - Created by iblast
+          \n \l
+          EOF
+
+          echo "dyano-os" > overlay/etc/hostname
+
+          # GRUB configuration with os-prober enabled to detect existing OSes
+          cat << 'EOF' > overlay/etc/default/grub
+          GRUB_DEFAULT=0
+          GRUB_TIMEOUT=5
+          GRUB_DISTRIBUTOR="Dyano OS 1.0"
+          GRUB_CMDLINE_LINUX_DEFAULT="quiet splash"
+          GRUB_DISABLE_OS_PROBER=false
+          EOF
+
+      - name: Configure Full GUI Desktop (Openbox + Tint2 + PCManFM + Icons + Wallpaper)
         run: |
-          cd $GITHUB_WORKSPACE/root
-          mkdir -p proc sys dev etc tmp root
-          cat > init <<'EOF'
+          # GTK3 theme & Papirus icons
+          cat << 'EOF' > overlay/etc/skel/.config/gtk-3.0/settings.ini
+          [Settings]
+          gtk-icon-theme-name=Papirus
+          gtk-theme-name=Adwaita-dark
+          gtk-font-name=DejaVu Sans 10
+          EOF
+
+          # PCManFM desktop wallpaper & icons config
+          cat << 'EOF' > overlay/etc/skel/.config/pcmanfm/default/desktop-items-0.conf
+          [*]
+          wallpaper_mode=stretch
+          wallpaper_common=1
+          wallpaper=/usr/share/backgrounds/dyano/wallpaper.png
+          desktop_bg=#111622
+          desktop_fg=#ffffff
+          desktop_shadow=#000000
+          show_wm_menu=0
+          show_documents=0
+          show_trash=1
+          show_mounts=1
+          EOF
+
+          # Openbox autostart
+          cat << 'EOF' > overlay/etc/skel/.config/openbox/autostart
+          feh --bg-scale /usr/share/backgrounds/dyano/wallpaper.png &
+          pcmanfm --desktop --profile default &
+          tint2 &
+          nm-applet &
+          volumeicon &
+          EOF
+
+          # Clean dark Tint2 panel with app icons & Wi-Fi/system tray
+          cat << 'EOF' > overlay/etc/skel/.config/tint2/tint2rc
+          rounded = 6
+          background_color = #161b26 92
+          border_width = 0
+          panel_items = LTSC
+          panel_size = 100% 38
+          panel_position = bottom center horizontal
+          taskbar_mode = single_desktop
+          task_text = 1
+          task_icon = 1
+          task_font = DejaVu Sans 9
+          task_font_color = #eceff4 100
+          systray_icon_size = 20
+          clock_format = %H:%M  %d/%m/%Y
+          clock_font = DejaVu Sans Bold 9
+          clock_font_color = #88c0d0 100
+          launcher_icon_theme = Papirus
+          launcher_icon_size = 24
+          launcher_item_app = /usr/share/applications/pcmanfm.desktop
+          launcher_item_app = /usr/share/applications/lxterminal.desktop
+          launcher_item_app = /usr/share/applications/netsurf.desktop
+          launcher_item_app = /usr/share/applications/gparted.desktop
+          EOF
+
+          # Graphical Desktop Shortcut for Dyano Setup Installer
+          cat << 'EOF' > overlay/etc/skel/Desktop/dyano-setup.desktop
+          [Desktop Entry]
+          Version=1.0
+          Type=Application
+          Name=Install Dyano OS 1.0 (Setup)
+          Comment=Graphical System Installer with Partition Selector & GRUB OS Detection
+          Exec=sudo /usr/local/bin/dyano-setup
+          Icon=/usr/share/icons/hicolor/48x48/apps/dyano-setup.png
+          Terminal=false
+          Categories=System;
+          EOF
+          chmod +x overlay/etc/skel/Desktop/dyano-setup.desktop
+
+      - name: Create Graphical Setup Installer (Zenity GUI + Partition Selector + GRUB)
+        run: |
+          cat << 'EOF' > overlay/usr/local/bin/dyano-setup
           #!/bin/sh
-          mount -t proc proc /proc
-          mount -t sysfs sysfs /sys
-          mount -t devtmpfs devtmpfs /dev 2>/dev/null
-          echo "Dyano OS Stage A - shell ready"
-          exec /bin/sh
+          # Dyano OS 1.0 Graphical Installer (setup) - Created by iblast
+          set -e
+
+          if [ "$(id -u)" -ne 0 ]; then
+            zenity --error --title="Dyano OS Setup" --text="Please run Setup as root (sudo dyano-setup)." 2>/dev/null || echo "Run as root."
+            exit 1
+          fi
+
+          # List available partitions for GUI selection
+          PART_LIST=$(lsblk -lnpo NAME,SIZE,FSTYPE,LABEL | awk '$1 ~ /[0-9]$/ {print $1 "|" $2 "|" ($3?$3:"unknown") "|" ($4?$4:"none")}')
+          if [ -z "$PART_LIST" ]; then
+            zenity --error --title="Dyano OS 1.0 Setup" --text="No disk partitions found. Please create a partition using GParted first."
+            exit 1
+          fi
+
+          ROWS=""
+          IFS='
+          '
+          for line in $PART_LIST; do
+            dev=$(echo "$line" | cut -d'|' -f1)
+            sz=$(echo "$line" | cut -d'|' -f2)
+            fs=$(echo "$line" | cut -d'|' -f3)
+            lbl=$(echo "$line" | cut -d'|' -f4)
+            ROWS="$ROWS $dev $sz $fs $lbl"
+          done
+
+          TARGET_PART=$(zenity --list \
+            --title="Dyano OS 1.0 Setup (by iblast)" \
+            --text="Select the target partition to install Dyano OS 1.0:" \
+            --width=560 --height=320 \
+            --column="Partition" --column="Size" --column="Filesystem" --column="Label" \
+            $ROWS)
+
+          [ -z "$TARGET_PART" ] && exit 0
+          TARGET_DISK="/dev/$(lsblk -no PKNAME "$TARGET_PART" | head -n1)"
+
+          if zenity --question --title="Format Partition?" --text="Format $TARGET_PART as ext4? (Recommended for clean install)"; then
+            mkfs.ext4 -F -L "DYANO_OS" "$TARGET_PART"
+          fi
+
+          NEW_USER=$(zenity --entry --title="User Account" --text="Enter your username:" --entry-text="dyano")
+          NEW_USER=${NEW_USER:-dyano}
+          NEW_PASS=$(zenity --password --title="Password for $NEW_USER")
+
+          (
+            echo "10" ; echo "# Mounting $TARGET_PART..."
+            mkdir -p /mnt/dyano_target
+            mount "$TARGET_PART" /mnt/dyano_target
+
+            echo "25" ; echo "# Copying Dyano OS 1.0 system files..."
+            rsync -aAX \
+              --exclude={"/dev/*","/proc/*","/sys/*","/tmp/*","/run/*","/mnt/*","/media/*","/lost+found"} \
+              / /mnt/dyano_target/
+            mkdir -p /mnt/dyano_target/dev /mnt/dyano_target/proc /mnt/dyano_target/sys /mnt/dyano_target/tmp /mnt/dyano_target/run
+
+            echo "65" ; echo "# Generating /etc/fstab..."
+            PART_UUID=$(blkid -s UUID -o value "$TARGET_PART")
+            cat << FSTAB > /mnt/dyano_target/etc/fstab
+          UUID=$PART_UUID  /      ext4  defaults,noatime  0  1
+          proc             /proc  proc  defaults          0  0
+          sysfs            /sys   sysfs defaults          0  0
+          tmpfs            /tmp   tmpfs defaults          0  0
+          FSTAB
+
+            echo "75" ; echo "# Creating user account ($NEW_USER)..."
+            chroot /mnt/dyano_target adduser -D -s /bin/sh "$NEW_USER" 2>/dev/null || true
+            if [ -n "$NEW_PASS" ]; then
+              echo "$NEW_USER:$NEW_PASS" | chroot /mnt/dyano_target chpasswd
+            fi
+
+            echo "85" ; echo "# Scanning hard drive for other OSes & installing GRUB..."
+            mount --bind /dev /mnt/dyano_target/dev
+            mount --bind /proc /mnt/dyano_target/proc
+            mount --bind /sys /mnt/dyano_target/sys
+            chroot /mnt/dyano_target grub-install --target=i386-pc "$TARGET_DISK"
+            chroot /mnt/dyano_target os-prober || true
+            chroot /mnt/dyano_target grub-mkconfig -o /boot/grub/grub.cfg
+
+            umount /mnt/dyano_target/sys
+            umount /mnt/dyano_target/proc
+            umount /mnt/dyano_target/dev
+            umount /mnt/dyano_target
+            echo "100" ; echo "# Installation complete!"
+          ) | zenity --progress --title="Installing Dyano OS 1.0" --percentage=0 --auto-close --width=450
+
+          zenity --info --title="Dyano OS 1.0 Setup" --text="Dyano OS 1.0 has been installed to $TARGET_PART!\nGRUB scanned your drive for existing systems.\nYou can now reboot."
           EOF
-          chmod 755 init
-          find . | cpio -H newc -o | gzip -9 > $GITHUB_WORKSPACE/initramfs.gz
+          chmod +x overlay/usr/local/bin/dyano-setup
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: stage-a
-          path: |
-            vmlinuz
-            initramfs.gz
-          retention-days: 1
-
-  # ---------- Stage B: graphics + mouse kernel ----------
-  stage-b:
-    runs-on: ubuntu-22.04
-    timeout-minutes: 30
-    steps:
-      - name: Install tools
+      - name: Create Universal Wi-Fi, Ethernet, GPU & Audio Kernel Fragment
         run: |
-          sudo apt-get update
-          sudo apt-get install -y gcc-multilib binutils imagemagick
+          cat << 'EOF' > kernel-all-drivers.config
+          # Wireless / Wi-Fi Core
+          CONFIG_WIRELESS=y
+          CONFIG_CFG80211=m
+          CONFIG_MAC80211=m
+          CONFIG_RFKILL=m
 
-      - name: Convert wallpaper to raw pixels
-        run: |
-          mkdir -p build
-          convert -size 1024x768 gradient:'#000033'-'#003333' -alpha off BGRA:build/bg.raw
+          # Atheros / Qualcomm Wi-Fi (Common in Acer Aspire)
+          CONFIG_ATH_COMMON=m
+          CONFIG_ATH5K=m
+          CONFIG_ATH9K=m
+          CONFIG_ATH9K_HTC=m
+          CONFIG_ATH10K=m
+          CONFIG_ATH10K_PCI=m
 
-      - name: Build kernel
-        run: |
-          cd build
-          cat > boot.S <<'EOF'
-          .set MAGIC, 0x1BADB002
-          .set FLAGS, 0x00000004
-          .set CHECK, -(MAGIC+FLAGS)
-          .section .multiboot
-          .align 4
-          .long MAGIC
-          .long FLAGS
-          .long CHECK
-          .long 0, 0, 0, 0, 0
-          .long 0
-          .long 1024
-          .long 768
-          .long 32
-          .section .bss
-          .align 16
-          stack: .skip 16384
-          .section .text
-          .global _start
-          _start:
-            mov $stack+16384, %esp
-            push %ebx
-            call kmain
-          1: cli
-            hlt
-            jmp 1b
+          # Intel Wi-Fi (PRO/Wireless, Centrino, iwlwifi)
+          CONFIG_IWLWIFI=m
+          CONFIG_IWLDVM=m
+          CONFIG_IWLMVM=m
+          CONFIG_IWL3945=m
+          CONFIG_IWL4965=m
+
+          # Broadcom Wi-Fi (Common in Acer Aspire)
+          CONFIG_B43=m
+          CONFIG_BRCMSMAC=m
+          CONFIG_BRCMFMAC=m
+          CONFIG_BRCMFMAC_PCI=y
+          CONFIG_BRCMFMAC_USB=y
+
+          # Realtek Wi-Fi (PCIe & USB)
+          CONFIG_RTL_CARDS=m
+          CONFIG_RTL8180=m
+          CONFIG_RTL8187=m
+          CONFIG_RTL8192CE=m
+          CONFIG_RTL8192SE=m
+          CONFIG_RTL8192DE=m
+          CONFIG_RTL8723AE=m
+          CONFIG_RTL8723BE=m
+          CONFIG_RTL8188EE=m
+          CONFIG_RTL8192EE=m
+          CONFIG_RTL8821AE=m
+          CONFIG_RTL8192CU=m
+          CONFIG_RTL8XXXU=m
+          CONFIG_RTW88=m
+          CONFIG_RTW88_8821CE=m
+          CONFIG_RTW88_8822BE=m
+          CONFIG_RTW88_8822CE=m
+
+          # Ralink / MediaTek Wi-Fi
+          CONFIG_RT2X00=m
+          CONFIG_RT2400PCI=m
+          CONFIG_RT2500PCI=m
+          CONFIG_RT61PCI=m
+          CONFIG_RT2800PCI=m
+          CONFIG_RT2500USB=m
+          CONFIG_RT73USB=m
+          CONFIG_RT2800USB=m
+          CONFIG_MT7601U=m
+
+          # Ethernet (Broadcom, Realtek, Intel, Atheros)
+          CONFIG_R8169=m
+          CONFIG_E1000=m
+          CONFIG_E1000E=m
+          CONFIG_ATL1=m
+          CONFIG_ATL1E=m
+          CONFIG_ATL1C=m
+          CONFIG_TIGON3=m
+
+          # Graphics & Audio for Acer Aspire & 32-bit PCs
+          CONFIG_DRM=y
+          CONFIG_DRM_I915=y
+          CONFIG_DRM_RADEON=m
+          CONFIG_DRM_NOUVEAU=m
+          CONFIG_SND_HDA_INTEL=m
+          CONFIG_SND_HDA_CODEC_REALTEK=m
           EOF
-          cat > kernel.c <<'EOF'
-          #include <stdint.h>
-          #define W 1024
-          #define H 768
-          #define PITCH (W*4)
-          #define TASKBAR_H 40
-          #define CW 11
-          #define CH 16
-          extern const uint8_t _binary_bg_raw_start[];
-          static uint8_t *fb;
-          static int mx = 512, my = 384;
-          static uint8_t pk[3];
-          static int idx = 0;
-          static uint32_t under[CH][CW];
-          static inline void outb(uint16_t p, uint8_t v){ __asm__ volatile("outb %0,%1"::"a"(v),"Nd"(p)); }
-          static inline uint8_t inb(uint16_t p){ uint8_t r; __asm__ volatile("inb %1,%0":"=a"(r):"Nd"(p)); return r; }
-          static uint32_t bg(int x,int y){
-            if (y >= H - TASKBAR_H) return 0x00202428;
-            return ((const uint32_t*)_binary_bg_raw_start)[y*W+x];
-          }
-          static void put(int x,int y,uint32_t c){ *(volatile uint32_t*)(fb + y*PITCH + x*4) = c; }
-          static void scene(void){
-            for(int y=0;y<H;y++) for(int x=0;x<W;x++) put(x,y,bg(x,y));
-            for(int y=H-34;y<H-6;y++) for(int x=8;x<108;x++) put(x,y,0x002E8B57);
-          }
-          static const char arrow[CH][CW+1] = {
-            "2..........","22.........","212........","2112.......",
-            "21112......","211112.....","2111112....","21111112...",
-            "211111112..","2111111122.","21111122...","2112.2112..",
-            "22..2112...","2....2112..",".....22112..","......22..."
-          };
-          static void save_under(int x,int y){
-            for(int r=0;r<CH;r++) for(int c=0;c<CW;c++){
-              int px=x+c, py=y+r;
-              if(px>=0&&py>=0&&px<W&&py<H) under[r][c]=bg(px,py);
-            }
-          }
-          static void restore_under(int x,int y){
-            for(int r=0;r<CH;r++) for(int c=0;c<CW;c++){
-              int px=x+c, py=y+r;
-              if(px>=0&&py>=0&&px<W&&py<H) put(px,py,under[r][c]);
-            }
-          }
-          static void draw_cursor(int x,int y){
-            for(int r=0;r<CH;r++) for(int c=0;c<CW;c++){
-              char p=arrow[r][c];
-              if(p=='1') put(x+c,y+r,0x00FFFFFF);
-              else if(p=='2') put(x+c,y+r,0x00000000);
-            }
-          }
-          static void ps2_wait_w(void){ while(inb(0x64)&2); }
-          static void ps2_wait_r(void){ while(!(inb(0x64)&1)); }
-          static void ps2_cmd(uint8_t c){ ps2_wait_w(); outb(0x64,c); }
-          static void ps2_out(uint8_t d){ ps2_wait_w(); outb(0x60,d); }
-          static void mouse_init(void){
-            ps2_cmd(0xA8);
-            ps2_cmd(0x20); ps2_wait_r();
-            uint8_t cfg = inb(0x60) | 2;
-            ps2_cmd(0x60); ps2_out(cfg);
-            ps2_cmd(0xD4); ps2_out(0xF6); ps2_wait_r(); inb(0x60);
-            ps2_cmd(0xD4); ps2_out(0xF4); ps2_wait_r(); inb(0x60);
-          }
-          static void packet(void){
-            int dx=pk[1], dy=pk[2];
-            if(pk[0]&0x10) dx-=256;
-            if(pk[0]&0x20) dy-=256;
-            int nx=mx+dx, ny=my-dy;
-            if(nx<0) nx=0;
-            if(ny<0) ny=0;
-            if(nx>W-CW) nx=W-CW;
-            if(ny>H-CH) ny=H-CH;
-            if(nx==mx&&ny==my) return;
-            restore_under(mx,my);
-            mx=nx; my=ny;
-            save_under(mx,my);
-            draw_cursor(mx,my);
-          }
-          void kmain(uint32_t info){
-            fb = (uint8_t*)(uint32_t)(*(uint64_t*)(info+88));
-            scene();
-            mouse_init();
-            save_under(mx,my);
-            draw_cursor(mx,my);
-            for(;;){
-              uint8_t st=inb(0x64);
-              if(!(st&1)) continue;
-              uint8_t d=inb(0x60);
-              if(!(st&0x20)) continue;
-              if(idx==0 && !(d&8)) continue;
-              pk[idx++]=d;
-              if(idx==3){ idx=0; packet(); }
-            }
-          }
-          EOF
-          cat > link.ld <<'EOF'
-          ENTRY(_start)
-          SECTIONS {
-            . = 1M;
-            .text : { *(.multiboot) *(.text*) }
-            .rodata : { *(.rodata*) }
-            .data : { *(.data*) }
-            .bss : { *(.bss*) *(COMMON) }
-          }
-          EOF
-          as --32 boot.S -o boot.o
-          gcc -m32 -ffreestanding -fno-stack-protector -fno-pic -nostdlib -O2 -c kernel.c -o kernel.o
-          ld -m elf_i386 -r -b binary -o bg.o bg.raw
-          ld -m elf_i386 -T link.ld -o kernel.elf boot.o kernel.o bg.o
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: stage-b
-          path: build/kernel.elf
-          retention-days: 1
-
-  # ---------- Combine: one ISO with a menu for both stages ----------
-  combine-iso:
-    needs: [stage-a, stage-b]
-    runs-on: ubuntu-22.04
-    timeout-minutes: 20
-    steps:
-      - name: Install tools
+      - name: Generate Buildroot 32-bit i686 Defconfig (GUI + All Wi-Fi Firmware)
         run: |
-          sudo apt-get update
-          sudo apt-get install -y grub-pc-bin grub-common xorriso mtools
+          cat << EOF > buildroot/configs/dyano_i686_defconfig
+          # Architecture: 32-bit x86 (i686) optimized for older PCs (Acer Aspire)
+          BR2_x86_i686=y
+          BR2_TOOLCHAIN_BUILDROOT_GLIBC=y
+          BR2_TOOLCHAIN_BUILDROOT_CXX=y
 
-      - uses: actions/download-artifact@v4
-        with:
-          path: parts
+          # System Identity
+          BR2_TARGET_GENERIC_HOSTNAME="dyano-os"
+          BR2_TARGET_GENERIC_ISSUE="Welcome to Dyano OS 1.0 (32-bit GUI) by iblast"
+          BR2_ROOTFS_OVERLAY="$(pwd)/overlay"
 
-      - name: Assemble ISO
+          # Linux Kernel + Universal Drivers Fragment
+          BR2_LINUX_KERNEL=y
+          BR2_LINUX_KERNEL_CUSTOM_VERSION=y
+          BR2_LINUX_KERNEL_CUSTOM_VERSION_VALUE="${{ inputs.kernel_version }}"
+          BR2_LINUX_KERNEL_USE_ARCH_DEFAULT_CONFIG=y
+          BR2_LINUX_KERNEL_CONFIG_FRAGMENT_FILES="$(pwd)/kernel-all-drivers.config"
+
+          # All Wi-Fi, Ethernet & Hardware Firmware Packages
+          BR2_PACKAGE_LINUX_FIRMWARE=y
+          BR2_PACKAGE_LINUX_FIRMWARE_ATHEROS_6002=y
+          BR2_PACKAGE_LINUX_FIRMWARE_ATHEROS_6003=y
+          BR2_PACKAGE_LINUX_FIRMWARE_ATHEROS_6004=y
+          BR2_PACKAGE_LINUX_FIRMWARE_ATHEROS_7010=y
+          BR2_PACKAGE_LINUX_FIRMWARE_ATHEROS_9170=y
+          BR2_PACKAGE_LINUX_FIRMWARE_ATHEROS_9271=y
+          BR2_PACKAGE_LINUX_FIRMWARE_ATHEROS_10K_QCA988X=y
+          BR2_PACKAGE_LINUX_FIRMWARE_ATHEROS_10K_QCA6174=y
+          BR2_PACKAGE_LINUX_FIRMWARE_BRCM_BCM43XX=y
+          BR2_PACKAGE_LINUX_FIRMWARE_BRCM_BCM43XXX=y
+          BR2_PACKAGE_LINUX_FIRMWARE_IWLWIFI_3160=y
+          BR2_PACKAGE_LINUX_FIRMWARE_IWLWIFI_3168=y
+          BR2_PACKAGE_LINUX_FIRMWARE_IWLWIFI_3945=y
+          BR2_PACKAGE_LINUX_FIRMWARE_IWLWIFI_4965=y
+          BR2_PACKAGE_LINUX_FIRMWARE_IWLWIFI_5000=y
+          BR2_PACKAGE_LINUX_FIRMWARE_IWLWIFI_6000G2A=y
+          BR2_PACKAGE_LINUX_FIRMWARE_IWLWIFI_6000G2B=y
+          BR2_PACKAGE_LINUX_FIRMWARE_IWLWIFI_7260=y
+          BR2_PACKAGE_LINUX_FIRMWARE_IWLWIFI_7265=y
+          BR2_PACKAGE_LINUX_FIRMWARE_IWLWIFI_8000C=y
+          BR2_PACKAGE_LINUX_FIRMWARE_IWLWIFI_8265=y
+          BR2_PACKAGE_LINUX_FIRMWARE_IWLWIFI_9XXX=y
+          BR2_PACKAGE_LINUX_FIRMWARE_MEDIATEK_MT7601U=y
+          BR2_PACKAGE_LINUX_FIRMWARE_RALINK_RT61=y
+          BR2_PACKAGE_LINUX_FIRMWARE_RALINK_RT73=y
+          BR2_PACKAGE_LINUX_FIRMWARE_RALINK_RT2XX=y
+          BR2_PACKAGE_LINUX_FIRMWARE_REALTEK_RTL8188EU=y
+          BR2_PACKAGE_LINUX_FIRMWARE_REALTEK_RTL8192CU=y
+          BR2_PACKAGE_LINUX_FIRMWARE_REALTEK_RTL8192EE=y
+          BR2_PACKAGE_LINUX_FIRMWARE_REALTEK_RTL8723AU=y
+          BR2_PACKAGE_LINUX_FIRMWARE_REALTEK_RTL8723BE=y
+          BR2_PACKAGE_LINUX_FIRMWARE_REALTEK_RTL8821AE=y
+          BR2_PACKAGE_LINUX_FIRMWARE_REALTEK_RTL88XX=y
+          BR2_PACKAGE_LINUX_FIRMWARE_RTL_8169=y
+          BR2_PACKAGE_B43_FIRMWARE=y
+
+          # Networking, Wi-Fi Tools & Audio
+          BR2_PACKAGE_EUDEV=y
+          BR2_PACKAGE_NETWORK_MANAGER=y
+          BR2_PACKAGE_NETWORK_MANAGER_TUI=y
+          BR2_PACKAGE_WPA_SUPPLICANT=y
+          BR2_PACKAGE_WIRELESS_TOOLS=y
+          BR2_PACKAGE_IW=y
+          BR2_PACKAGE_PCIUTILS=y
+          BR2_PACKAGE_USBUTILS=y
+          BR2_PACKAGE_ALSA_UTILS=y
+
+          # Bootloader & Dual-Boot Detection (GRUB2 + os-prober)
+          BR2_TARGET_GRUB2=y
+          BR2_TARGET_GRUB2_I386_PC=y
+          BR2_PACKAGE_OS_PROBER=y
+          BR2_PACKAGE_E2FSPROGS=y
+          BR2_PACKAGE_DOSFSTOOLS=y
+          BR2_PACKAGE_PARTED=y
+          BR2_PACKAGE_UTIL_LINUX_LSBLK=y
+          BR2_PACKAGE_RSYNC=y
+
+          # Display Server & Graphics Drivers
+          BR2_PACKAGE_XORG7=y
+          BR2_PACKAGE_XSERVER_XORG_SERVER=y
+          BR2_PACKAGE_XDRIVER_XF86_VIDEO_INTEL=y
+          BR2_PACKAGE_XDRIVER_XF86_VIDEO_ATI=y
+          BR2_PACKAGE_XDRIVER_XF86_VIDEO_NOUVEAU=y
+          BR2_PACKAGE_XDRIVER_XF86_VIDEO_VESA=y
+          BR2_PACKAGE_XDRIVER_XF86_VIDEO_FBDEV=y
+          BR2_PACKAGE_XDRIVER_XF86_INPUT_LIBINPUT=y
+
+          # GUI Desktop, Icons, Wallpapers & Graphical Setup
+          BR2_PACKAGE_OPENBOX=y
+          BR2_PACKAGE_TINT2=y
+          BR2_PACKAGE_PCMANFM=y
+          BR2_PACKAGE_FEH=y
+          BR2_PACKAGE_SLIM=y
+          BR2_PACKAGE_ADWAITA_ICON_THEME=y
+          BR2_PACKAGE_HICOLOR_ICON_THEME=y
+          BR2_PACKAGE_DEJAVU=y
+          BR2_PACKAGE_ZENITY=y
+          BR2_PACKAGE_SUDO=y
+
+          # Essential & Lightweight GUI Applications
+          BR2_PACKAGE_LXTERMINAL=y
+          BR2_PACKAGE_MOUSEPAD=y
+          BR2_PACKAGE_NETSURF=y
+          BR2_PACKAGE_MPV=y
+          BR2_PACKAGE_VIEWNIOR=y
+          BR2_PACKAGE_XARCHIVER=y
+          BR2_PACKAGE_HTOP=y
+          BR2_PACKAGE_GPARTED=y
+
+          # RootFS Output
+          BR2_TARGET_ROOTFS_SQUASHFS=y
+          BR2_TARGET_ROOTFS_EXT2=y
+          BR2_TARGET_ROOTFS_EXT2_4=y
+          EOF
+
+      - name: Build Dyano OS 1.0 RootFS & Kernel
         run: |
-          mkdir -p iso/boot/grub
-          cp parts/stage-a/vmlinuz parts/stage-a/initramfs.gz iso/boot/
-          cp parts/stage-b/kernel.elf iso/boot/
-          cat > iso/boot/grub/grub.cfg <<'EOF'
+          cd buildroot
+          make dyano_i686_defconfig
+          make -j$(nproc)
+
+      - name: Assemble Bootable 32-bit Live/Installer ISO
+        run: |
+          mkdir -p iso_root/boot/grub iso_root/live
+          cp buildroot/output/images/bzImage iso_root/boot/vmlinuz
+          cp buildroot/output/images/rootfs.squashfs iso_root/live/filesystem.squashfs
+
+          cat << 'EOF' > iso_root/boot/grub/grub.cfg
+          set default=0
           set timeout=5
-          set default=1
-          insmod all_video
-          set gfxpayload=1024x768x32
-          menuentry "Dyano OS - Stage A (shell)" {
-            linux /boot/vmlinuz console=tty0
-            initrd /boot/initramfs.gz
-          }
-          menuentry "Dyano OS - Stage B (desktop + mouse)" {
-            multiboot /boot/kernel.elf
-            boot
+
+          menuentry "Dyano OS 1.0 (32-bit GUI Live & Setup)" {
+              linux /boot/vmlinuz root=/dev/ram0 quiet splash
+              initrd /live/filesystem.squashfs
           }
           EOF
-          grub-mkrescue -o dyano-os.iso iso
-          ls -lh dyano-os.iso
 
-      - uses: actions/upload-artifact@v4
+          grub-mkrescue -o "${{ env.ISO_NAME }}" iso_root
+
+      - name: Upload Dyano OS 1.0 ISO Artifact
+        uses: actions/upload-artifact@v4
         with:
-          name: dyano-os-single-iso
-          path: dyano-os.iso
-          retention-days: 14
+          name: dyano-os-1.0-i686-iso
+          path: ${{ env.ISO_NAME }}
+          retention-days: 30
