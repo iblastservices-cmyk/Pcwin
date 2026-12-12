@@ -1,4 +1,4 @@
-name: Build Dyano OS 1.0 (Live ISO for Emulator & Real PC)
+name: Build Dyano OS 1.0 (Live ISO + PC Installer ISO)
 
 on:
   workflow_dispatch:
@@ -18,14 +18,15 @@ env:
   OS_VERSION: "1.0"
   OS_CREATOR: "iblast"
   ARCH: "x86"
-  ISO_NAME: "dyano-os-1.0-x86-live.iso"
+  LIVE_ISO_NAME: "dyano-os-1.0-x86-live.iso"
+  INSTALLER_ISO_NAME: "dyano-os-1.0-x86-installer.iso"
   WALLPAPER_URL: "https://raw.githubusercontent.com/vinceliuice/WhiteSur-wallpapers/main/Wallpaper-nord/Mojave-nord-dark.png"
   ICONS_URL: "https://github.com/PapirusDevelopmentTeam/papirus-icon-theme/archive/refs/tags/20260801.tar.gz"
   CA_BUNDLE_URL: "https://curl.se/ca/cacert.pem"
 
 jobs:
-  build-dyano-os-live-iso:
-    name: Build Dyano OS 1.0 Live ISO
+  build-dyano-os-isos:
+    name: Build Dyano OS 1.0 Live ISO & Installer ISO
     runs-on: ubuntu-24.04
 
     steps:
@@ -48,10 +49,10 @@ jobs:
           path: |
             ~/.cache/dyano-dl
             ~/.ccache
-          key: dyano-os-live-iso-${{ inputs.kernel_version }}-${{ inputs.alpine_version }}
+          key: dyano-os-full-${{ inputs.kernel_version }}-${{ inputs.alpine_version }}
           restore-keys: |
-            dyano-os-live-iso-${{ inputs.kernel_version }}-
-            dyano-os-live-iso-
+            dyano-os-full-${{ inputs.kernel_version }}-
+            dyano-os-full-
 
       - name: Fetch Wallpaper, Papirus Icons, Modern SSL & Wi-Fi Firmware
         run: |
@@ -99,14 +100,14 @@ jobs:
             fi
           done
 
-      - name: Create Dyano OS Custom Identity, Live Init, Firewall & Privacy Policy (by iblast)
+      - name: Create Dyano OS Custom Identity, Init, Firewall & Privacy Policy (by iblast)
         run: |
           set -euo pipefail
           mkdir -p overlay/etc/default overlay/etc/init.d overlay/usr/share/dyano-os overlay/var/lib/dyano-deb overlay/sbin
 
           cat << 'EOF' > overlay/etc/os-release
           NAME="Dyano OS"
-          PRETTY_NAME="Dyano OS 1.0 Live (Custom System by iblast)"
+          PRETTY_NAME="Dyano OS 1.0 (Custom System by iblast)"
           ID=dyano
           VERSION="1.0"
           VERSION_ID="1.0"
@@ -115,7 +116,7 @@ jobs:
           EOF
 
           cat << 'EOF' > overlay/etc/issue
-          Welcome to Dyano OS 1.0 Live (Emulator & Real PC) - Created by iblast
+          Welcome to Dyano OS 1.0 - Created by iblast
           \n \l
           EOF
 
@@ -137,7 +138,7 @@ jobs:
             "version": "1.0",
             "maintainer": "iblast",
             "architecture": "x86",
-            "system_type": "Custom Dyano OS Live Stack",
+            "system_type": "Custom Dyano OS Stack",
             "native_packages": [
               {"name": "dyano-browser", "pkg": "dyano-os-browser", "version": "1.0", "author": "iblast"},
               {"name": "dyano-files", "pkg": "dyano-os-files", "version": "1.0", "author": "iblast"},
@@ -156,7 +157,7 @@ jobs:
           cat << 'EOF' > overlay/usr/share/dyano-os/PRIVACY_AND_SECURITY.md
           # Dyano OS 1.0 - Privacy & Security Policy
           **Maintainer & Creator:** iblast
-          **System:** Dyano OS 1.0 Live (Custom System)
+          **System:** Dyano OS 1.0 (Custom System)
 
           ## 1. Zero Telemetry
           - All native `dyano-os` utilities operate locally with zero third-party telemetry.
@@ -207,45 +208,45 @@ jobs:
           mount -t proc proc /proc 2>/dev/null || true
           mount -t sysfs sysfs /sys 2>/dev/null || true
           mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
-          mkdir -p /dev/pts /tmp /run /mnt/live_media /mnt/live_root
+          mkdir -p /dev/pts /tmp /run
           mount -t devpts devpts /dev/pts 2>/dev/null || true
           hostname -F /etc/hostname 2>/dev/null || true
 
-          # Load storage & ISO filesystem modules if available
-          for mod in loop isofs squashfs lz4 sr_mod sd_mod usb_storage ehci_hcd ehci_pci xhci_hcd xhci_pci uhci_hcd; do
-            modprobe "$mod" 2>/dev/null || true
+          # Enable mouse & touch pointer device nodes + gpm/input support
+          mkdir -p /dev/input
+          [ -c /dev/input/mice ] || mknod -m 666 /dev/input/mice c 13 63 2>/dev/null || true
+          [ -c /dev/psaux ] || mknod -m 666 /dev/psaux c 10 1 2>/dev/null || true
+          for i in 0 1 2 3 4 5 6 7; do
+            [ -c "/dev/input/mouse${i}" ] || mknod -m 666 "/dev/input/mouse${i}" c 13 $((32 + i)) 2>/dev/null || true
+            [ -c "/dev/input/event${i}" ] || mknod -m 666 "/dev/input/event${i}" c 13 $((64 + i)) 2>/dev/null || true
           done
-          sleep 1
-
-          SQ_FOUND=""
-          for dev in /dev/sr0 /dev/sr1 /dev/cdrom /dev/sdb1 /dev/sdb /dev/sdc1 /dev/sdc /dev/vda1 /dev/vda /dev/hda /dev/hdb; do
-            if [ -b "$dev" ]; then
-              if mount -o ro "$dev" /mnt/live_media 2>/dev/null; then
-                if [ -f /mnt/live_media/live/filesystem.squashfs ]; then
-                  SQ_FOUND="/mnt/live_media/live/filesystem.squashfs"
-                  break
-                fi
-                umount /mnt/live_media 2>/dev/null || true
-              fi
-            fi
-          done
-
-          if [ -n "$SQ_FOUND" ] && command -v unsquashfs >/dev/null 2>&1; then
-            mount -t tmpfs -o size=75% tmpfs /mnt/live_root 2>/dev/null || true
-            unsquashfs -f -d /mnt/live_root "$SQ_FOUND" >/dev/null 2>&1 || true
-            if [ -x /mnt/live_root/bin/sh ]; then
-              mount --move /proc /mnt/live_root/proc 2>/dev/null || true
-              mount --move /sys /mnt/live_root/sys 2>/dev/null || true
-              mount --move /dev /mnt/live_root/dev 2>/dev/null || true
-              cd /mnt/live_root
-              exec chroot . /bin/sh
-            fi
+          modprobe psmouse 2>/dev/null || true
+          modprobe usbhid 2>/dev/null || true
+          modprobe mousedev 2>/dev/null || true
+          modprobe evdev 2>/dev/null || true
+          if command -v gpm >/dev/null 2>&1 && [ -c /dev/input/mice ]; then
+            gpm -m /dev/input/mice -t imps2 2>/dev/null || true
           fi
 
           for s in /etc/init.d/S*; do
             [ -x "$s" ] && "$s" start || true
           done
-          echo "Dyano OS 1.0 Live (by iblast) ready."
+
+          echo "======================================================"
+          echo "  Dyano OS 1.0 Ready (Created by iblast)"
+          echo "  Mouse / Touch Pointer: /dev/input/mice & evdev active"
+          echo "  Install to Hard Drive: /usr/local/bin/dyano-setup"
+          echo "======================================================"
+
+          if [ "${DYANO_AUTO_SETUP:-0}" = "1" ]; then
+            echo "[Installer Mode] Launching Dyano OS Setup..."
+            if [ -n "${DISPLAY:-}" ] && command -v python3 >/dev/null 2>&1; then
+              python3 /usr/local/bin/dyano-setup || true
+            else
+              /usr/local/bin/dyano-setup-cli || true
+            fi
+          fi
+
           exec /bin/sh
           EOF
           chmod +x overlay/sbin/dyano-init
@@ -253,12 +254,12 @@ jobs:
           cat << 'EOF' > overlay/etc/default/grub
           GRUB_DEFAULT=0
           GRUB_TIMEOUT=5
-          GRUB_DISTRIBUTOR="Dyano OS 1.0 Live"
-          GRUB_CMDLINE_LINUX_DEFAULT="quiet splash"
+          GRUB_DISTRIBUTOR="Dyano OS 1.0"
+          GRUB_CMDLINE_LINUX_DEFAULT="quiet"
           GRUB_DISABLE_OS_PROBER=false
           EOF
 
-      - name: Build Custom Dyano OS Apps & GUI/Setup Installer
+      - name: Build Custom Dyano OS Apps, CLI & GUI Setup Installers
         run: |
           set -euo pipefail
           mkdir -p overlay/usr/bin overlay/usr/share/applications overlay/etc/skel/.config/openbox overlay/etc/skel/.config/tint2 overlay/etc/skel/Desktop overlay/usr/local/bin
@@ -857,7 +858,7 @@ jobs:
                   t1 = tk.Frame(nb, bg="#1e2430")
                   nb.add(t1, text="System Info")
                   info = (
-                      "OS: Dyano OS 1.0 Live (Custom System)\n"
+                      "OS: Dyano OS 1.0 (Custom System)\n"
                       "Creator / Maintainer: iblast\n"
                       f"Kernel: {os.uname().release}\n"
                   )
@@ -929,6 +930,60 @@ jobs:
               DyanoControl().mainloop()
           EOF
           chmod +x overlay/usr/bin/dyano-control-center
+
+          cat << 'EOF' > overlay/usr/local/bin/dyano-setup-cli
+          #!/bin/sh
+          # Package: dyano-os-installer-cli (Dyano OS 1.0) | Author: iblast
+          set -e
+          echo "======================================================"
+          echo "   Dyano OS 1.0 PC Hard-Drive Installer (by iblast)"
+          echo "======================================================"
+          echo "Available disks and partitions:"
+          lsblk -o NAME,SIZE,TYPE,FSTYPE,MOUNTPOINT 2>/dev/null || cat /proc/partitions
+          echo ""
+          printf "Enter target partition (e.g. /dev/sda1) or 'q' to exit to shell: "
+          read -r PART
+          [ "$PART" = "q" ] || [ -z "$PART" ] && exit 0
+          if [ ! -b "$PART" ]; then
+            echo "Error: $PART is not a valid block device."
+            exit 1
+          fi
+          printf "Format $PART as ext4? [y/N]: "
+          read -r FMT
+          if [ "$FMT" = "y" ] || [ "$FMT" = "Y" ]; then
+            mkfs.ext4 -F -L DYANO_OS "$PART"
+          fi
+          mkdir -p /mnt/dyano_target
+          mount "$PART" /mnt/dyano_target
+          echo "Copying Dyano OS 1.0 files to $PART..."
+          cp -a /bin /etc /home /lib /opt /root /sbin /usr /var /mnt/dyano_target/ 2>/dev/null || true
+          mkdir -p /mnt/dyano_target/dev /mnt/dyano_target/proc /mnt/dyano_target/sys /mnt/dyano_target/tmp /mnt/dyano_target/run /mnt/dyano_target/boot/grub
+          cp /mnt/live_media/boot/vmlinuz /mnt/dyano_target/boot/vmlinuz 2>/dev/null || true
+          UUID=$(blkid -s UUID -o value "$PART" 2>/dev/null || echo "")
+          if [ -n "$UUID" ]; then
+            echo "UUID=$UUID  /  ext4  defaults,noatime  0  1" > /mnt/dyano_target/etc/fstab
+          else
+            echo "$PART  /  ext4  defaults,noatime  0  1" > /mnt/dyano_target/etc/fstab
+          fi
+          DISK=$(echo "$PART" | sed 's/[0-9]*$//')
+          if command -v grub-install >/dev/null 2>&1; then
+            mount --bind /dev /mnt/dyano_target/dev
+            mount --bind /proc /mnt/dyano_target/proc
+            mount --bind /sys /mnt/dyano_target/sys
+            chroot /mnt/dyano_target grub-install --target=i386-pc "$DISK" || true
+            cat << 'GCFG' > /mnt/dyano_target/boot/grub/grub.cfg
+          set default=0
+          set timeout=5
+          menuentry "Dyano OS 1.0 (Installed by iblast)" {
+              linux /boot/vmlinuz root=LABEL=DYANO_OS init=/sbin/dyano-init rw quiet
+          }
+          GCFG
+            umount /mnt/dyano_target/sys /mnt/dyano_target/proc /mnt/dyano_target/dev
+          fi
+          umount /mnt/dyano_target
+          echo "Installation complete! Remove the ISO/USB and reboot."
+          EOF
+          chmod +x overlay/usr/local/bin/dyano-setup-cli
 
           cat << 'EOF' > overlay/usr/local/bin/dyano-setup
           #!/usr/bin/env python3
@@ -1079,10 +1134,10 @@ jobs:
           EOF
           chmod +x overlay/etc/skel/Desktop/*.desktop
 
-      - name: Build Custom Kernel & Verified Live RootFS Image
+      - name: Build Custom Kernel, Verified RootFS & Native Initramfs (Fix Exec Error -8 & Enable Mouse)
         run: |
           set -euo pipefail
-          rm -rf kernel-src rootfs-build initramfs-build iso_root
+          rm -rf kernel-src rootfs-build initramfs-build iso_live iso_inst
           mkdir -p ~/.cache/dyano-dl kernel-src rootfs-build initramfs-build
 
           cat << 'EOF' > kernel-dyano-fast.config
@@ -1137,13 +1192,20 @@ jobs:
           CONFIG_USB_HID=y
           CONFIG_HID_GENERIC=y
           CONFIG_INPUT=y
+          CONFIG_INPUT_MOUSE=y
           CONFIG_INPUT_EVDEV=y
           CONFIG_INPUT_MOUSEDEV=y
+          CONFIG_INPUT_MOUSEDEV_PSAUX=y
           CONFIG_SERIO=y
           CONFIG_SERIO_I8042=y
+          CONFIG_SERIO_SERPORT=y
           CONFIG_KEYBOARD_ATKBD=y
           CONFIG_MOUSE_PS2=y
+          CONFIG_MOUSE_PS2_ALPS=y
+          CONFIG_MOUSE_PS2_LOGIPS2PP=y
           CONFIG_MOUSE_PS2_SYNAPTICS=y
+          CONFIG_MOUSE_PS2_TOUCHKIT=y
+          CONFIG_MOUSE_SERIAL=y
           CONFIG_FB=y
           CONFIG_FB_VESA=y
           CONFIG_DRM_FBDEV_EMULATION=y
@@ -1218,69 +1280,111 @@ jobs:
           mksquashfs rootfs-build filesystem.squashfs -comp lz4 -noappend
           test -s filesystem.squashfs
 
-          # Build minimal initramfs cpio archive so GRUB boots reliably on both emulators and real PCs
-          mkdir -p initramfs-build/bin initramfs-build/sbin initramfs-build/proc initramfs-build/sys initramfs-build/dev initramfs-build/mnt/live_media initramfs-build/mnt/live_root
-          cp rootfs-build/bin/busybox initramfs-build/bin/busybox 2>/dev/null || cp /bin/busybox initramfs-build/bin/busybox
-          for cmd in sh mount umount mkdir sleep modprobe chroot switch_root ls cat echo mknod; do
+          mkdir -p initramfs-build/bin initramfs-build/sbin initramfs-build/lib initramfs-build/proc initramfs-build/sys initramfs-build/dev/input initramfs-build/mnt/live_media initramfs-build/mnt/live_root
+          cp -a rootfs-build/lib/ld-musl-*.so.1 initramfs-build/lib/
+          cp -a rootfs-build/lib/libc.musl-*.so.1 initramfs-build/lib/ 2>/dev/null || true
+          cp -a rootfs-build/bin/busybox initramfs-build/bin/busybox
+          chmod 0755 initramfs-build/bin/busybox
+          file initramfs-build/bin/busybox
+
+          for cmd in sh mount umount mkdir sleep modprobe chroot switch_root ls cat echo mknod ln; do
             ln -sf /bin/busybox "initramfs-build/bin/$cmd"
           done
+
           cat << 'EOF' > initramfs-build/init
           #!/bin/sh
-          mount -t proc proc /proc
-          mount -t sysfs sysfs /sys
-          mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
-          for mod in loop isofs squashfs lz4 sr_mod sd_mod usb_storage ehci_hcd ehci_pci xhci_hcd xhci_pci uhci_hcd; do
-            modprobe "$mod" 2>/dev/null || true
+          /bin/mount -t proc proc /proc
+          /bin/mount -t sysfs sysfs /sys
+          /bin/mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
+          /bin/mkdir -p /dev/input
+          [ -c /dev/input/mice ] || /bin/mknod -m 666 /dev/input/mice c 13 63 2>/dev/null || true
+
+          for mod in loop isofs squashfs lz4 sr_mod sd_mod usb_storage ehci_hcd ehci_pci xhci_hcd xhci_pci uhci_hcd psmouse usbhid mousedev evdev; do
+            /bin/modprobe "$mod" 2>/dev/null || true
           done
-          sleep 1
+          /bin/sleep 2
+
           for dev in /dev/sr0 /dev/sr1 /dev/cdrom /dev/sdb1 /dev/sdb /dev/sdc1 /dev/sdc /dev/vda1 /dev/vda /dev/hda /dev/hdb; do
             if [ -b "$dev" ]; then
-              if mount -o ro "$dev" /mnt/live_media 2>/dev/null; then
+              if /bin/mount -o ro "$dev" /mnt/live_media 2>/dev/null; then
                 if [ -f /mnt/live_media/live/filesystem.squashfs ]; then
-                  mount -t tmpfs -o size=75% tmpfs /mnt/live_root
-                  mount -o loop /mnt/live_media/live/filesystem.squashfs /mnt/live_root 2>/dev/null || true
+                  /bin/mount -t tmpfs -o size=75% tmpfs /mnt/live_root
+                  /bin/mount -o loop /mnt/live_media/live/filesystem.squashfs /mnt/live_root
                   if [ -x /mnt/live_root/sbin/dyano-init ]; then
-                    mount --move /proc /mnt/live_root/proc 2>/dev/null || true
-                    mount --move /sys /mnt/live_root/sys 2>/dev/null || true
-                    mount --move /dev /mnt/live_root/dev 2>/dev/null || true
-                    exec switch_root /mnt/live_root /sbin/dyano-init
+                    /bin/mkdir -p /mnt/live_root/mnt/live_media
+                    /bin/mount --move /mnt/live_media /mnt/live_root/mnt/live_media 2>/dev/null || true
+                    /bin/mount --move /proc /mnt/live_root/proc 2>/dev/null || true
+                    /bin/mount --move /sys /mnt/live_root/sys 2>/dev/null || true
+                    /bin/mount --move /dev /mnt/live_root/dev 2>/dev/null || true
+                    exec /bin/switch_root /mnt/live_root /sbin/dyano-init
                   fi
                 fi
-                umount /mnt/live_media 2>/dev/null || true
+                /bin/umount /mnt/live_media 2>/dev/null || true
               fi
             fi
           done
+
+          echo "Boot media not found automatically; dropping to initramfs shell."
           exec /bin/sh
           EOF
-          chmod +x initramfs-build/init
+          chmod 0755 initramfs-build/init
           (cd initramfs-build && find . -print0 | cpio --null -ov --format=newc | gzip -9 > ../dyano-initrd.img)
           test -s dyano-initrd.img
 
-      - name: Assemble & Verify Bootable Live ISO (Emulator + Real PC)
+      - name: Build ISO 1 - Live ISO for Emulator (dyano-os-1.0-x86-live.iso)
         run: |
           set -euo pipefail
-          mkdir -p iso_root/boot/grub iso_root/live
-          cp bzImage iso_root/boot/vmlinuz
-          cp dyano-initrd.img iso_root/boot/dyano-initrd.img
-          cp filesystem.squashfs iso_root/live/filesystem.squashfs
+          mkdir -p iso_live/boot/grub iso_live/live
+          cp bzImage iso_live/boot/vmlinuz
+          cp dyano-initrd.img iso_live/boot/dyano-initrd.img
+          cp filesystem.squashfs iso_live/live/filesystem.squashfs
 
-          cat << 'EOF' > iso_root/boot/grub/grub.cfg
+          cat << 'EOF' > iso_live/boot/grub/grub.cfg
           set default=0
           set timeout=5
 
-          menuentry "Dyano OS 1.0 Live (Emulator & Real PC by iblast)" {
-              linux /boot/vmlinuz root=/dev/ram0 rdinit=/init quiet splash
+          menuentry "Dyano OS 1.0 Live (Emulator & Live Session by iblast)" {
+              linux /boot/vmlinuz rdinit=/init quiet
               initrd /boot/dyano-initrd.img
           }
           EOF
 
-          grub-mkrescue -o "${{ env.ISO_NAME }}" iso_root
-          test -s "${{ env.ISO_NAME }}"
-          file "${{ env.ISO_NAME }}"
+          grub-mkrescue -o "${{ env.LIVE_ISO_NAME }}" iso_live
+          test -s "${{ env.LIVE_ISO_NAME }}"
+          file "${{ env.LIVE_ISO_NAME }}"
 
-      - name: Upload Dyano OS 1.0 Live ISO Artifact
+      - name: Build ISO 2 - PC Installer ISO (dyano-os-1.0-x86-installer.iso)
+        run: |
+          set -euo pipefail
+          mkdir -p iso_inst/boot/grub iso_inst/live
+          cp bzImage iso_inst/boot/vmlinuz
+          cp dyano-initrd.img iso_inst/boot/dyano-initrd.img
+          cp filesystem.squashfs iso_inst/live/filesystem.squashfs
+
+          cat << 'EOF' > iso_inst/boot/grub/grub.cfg
+          set default=0
+          set timeout=5
+
+          menuentry "Install Dyano OS 1.0 to PC Hard Drive (by iblast)" {
+              linux /boot/vmlinuz rdinit=/init DYANO_AUTO_SETUP=1 quiet
+              initrd /boot/dyano-initrd.img
+          }
+
+          menuentry "Try Dyano OS 1.0 Live Before Installing" {
+              linux /boot/vmlinuz rdinit=/init quiet
+              initrd /boot/dyano-initrd.img
+          }
+          EOF
+
+          grub-mkrescue -o "${{ env.INSTALLER_ISO_NAME }}" iso_inst
+          test -s "${{ env.INSTALLER_ISO_NAME }}"
+          file "${{ env.INSTALLER_ISO_NAME }}"
+
+      - name: Upload Both ISOs (Live ISO + PC Installer ISO)
         uses: actions/upload-artifact@v4
         with:
-          name: dyano-os-1.0-x86-live-iso
-          path: ${{ env.ISO_NAME }}
+          name: dyano-os-1.0-x86-isos
+          path: |
+            ${{ env.LIVE_ISO_NAME }}
+            ${{ env.INSTALLER_ISO_NAME }}
           retention-days: 30
