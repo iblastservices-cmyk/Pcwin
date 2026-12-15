@@ -31,9 +31,7 @@ jobs:
           # البحث عن الأيقونة في المسارات المطلوبة وتوليد أيقونات mipmap
           ICON_SRC=""
           for candidate in \
-            "src/icon.png" \
-            "src/icon.jpg" \
-            "icon.png" \
+            "src/i.jpg" \
             "icon.jpg" \
             "app/src/main/cpp/icon.png" \
             "app/src/main/cpp/icon.jpg"; do
