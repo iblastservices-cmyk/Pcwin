@@ -880,7 +880,6 @@ jobs:
             wget -q --user-agent="$UA" --tries=3 --timeout=60 -O "$out" "$url" && [ -s "$out" ]
           }
 
-          # 1. حزمة الأصوات من Modrinth مع استعلام احتياطي عبر API v2
           SOUNDS_URL="https://cdn.modrinth.com/data/gson57m7/versions/laQi0vCt/Awesome%20Sounds.zip?mr_download_reason=standalone&mr_game_version=26.2&mr_loader=minecraft"
           if ! download_safe "$SOUNDS_URL" /tmp/ineocraft_dl/awesome_sounds.zip || ! unzip -tq /tmp/ineocraft_dl/awesome_sounds.zip >/dev/null 2>&1; then
             echo "Resolving Awesome Sounds direct URL via Modrinth API..."
@@ -891,7 +890,6 @@ jobs:
           unzip -oq /tmp/ineocraft_dl/awesome_sounds.zip -d app/src/main/assets/sounds_awesome
           touch app/src/main/assets/sounds_awesome/.extracted_ok
 
-          # 2. حزمة Faithful 32x - 26.4 مع استعلام احتياطي عبر Modrinth API v2
           FAITHFUL_URL="https://database.faithfulpack.net/packs/32x-Java/December%202026/Faithful%2032x%20-%2026.4.zip"
           if ! download_safe "$FAITHFUL_URL" /tmp/ineocraft_dl/faithful_32x_26_4.zip || ! unzip -tq /tmp/ineocraft_dl/faithful_32x_26_4.zip >/dev/null 2>&1; then
             echo "Resolving Faithful 32x (26.4) direct URL via Modrinth API..."
@@ -902,15 +900,12 @@ jobs:
           unzip -oq /tmp/ineocraft_dl/faithful_32x_26_4.zip -d app/src/main/assets/faithful_32x_26_4
           touch app/src/main/assets/faithful_32x_26_4/.extracted_ok
 
-          # 3. تحميل الموسيقى فقط بدون تشغيلها
           MUSIC_URL="https://lambda.vgmtreasurechest.com/soundtracks/minecraft/ikyqfeel/1-08.%20Minecraft.mp3"
           download_safe "$MUSIC_URL" "app/src/main/assets/music/1-08. Minecraft.mp3"
 
-          # 4. تحميل صورة الخلفية من minecraft.net مع User-Agent متصفح و HTTP/1.1
           BG_URL="https://www.minecraft.net/content/dam/minecraftnet/games/minecraft/screenshots/CREATE_BuildAlmostAnything.png"
           download_safe "$BG_URL" "app/src/main/assets/background/CREATE_BuildAlmostAnything.png"
 
-          # التحقق الفعلي من سلامة الملفات المحمّلة وليست صفحات خطأ HTML
           test -s "app/src/main/assets/music/1-08. Minecraft.mp3"
           test -s "app/src/main/assets/background/CREATE_BuildAlmostAnything.png"
           file "app/src/main/assets/background/CREATE_BuildAlmostAnything.png" | grep -qiE "PNG|image"
@@ -923,13 +918,36 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Accept Android SDK licenses and install NDK and CMake
+      - name: Configure Android SDK, NDK, and CMake
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          yes | sdkmanager --install "platforms;android-34" "build-tools;34.0.0" "ndk;27.0.12077973" "cmake;3.22.1"
+          set -e
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+
+          SDKMANAGER=""
+          for candidate in \
+            "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" \
+            "$SDK_ROOT/cmdline-tools/16.0/bin/sdkmanager" \
+            "$SDK_ROOT/cmdline-tools/12.0/bin/sdkmanager" \
+            "$SDK_ROOT/tools/bin/sdkmanager"; do
+            if [ -x "$candidate" ]; then
+              SDKMANAGER="$candidate"
+              break
+            fi
+          done
+
+          if [ -z "$SDKMANAGER" ]; then
+            SDKMANAGER=$(find "$SDK_ROOT" -name sdkmanager -type f -executable 2>/dev/null | head -n 1)
+          fi
+
+          test -n "$SDKMANAGER"
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null || true
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" \
+            "platforms;android-34" \
+            "build-tools;34.0.0" \
+            "ndk;27.0.12077973" \
+            "cmake;3.22.1"
 
       - name: Set up Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
