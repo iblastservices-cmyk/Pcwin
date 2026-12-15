@@ -13,7 +13,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Scaffold iNeoCraft Android and C files
+      - name: Scaffold iNeoCraft Android, Gradle, and C files
         run: |
           set -e
           mkdir -p app/src/main/cpp \
@@ -22,9 +22,36 @@ jobs:
                    app/src/main/assets/music \
                    app/src/main/assets/background
 
-          if [ ! -f gradlew ]; then
-            gradle wrapper --gradle-version 8.7 --distribution-type all || true
-          fi
+          cat <<'EOF' > settings.gradle
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "iNeoCraft"
+          include ':app'
+          EOF
+
+          cat <<'EOF' > build.gradle
+          plugins {
+              id 'com.android.application' version '8.7.0' apply false
+          }
+          EOF
+
+          cat <<'EOF' > gradle.properties
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          android.nonTransitiveRClass=true
+          EOF
 
           cat <<'EOF' > app/build.gradle
           plugins {
@@ -34,6 +61,7 @@ jobs:
           android {
               namespace 'com.iblast.ineocraft'
               compileSdk 34
+              ndkVersion '27.0.12077973'
 
               defaultConfig {
                   applicationId "com.iblast.ineocraft"
@@ -42,10 +70,20 @@ jobs:
                   versionCode 6
                   versionName "1.0"
 
+                  ndk {
+                      abiFilters 'arm64-v8a', 'armeabi-v7a'
+                  }
+
                   externalNativeBuild {
                       cmake {
                           cFlags "-O2 -std=c11"
                       }
+                  }
+              }
+
+              buildTypes {
+                  release {
+                      minifyEnabled false
                   }
               }
 
@@ -83,7 +121,7 @@ jobs:
           EOF
 
           cat <<'EOF' > app/src/main/cpp/CMakeLists.txt
-          cmake_minimum_required(VERSION 3.18.1)
+          cmake_minimum_required(VERSION 3.22.1)
           project("ineocraft")
 
           add_library(ineocraft SHARED
@@ -124,6 +162,11 @@ jobs:
           #define RENDER_DISTANCE     4
           #define MAX_LOADED_CHUNKS   ((RENDER_DISTANCE * 2 + 1) * (RENDER_DISTANCE * 2 + 1))
           #define MAX_SAVED_WORLDS    16
+
+          #define ASSET_SOUNDS_MARKER   "sounds_awesome/.extracted_ok"
+          #define ASSET_FAITHFUL_MARKER "faithful_32x_26_4/.extracted_ok"
+          #define ASSET_MUSIC_FILE      "music/1-08. Minecraft.mp3"
+          #define ASSET_BG_IMAGE        "background/CREATE_BuildAlmostAnything.png"
 
           #define PATH_SOUNDS_DIR     "app/src/main/assets/sounds_awesome"
           #define PATH_FAITHFUL_DIR   "app/src/main/assets/faithful_32x_26_4"
@@ -227,7 +270,6 @@ jobs:
           } GameState;
 
           int  iNeoCraft_VerifyRequiredAssets(char* err_buf, size_t err_size);
-          int  iNeoCraft_DownloadMusicOnly(const char* url, const char* out_path);
           void iNeoCraft_Menu_Open(MenuState target);
           void iNeoCraft_Menu_CreateWorld(const char* world_name, int64_t seed, GameMode mode);
           void iNeoCraft_Menu_Render(int width, int height);
@@ -251,14 +293,30 @@ jobs:
           #include <math.h>
           #include <time.h>
 
-          #ifdef _WIN32
+          #ifdef __ANDROID__
+            #include <android/native_activity.h>
+            #include <android/asset_manager.h>
+            #include <android/log.h>
+            #include <sys/stat.h>
+            #include <sys/types.h>
+            #define MKDIR(p) mkdir(p, 0755)
+            #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "iNeoCraft", __VA_ARGS__)
+            #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "iNeoCraft", __VA_ARGS__)
+            static AAssetManager* g_android_assets = NULL;
+          #elif defined(_WIN32)
             #include <direct.h>
             #define MKDIR(p) _mkdir(p)
+            #define LOGI(...) printf(__VA_ARGS__)
+            #define LOGE(...) fprintf(stderr, __VA_ARGS__)
           #else
             #include <sys/stat.h>
             #include <sys/types.h>
             #define MKDIR(p) mkdir(p, 0755)
+            #define LOGI(...) printf(__VA_ARGS__)
+            #define LOGE(...) fprintf(stderr, __VA_ARGS__)
           #endif
+
+          static char g_saves_dir[256] = SAVES_ROOT_DIR;
 
           static const BlockDef BLOCKS[BLOCK_COUNT] = {
               [BLOCK_AIR]            = { "Air",            {0,0},   {0,0},   {0,0},   0, 1 },
@@ -329,6 +387,21 @@ jobs:
               return 1;
           }
 
+          static int android_asset_exists(const char* rel_path, int require_non_empty) {
+          #ifdef __ANDROID__
+              if (!g_android_assets || !rel_path) return 0;
+              AAsset* a = AAssetManager_open(g_android_assets, rel_path, AASSET_MODE_UNKNOWN);
+              if (!a) return 0;
+              off_t len = AAsset_getLength(a);
+              AAsset_close(a);
+              return require_non_empty ? (len > 0) : 1;
+          #else
+              (void)rel_path;
+              (void)require_non_empty;
+              return 0;
+          #endif
+          }
+
           static int dir_has_extracted_marker(const char* dir_path) {
               if (!dir_path || !*dir_path) return 0;
               char marker[512];
@@ -351,16 +424,26 @@ jobs:
               else dst[j] = '\0';
           }
 
-          int iNeoCraft_DownloadMusicOnly(const char* url, const char* out_path) {
-              if (!url || !out_path) return 0;
-              char cmd[1024];
-              snprintf(cmd, sizeof(cmd), "curl -fsSL \"%s\" -o \"%s\"", url, out_path);
-              int rc = system(cmd);
-              return (rc == 0 && file_exists(out_path));
-          }
-
           int iNeoCraft_VerifyRequiredAssets(char* err_buf, size_t err_size) {
               g_state.assets_verified = 0;
+          #ifdef __ANDROID__
+              if (!android_asset_exists(ASSET_SOUNDS_MARKER, 0)) {
+                  if (err_buf) snprintf(err_buf, err_size, "Missing APK asset: %s", ASSET_SOUNDS_MARKER);
+                  return 0;
+              }
+              if (!android_asset_exists(ASSET_FAITHFUL_MARKER, 0)) {
+                  if (err_buf) snprintf(err_buf, err_size, "Missing APK asset: %s", ASSET_FAITHFUL_MARKER);
+                  return 0;
+              }
+              if (!android_asset_exists(ASSET_MUSIC_FILE, 1)) {
+                  if (err_buf) snprintf(err_buf, err_size, "Missing APK asset: %s", ASSET_MUSIC_FILE);
+                  return 0;
+              }
+              if (!android_asset_exists(ASSET_BG_IMAGE, 1)) {
+                  if (err_buf) snprintf(err_buf, err_size, "Missing APK asset: %s", ASSET_BG_IMAGE);
+                  return 0;
+              }
+          #else
               if (!dir_has_extracted_marker(PATH_SOUNDS_DIR)) {
                   if (err_buf) snprintf(err_buf, err_size, "Missing sounds package: %s", PATH_SOUNDS_DIR);
                   return 0;
@@ -377,6 +460,7 @@ jobs:
                   if (err_buf) snprintf(err_buf, err_size, "Missing background image: %s", PATH_BG_IMAGE);
                   return 0;
               }
+          #endif
               g_state.assets_verified = 1;
               return 1;
           }
@@ -480,9 +564,13 @@ jobs:
 
           static void save_single_chunk_if_exists(const char* safe_name, Chunk* c) {
               if (!c || !c->loaded) return;
-              char chunks_dir[256];
-              char chunk_path[320];
-              snprintf(chunks_dir, sizeof(chunks_dir), "%s/%s/chunks", SAVES_ROOT_DIR, safe_name);
+              char world_dir[288];
+              char chunks_dir[320];
+              char chunk_path[384];
+              MKDIR(g_saves_dir);
+              snprintf(world_dir, sizeof(world_dir), "%s/%s", g_saves_dir, safe_name);
+              MKDIR(world_dir);
+              snprintf(chunks_dir, sizeof(chunks_dir), "%s/%s/chunks", g_saves_dir, safe_name);
               MKDIR(chunks_dir);
               snprintf(chunk_path, sizeof(chunk_path), "%s/c_%d_%d.bin", chunks_dir, c->cx, c->cz);
               FILE* f = fopen(chunk_path, "wb");
@@ -495,8 +583,8 @@ jobs:
           }
 
           static int load_single_chunk_if_saved(const char* safe_name, int cx, int cz, Chunk* out_c) {
-              char chunk_path[320];
-              snprintf(chunk_path, sizeof(chunk_path), "%s/%s/chunks/c_%d_%d.bin", SAVES_ROOT_DIR, safe_name, cx, cz);
+              char chunk_path[384];
+              snprintf(chunk_path, sizeof(chunk_path), "%s/%s/chunks/c_%d_%d.bin", g_saves_dir, safe_name, cx, cz);
               FILE* f = fopen(chunk_path, "rb");
               if (!f) return 0;
               memset(out_c, 0, sizeof(Chunk));
@@ -570,14 +658,14 @@ jobs:
           }
 
           int iNeoCraft_World_Save(void) {
-              MKDIR(SAVES_ROOT_DIR);
+              MKDIR(g_saves_dir);
               char safe_name[64];
               sanitize_world_dir_name(g_state.current_world.name, safe_name, sizeof(safe_name));
-              char world_dir[160];
-              snprintf(world_dir, sizeof(world_dir), "%s/%s", SAVES_ROOT_DIR, safe_name);
+              char world_dir[320];
+              snprintf(world_dir, sizeof(world_dir), "%s/%s", g_saves_dir, safe_name);
               MKDIR(world_dir);
               g_state.current_world.last_played = (uint64_t)time(NULL);
-              char meta_path[220];
+              char meta_path[384];
               snprintf(meta_path, sizeof(meta_path), "%s/world.dat", world_dir);
               FILE* f = fopen(meta_path, "wb");
               if (!f) return 0;
@@ -596,8 +684,8 @@ jobs:
               if (!world_name || !*world_name) return 0;
               char safe_name[64];
               sanitize_world_dir_name(world_name, safe_name, sizeof(safe_name));
-              char meta_path[220];
-              snprintf(meta_path, sizeof(meta_path), "%s/%s/world.dat", SAVES_ROOT_DIR, safe_name);
+              char meta_path[384];
+              snprintf(meta_path, sizeof(meta_path), "%s/%s/world.dat", g_saves_dir, safe_name);
               FILE* f = fopen(meta_path, "rb");
               if (!f) return 0;
               uint32_t magic = 0;
@@ -614,14 +702,16 @@ jobs:
 
           void iNeoCraft_World_ScanSaved(void) {
               g_state.saved_world_count = 0;
-              FILE* idx = fopen("saves/index.txt", "r");
+              char idx_path[320];
+              snprintf(idx_path, sizeof(idx_path), "%s/index.txt", g_saves_dir);
+              FILE* idx = fopen(idx_path, "r");
               if (!idx) return;
               char line[64];
               while (g_state.saved_world_count < MAX_SAVED_WORLDS && fgets(line, sizeof(line), idx)) {
                   line[strcspn(line, "\r\n")] = '\0';
                   if (line[0] == '\0') continue;
-                  char meta_path[220];
-                  snprintf(meta_path, sizeof(meta_path), "%s/%s/world.dat", SAVES_ROOT_DIR, line);
+                  char meta_path[384];
+                  snprintf(meta_path, sizeof(meta_path), "%s/%s/world.dat", g_saves_dir, line);
                   FILE* f = fopen(meta_path, "rb");
                   if (!f) continue;
                   uint32_t magic = 0;
@@ -636,8 +726,10 @@ jobs:
           }
 
           static void register_world_in_index(const char* safe_name) {
-              MKDIR(SAVES_ROOT_DIR);
-              FILE* idx = fopen("saves/index.txt", "r");
+              MKDIR(g_saves_dir);
+              char idx_path[320];
+              snprintf(idx_path, sizeof(idx_path), "%s/index.txt", g_saves_dir);
+              FILE* idx = fopen(idx_path, "r");
               int exists = 0;
               if (idx) {
                   char line[64];
@@ -648,7 +740,7 @@ jobs:
                   fclose(idx);
               }
               if (!exists) {
-                  FILE* out = fopen("saves/index.txt", "a");
+                  FILE* out = fopen(idx_path, "a");
                   if (out) { fprintf(out, "%s\n", safe_name); fclose(out); }
               }
           }
@@ -692,38 +784,28 @@ jobs:
               (void)height;
               switch (g_state.menu) {
                   case MENU_TITLE:
-                      printf("\n=== [%s v%s | Build %d | By %s] ===\n",
-                             GAME_NAME, GAME_VERSION_NAME, GAME_VERSION_CODE, GAME_AUTHOR);
-                      printf("[1] Singleplayer\n[2] Options\n[3] Quit Game\n");
+                      LOGI("=== [%s v%s | Build %d | By %s] ===",
+                           GAME_NAME, GAME_VERSION_NAME, GAME_VERSION_CODE, GAME_AUTHOR);
                       break;
                   case MENU_SINGLEPLAYER:
-                      printf("\n--- Select World ---\n");
-                      for (int i = 0; i < g_state.saved_world_count; i++) {
-                          printf("  World %d: %s (Mode: %s, Seed: %lld)\n",
-                                 i + 1, g_state.saved_worlds[i].name,
-                                 gamemode_label(g_state.saved_worlds[i].gamemode),
-                                 (long long)g_state.saved_worlds[i].seed);
-                      }
-                      printf("[N] Create New World\n[B] Back to Title\n");
+                      LOGI("--- Select World (%d saved) ---", g_state.saved_world_count);
                       break;
                   case MENU_CREATE_WORLD:
-                      printf("\n--- Create New World ---\nName: %s | Mode: %s | Seed: %lld\n",
-                             g_state.current_world.name, gamemode_label(g_state.current_world.gamemode),
-                             (long long)g_state.current_world.seed);
+                      LOGI("--- Create World: %s (%s) ---",
+                           g_state.current_world.name, gamemode_label(g_state.current_world.gamemode));
                       break;
                   case MENU_OPTIONS:
-                      printf("\n--- Options ---\nFOV: %.1f | Render Distance: %d | Master Vol: %.2f | Music Vol: %.2f\n",
-                             g_state.options.fov, g_state.options.render_distance,
-                             g_state.options.master_volume, g_state.options.music_volume);
+                      LOGI("--- Options: FOV %.1f | RD %d ---",
+                           g_state.options.fov, g_state.options.render_distance);
                       break;
                   case MENU_PAUSE:
-                      printf("\n--- Game Menu (Paused) ---\n[R] Resume to Game\n[S] Save and Quit to Title\n");
+                      LOGI("--- Game Paused ---");
                       break;
                   case MENU_IN_GAME:
-                      printf("[HUD] World: %s | Mode: %s | Pos: (%.1f, %.1f, %.1f) | Slot %d: %s\n",
-                             g_state.current_world.name, gamemode_label(g_state.current_world.gamemode),
-                             g_state.current_world.px, g_state.current_world.py, g_state.current_world.pz,
-                             g_state.selected_slot + 1, BLOCKS[g_state.hotbar[g_state.selected_slot]].name);
+                      LOGI("[HUD] World: %s | Mode: %s | Pos: (%.1f, %.1f, %.1f) | Slot %d: %s",
+                           g_state.current_world.name, gamemode_label(g_state.current_world.gamemode),
+                           g_state.current_world.px, g_state.current_world.py, g_state.current_world.pz,
+                           g_state.selected_slot + 1, BLOCKS[g_state.hotbar[g_state.selected_slot]].name);
                       break;
               }
           }
@@ -731,7 +813,7 @@ jobs:
           int iNeoCraft_Run(void) {
               char err_buf[256] = {0};
               if (!iNeoCraft_VerifyRequiredAssets(err_buf, sizeof(err_buf))) {
-                  fprintf(stderr, "[%s] Startup blocked: %s\n", GAME_NAME, err_buf);
+                  LOGE("[%s] Startup blocked: %s", GAME_NAME, err_buf);
                   return 1;
               }
               iNeoCraft_World_ScanSaved();
@@ -744,7 +826,20 @@ jobs:
               return 0;
           }
 
-          #ifndef INEOCRAFT_NO_MAIN
+          #ifdef __ANDROID__
+          void ANativeActivity_onCreate(ANativeActivity* activity, void* savedState, size_t savedStateSize) {
+              (void)savedState;
+              (void)savedStateSize;
+              g_android_assets = activity->assetManager;
+              if (activity->internalDataPath && activity->internalDataPath[0] != '\0') {
+                  snprintf(g_saves_dir, sizeof(g_saves_dir), "%s/saves", activity->internalDataPath);
+              }
+              if (iNeoCraft_Run() != 0) {
+                  LOGE("Closing iNeoCraft because required assets failed verification.");
+                  ANativeActivity_finish(activity);
+              }
+          }
+          #else
           int main(void) {
               return iNeoCraft_Run();
           }
@@ -756,24 +851,69 @@ jobs:
           set -e
           mkdir -p /tmp/ineocraft_dl
 
-          curl -fsSL "https://cdn.modrinth.com/data/gson57m7/versions/laQi0vCt/Awesome%20Sounds.zip?mr_download_reason=standalone&mr_game_version=26.2&mr_loader=minecraft" \
-            -o /tmp/ineocraft_dl/awesome_sounds.zip
+          UA="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+          download_safe() {
+            local url="$1"
+            local out="$2"
+            rm -f "$out"
+            echo "Downloading: $url"
+            if curl -fSL --http1.1 -A "$UA" \
+                 -H "Accept: */*" \
+                 -H "Accept-Language: en-US,en;q=0.9" \
+                 --connect-timeout 20 --max-time 180 \
+                 --retry 5 --retry-delay 3 --retry-all-errors \
+                 "$url" -o "$out" && [ -s "$out" ]; then
+              return 0
+            fi
+            echo "HTTP/1.1 attempt failed, retrying with default HTTP negotiation..."
+            rm -f "$out"
+            if curl -fSL -A "$UA" \
+                 -H "Accept: */*" \
+                 --connect-timeout 20 --max-time 180 \
+                 --retry 3 --retry-delay 3 --retry-all-errors \
+                 "$url" -o "$out" && [ -s "$out" ]; then
+              return 0
+            fi
+            echo "curl failed, retrying with wget..."
+            rm -f "$out"
+            wget -q --user-agent="$UA" --tries=3 --timeout=60 -O "$out" "$url" && [ -s "$out" ]
+          }
+
+          # 1. حزمة الأصوات من Modrinth مع استعلام احتياطي عبر API v2
+          SOUNDS_URL="https://cdn.modrinth.com/data/gson57m7/versions/laQi0vCt/Awesome%20Sounds.zip?mr_download_reason=standalone&mr_game_version=26.2&mr_loader=minecraft"
+          if ! download_safe "$SOUNDS_URL" /tmp/ineocraft_dl/awesome_sounds.zip || ! unzip -tq /tmp/ineocraft_dl/awesome_sounds.zip >/dev/null 2>&1; then
+            echo "Resolving Awesome Sounds direct URL via Modrinth API..."
+            API_SOUNDS_URL=$(curl -fsSL --http1.1 -A "$UA" "https://api.modrinth.com/v2/version/laQi0vCt" | python3 -c "import sys, json; d=json.load(sys.stdin); print(d['files'][0]['url'])")
+            download_safe "$API_SOUNDS_URL" /tmp/ineocraft_dl/awesome_sounds.zip
+            unzip -tq /tmp/ineocraft_dl/awesome_sounds.zip >/dev/null
+          fi
           unzip -oq /tmp/ineocraft_dl/awesome_sounds.zip -d app/src/main/assets/sounds_awesome
           touch app/src/main/assets/sounds_awesome/.extracted_ok
 
-          curl -fsSL "https://database.faithfulpack.net/packs/32x-Java/December%202026/Faithful%2032x%20-%2026.4.zip" \
-            -o /tmp/ineocraft_dl/faithful_32x_26_4.zip
+          # 2. حزمة Faithful 32x - 26.4 مع استعلام احتياطي عبر Modrinth API v2
+          FAITHFUL_URL="https://database.faithfulpack.net/packs/32x-Java/December%202026/Faithful%2032x%20-%2026.4.zip"
+          if ! download_safe "$FAITHFUL_URL" /tmp/ineocraft_dl/faithful_32x_26_4.zip || ! unzip -tq /tmp/ineocraft_dl/faithful_32x_26_4.zip >/dev/null 2>&1; then
+            echo "Resolving Faithful 32x (26.4) direct URL via Modrinth API..."
+            API_FAITHFUL_URL=$(curl -fsSL --http1.1 -A "$UA" "https://api.modrinth.com/v2/project/faithful-32x/version" | python3 -c "import sys, json; vs=json.load(sys.stdin); v=next((x for x in vs if '26.4' in x.get('game_versions', []) or '26.4' in x.get('version_number', '')), vs[0]); print(v['files'][0]['url'])")
+            download_safe "$API_FAITHFUL_URL" /tmp/ineocraft_dl/faithful_32x_26_4.zip
+            unzip -tq /tmp/ineocraft_dl/faithful_32x_26_4.zip >/dev/null
+          fi
           unzip -oq /tmp/ineocraft_dl/faithful_32x_26_4.zip -d app/src/main/assets/faithful_32x_26_4
           touch app/src/main/assets/faithful_32x_26_4/.extracted_ok
 
-          curl -fsSL "https://lambda.vgmtreasurechest.com/soundtracks/minecraft/ikyqfeel/1-08.%20Minecraft.mp3" \
-            -o "app/src/main/assets/music/1-08. Minecraft.mp3"
+          # 3. تحميل الموسيقى فقط بدون تشغيلها
+          MUSIC_URL="https://lambda.vgmtreasurechest.com/soundtracks/minecraft/ikyqfeel/1-08.%20Minecraft.mp3"
+          download_safe "$MUSIC_URL" "app/src/main/assets/music/1-08. Minecraft.mp3"
 
-          curl -fsSL "https://www.minecraft.net/content/dam/minecraftnet/games/minecraft/screenshots/CREATE_BuildAlmostAnything.png" \
-            -o "app/src/main/assets/background/CREATE_BuildAlmostAnything.png"
+          # 4. تحميل صورة الخلفية من minecraft.net مع User-Agent متصفح و HTTP/1.1
+          BG_URL="https://www.minecraft.net/content/dam/minecraftnet/games/minecraft/screenshots/CREATE_BuildAlmostAnything.png"
+          download_safe "$BG_URL" "app/src/main/assets/background/CREATE_BuildAlmostAnything.png"
 
+          # التحقق الفعلي من سلامة الملفات المحمّلة وليست صفحات خطأ HTML
           test -s "app/src/main/assets/music/1-08. Minecraft.mp3"
           test -s "app/src/main/assets/background/CREATE_BuildAlmostAnything.png"
+          file "app/src/main/assets/background/CREATE_BuildAlmostAnything.png" | grep -qiE "PNG|image"
           test -f "app/src/main/assets/sounds_awesome/.extracted_ok"
           test -f "app/src/main/assets/faithful_32x_26_4/.extracted_ok"
 
@@ -783,19 +923,24 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Setup Android SDK & NDK
+      - name: Setup Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: Install NDK and CMake
-        run: sdkmanager --install "ndk;26.1.10909125" "cmake;3.22.1"
+      - name: Accept Android SDK licenses and install NDK and CMake
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          yes | sdkmanager --install "platforms;android-34" "build-tools;34.0.0" "ndk;27.0.12077973" "cmake;3.22.1"
+
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
 
       - name: Build unsigned release APK
-        run: |
-          chmod +x gradlew
-          ./gradlew assembleRelease --no-daemon
+        run: gradle assembleRelease --no-daemon
 
       - name: Upload unsigned APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: iNeoCraft-1.0-6-iblast-unsigned
-          path: app/build/outputs/apk/**/*.apk
+          path: app/build/outputs/apk/release/*.apk
