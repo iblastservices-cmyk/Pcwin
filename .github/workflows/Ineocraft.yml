@@ -1,576 +1,78 @@
-name: Build Ineocraft Complete Universal APK
+name: Build iNeoCraft Complete APK
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, master ]
   workflow_dispatch:
 
 jobs:
-  build-ineocraft-apk:
+  build-ineocraft:
     runs-on: ubuntu-latest
+
     steps:
-      - name: Setup Java 17
-        uses: actions/setup-java@v4
-        with:
-          distribution: 'temurin'
-          java-version: '17'
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-      - name: Install NDK and Build Tools
+      - name: Scaffold iNeoCraft Android and C files
         run: |
-          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses || true
-          $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "ndk;26.3.11579264" "build-tools;34.0.0" "platforms;android-34"
+          set -e
+          mkdir -p app/src/main/cpp \
+                   app/src/main/assets/sounds_awesome \
+                   app/src/main/assets/faithful_32x_26_4 \
+                   app/src/main/assets/music \
+                   app/src/main/assets/background
 
-      - name: Generate Custom App Icon (icon.png)
-        run: |
-          mkdir -p apk_build/res/drawable
-          python3 -c '
-          import zlib, struct
-          w, h = 128, 128
-          raw = bytearray()
-          for y in range(h):
-              raw.append(0)
-              for x in range(w):
-                  if y < 38:
-                      r, g, b = (90, 200, 255) if (x + y) % 16 < 8 else (140, 225, 255)
-                  elif y < 50:
-                      r, g, b = (40, 140, 220)
-                  else:
-                      r, g, b = (25, 55, 110) if ((x // 16) + (y // 16)) % 2 == 0 else (35, 75, 140)
-                  raw.extend([r, g, b, 255])
-          def chunk(tag, data):
-              return struct.pack("!I", len(data)) + tag + data + struct.pack("!I", zlib.crc32(tag + data) & 0xffffffff)
-          png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack("!IIBBBBB", w, h, 8, 6, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(bytes(raw))) + chunk(b"IEND", b"")
-          open("apk_build/res/drawable/icon.png", "wb").write(png)
-          '
+          if [ ! -f gradlew ]; then
+            gradle wrapper --gradle-version 8.7 --distribution-type all || true
+          fi
 
-      - name: Generate Complete Ineocraft C Source Code
-        run: |
-          cat << 'EOF' > main.c
-          #include "raylib.h"
-          #include "raymath.h"
-          #include <stdlib.h>
-          #include <stdbool.h>
-          #include <math.h>
-
-          #define CHUNK_X 24
-          #define CHUNK_Y 20
-          #define CHUNK_Z 24
-          #define GRAVITY -22.0f
-          #define JUMP_FORCE 8.5f
-
-          typedef enum {
-              STATE_MENU = 0,
-              STATE_PLAYING,
-              STATE_PAUSED
-          } GameState;
-
-          typedef enum {
-              BIOME_DEEP_FREEZE = 0,
-              BIOME_SURFACE_HILLS,
-              BIOME_SKY_ISLANDS
-          } BiomeType;
-
-          typedef enum {
-              BLK_AIR = 0,
-              BLK_GRASS,
-              BLK_STONE,
-              BLK_PACKED_ICE,
-              BLK_BRITTLE_ICE,
-              BLK_ICICLE,
-              BLK_ICE_CRYSTAL
-          } BlockID;
-
-          typedef struct {
-              BlockID id;
-              float stateTimer;
-          } Block;
-
-          typedef struct {
-              Vector3 pos;
-              Vector3 vel;
-              bool active;
-              float shootCooldown;
-          } Entity;
-
-          Block world[CHUNK_X][CHUNK_Y][CHUNK_Z];
-          Entity frostbite = { { 18.0f, 3.0f, 18.0f }, { 0 }, true, 2.0f };
-          Entity iceBall   = { { 0 }, { 0 }, false, 0.0f };
-          BiomeType currentBiome = BIOME_DEEP_FREEZE;
-
-          Sound CreateBeepSound(float freq, float duration) {
-              int sampleRate = 22050;
-              int sampleCount = (int)(sampleRate * duration);
-              short *data = (short *)MemAlloc(sampleCount * sizeof(short));
-              for (int i = 0; i < sampleCount; i++) {
-                  float t = (float)i / sampleRate;
-                  float env = 1.0f - ((float)i / sampleCount);
-                  data[i] = (short)(sinf(2.0f * PI * freq * t) * 12000.0f * env);
-              }
-              Wave wave = { sampleCount, sampleRate, 16, 1, data };
-              Sound snd = LoadSoundFromWave(wave);
-              UnloadWave(wave);
-              return snd;
+          cat <<'EOF' > app/build.gradle
+          plugins {
+              id 'com.android.application'
           }
 
-          bool IsSolid(int x, int y, int z) {
-              if (x < 0 || x >= CHUNK_X || y < 0 || y >= CHUNK_Y || z < 0 || z >= CHUNK_Z) return false;
-              BlockID id = world[x][y][z].id;
-              return (id != BLK_AIR && id != BLK_ICICLE && id != BLK_ICE_CRYSTAL);
-          }
+          android {
+              namespace 'com.iblast.ineocraft'
+              compileSdk 34
 
-          void GenerateWorld(BiomeType biome) {
-              for (int x = 0; x < CHUNK_X; x++) {
-                  for (int z = 0; z < CHUNK_Z; z++) {
-                      int surfaceY = 14 + (int)(sinf(x * 0.3f) * 2.0f + cosf(z * 0.3f) * 2.0f);
-                      for (int y = 0; y < CHUNK_Y; y++) {
-                          world[x][y][z].stateTimer = 0.0f;
-                          world[x][y][z].id = BLK_AIR;
+              defaultConfig {
+                  applicationId "com.iblast.ineocraft"
+                  minSdk 21
+                  targetSdk 34
+                  versionCode 6
+                  versionName "1.0"
 
-                          if (biome == BIOME_DEEP_FREEZE) {
-                              if (y == 0) world[x][y][z].id = BLK_PACKED_ICE;
-                              else if (y == 1 && (x + z) % 4 == 0) world[x][y][z].id = BLK_BRITTLE_ICE;
-                              else if (y > 1 && y < 7 && x > 1 && x < CHUNK_X - 2 && z > 1 && z < CHUNK_Z - 2) {
-                                  if (y == 6 && (x * z) % 9 == 1) world[x][y][z].id = BLK_ICICLE;
-                                  else if (y == 1 && (x * z) % 11 == 2) world[x][y][z].id = BLK_ICE_CRYSTAL;
-                              } else if (y < surfaceY) {
-                                  world[x][y][z].id = (y < 9) ? BLK_PACKED_ICE : BLK_STONE;
-                              } else if (y == surfaceY) {
-                                  world[x][y][z].id = BLK_GRASS;
-                              }
-                          } else if (biome == BIOME_SURFACE_HILLS) {
-                              int hillY = 6 + (int)(sinf(x * 0.25f) * 3.0f + cosf(z * 0.25f) * 3.0f);
-                              if (y < hillY - 1) world[x][y][z].id = BLK_STONE;
-                              else if (y == hillY - 1) world[x][y][z].id = BLK_GRASS;
-                          } else if (biome == BIOME_SKY_ISLANDS) {
-                              float distCenter = Vector2Distance((Vector2){(float)x, (float)z}, (Vector2){12.0f, 12.0f});
-                              if (distCenter < 8.5f && y >= 6 && y <= 8) {
-                                  world[x][y][z].id = (y == 8) ? BLK_GRASS : ((y == 7) ? BLK_BRITTLE_ICE : BLK_PACKED_ICE);
-                              }
-                          }
+                  externalNativeBuild {
+                      cmake {
+                          cFlags "-O2 -std=c11"
                       }
                   }
               }
-              frostbite.pos = (Vector3){ 18.0f, (biome == BIOME_DEEP_FREEZE) ? 3.0f : 10.0f, 18.0f };
-              frostbite.active = (biome == BIOME_DEEP_FREEZE);
-              iceBall.active = false;
-          }
 
-          Color GetBlockColor(BlockID id, float timer) {
-              switch (id) {
-                  case BLK_GRASS:       return DARKGREEN;
-                  case BLK_STONE:       return GRAY;
-                  case BLK_PACKED_ICE:  return BLUE;
-                  case BLK_BRITTLE_ICE: return (timer > 0.0f) ? WHITE : SKYBLUE;
-                  case BLK_ICE_CRYSTAL: return RAYWHITE;
-                  default:              return BLANK;
-              }
-          }
-
-          const char* GetBlockName(BlockID id) {
-              switch (id) {
-                  case BLK_GRASS:       return "Grass";
-                  case BLK_STONE:       return "Stone";
-                  case BLK_PACKED_ICE:  return "Packed Ice";
-                  case BLK_BRITTLE_ICE: return "Brittle Ice";
-                  case BLK_ICE_CRYSTAL: return "Crystal";
-                  default:              return "";
-              }
-          }
-
-          bool CheckPlayerCollision(Vector3 pos) {
-              for (int x = (int)floorf(pos.x - 0.3f); x <= (int)floorf(pos.x + 0.3f); x++) {
-                  for (int y = (int)floorf(pos.y - 1.6f); y <= (int)floorf(pos.y + 0.2f); y++) {
-                      for (int z = (int)floorf(pos.z - 0.3f); z <= (int)floorf(pos.z + 0.3f); z++) {
-                          if (IsSolid(x, y, z)) return true;
-                      }
+              externalNativeBuild {
+                  cmake {
+                      path "src/main/cpp/CMakeLists.txt"
                   }
               }
-              return false;
-          }
-
-          bool GuiButton(Rectangle rect, const char* text, Color baseColor, int fontSize) {
-              bool clicked = false;
-              int touchCount = GetTouchPointCount();
-              bool hovered = false;
-
-              for (int i = 0; i < touchCount; i++) {
-                  if (CheckCollisionPointRec(GetTouchPosition(i), rect)) {
-                      hovered = true;
-                      if (IsGestureDetected(GESTURE_TAP)) clicked = true;
-                  }
-              }
-              if (CheckCollisionPointRec(GetMousePosition(), rect)) {
-                  hovered = true;
-                  if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) clicked = true;
-              }
-
-              DrawRectangleRec(rect, hovered ? ColorBrightness(baseColor, 0.25f) : baseColor);
-              DrawRectangleLinesEx(rect, 3, WHITE);
-              int textW = MeasureText(text, fontSize);
-              DrawText(text, (int)(rect.x + (rect.width - textW) / 2), (int)(rect.y + (rect.height - fontSize) / 2), fontSize, WHITE);
-              return clicked;
-          }
-
-          void RenderWorld3D(Camera3D cam) {
-              BeginMode3D(cam);
-              for (int x = 0; x < CHUNK_X; x++) {
-                  for (int y = 0; y < CHUNK_Y; y++) {
-                      for (int z = 0; z < CHUNK_Z; z++) {
-                          Block b = world[x][y][z];
-                          if (b.id == BLK_AIR) continue;
-                          Vector3 center = { x + 0.5f, y + 0.5f, z + 0.5f };
-
-                          if (b.id == BLK_ICICLE) {
-                              DrawCylinderEx((Vector3){ center.x, y + 1.0f, center.z }, (Vector3){ center.x, y + 0.1f, center.z }, 0.22f, 0.0f, 5, SKYBLUE);
-                              continue;
-                          }
-                          if (b.id == BLK_ICE_CRYSTAL) {
-                              DrawCube(center, 0.15f, 0.8f, 0.5f, WHITE);
-                              DrawCube(center, 0.5f, 0.8f, 0.15f, SKYBLUE);
-                              continue;
-                          }
-                          if (IsSolid(x+1,y,z) && IsSolid(x-1,y,z) && IsSolid(x,y+1,z) && IsSolid(x,y-1,z) && IsSolid(x,y,z+1) && IsSolid(x,y,z-1)) continue;
-
-                          DrawCube(center, 1.0f, 1.0f, 1.0f, GetBlockColor(b.id, b.stateTimer));
-                          DrawCubeWires(center, 1.0f, 1.0f, 1.0f, (Color){ 0, 0, 0, 60 });
-                      }
-                  }
-              }
-              if (frostbite.active) {
-                  DrawCube(Vector3Add(frostbite.pos, (Vector3){0, 0.9f, 0}), 0.7f, 1.8f, 0.7f, DARKBLUE);
-                  DrawCube(Vector3Add(frostbite.pos, (Vector3){0, 1.6f, 0}), 0.5f, 0.5f, 0.5f, SKYBLUE);
-              }
-              if (iceBall.active) DrawSphere(iceBall.pos, 0.25f, WHITE);
-              EndMode3D();
-          }
-
-          int main(void) {
-              InitWindow(0, 0, "Ineocraft");
-              InitAudioDevice();
-              SetTargetFPS(60);
-
-              Sound sndBreak = CreateBeepSound(190.0f, 0.09f);
-              Sound sndPlace = CreateBeepSound(440.0f, 0.07f);
-              Sound sndJump  = CreateBeepSound(310.0f, 0.08f);
-
-              GenerateWorld(currentBiome);
-              GameState state = STATE_MENU;
-
-              Camera3D cam = { 0 };
-              cam.position = (Vector3){ 5.0f, 4.0f, 5.0f };
-              cam.target   = (Vector3){ 8.0f, 4.0f, 8.0f };
-              cam.up       = (Vector3){ 0.0f, 1.0f, 0.0f };
-              cam.fovy     = 70.0f;
-              cam.projection = CAMERA_PERSPECTIVE;
-
-              Vector3 playerVel = { 0 };
-              bool grounded = false;
-              Vector2 lastLookTouch = { -1, -1 };
-              float menuOrbitAngle = 0.0f;
-
-              BlockID hotbar[5] = { BLK_GRASS, BLK_STONE, BLK_PACKED_ICE, BLK_BRITTLE_ICE, BLK_ICE_CRYSTAL };
-              int selectedSlot = 2;
-
-              while (!WindowShouldClose()) {
-                  float dt = GetFrameTime();
-                  int sw = GetScreenWidth();
-                  int sh = GetScreenHeight();
-
-                  if (state == STATE_MENU) {
-                      menuOrbitAngle += dt * 0.4f;
-                      Camera3D menuCam = { 0 };
-                      menuCam.position = (Vector3){ 12.0f + cosf(menuOrbitAngle) * 16.0f, 19.0f, 12.0f + sinf(menuOrbitAngle) * 16.0f };
-                      menuCam.target   = (Vector3){ 12.0f, 10.0f, 12.0f };
-                      menuCam.up       = (Vector3){ 0.0f, 1.0f, 0.0f };
-                      menuCam.fovy     = 65.0f;
-                      menuCam.projection = CAMERA_PERSPECTIVE;
-
-                      BeginDrawing();
-                      ClearBackground((Color){ 12, 18, 30, 255 });
-                      RenderWorld3D(menuCam);
-                      DrawRectangle(0, 0, sw, sh, Fade(BLACK, 0.45f));
-
-                      const char* title = "INEOCRAFT";
-                      DrawText(title, (sw - MeasureText(title, 64)) / 2, sh / 8, 64, SKYBLUE);
-
-                      const char* sub = "26.4 Deep Freeze Edition - v1.0";
-                      DrawText(sub, (sw - MeasureText(sub, 24)) / 2, sh / 8 + 72, 24, RAYWHITE);
-
-                      const char* biomeLabel = (currentBiome == BIOME_DEEP_FREEZE) ? "BIOME: ICE CAVE" :
-                                               (currentBiome == BIOME_SURFACE_HILLS) ? "BIOME: HILLS" : "BIOME: SKY ISLAND";
-
-                      if (GuiButton((Rectangle){ sw / 2.0f - 170, sh / 2.0f - 45, 340, 70 }, "PLAY WORLD", DARKBLUE, 28)) {
-                          PlaySound(sndPlace);
-                          cam.position = (currentBiome == BIOME_DEEP_FREEZE) ? (Vector3){ 5.0f, 4.0f, 5.0f } : (Vector3){ 12.0f, 13.0f, 12.0f };
-                          cam.target   = Vector3Add(cam.position, (Vector3){ 1.0f, 0.0f, 1.0f });
-                          playerVel    = (Vector3){ 0 };
-                          state = STATE_PLAYING;
-                      }
-                      if (GuiButton((Rectangle){ sw / 2.0f - 170, sh / 2.0f + 40, 340, 65 }, biomeLabel, (Color){ 35, 65, 95, 255 }, 24)) {
-                          PlaySound(sndJump);
-                          currentBiome = (BiomeType)((currentBiome + 1) % 3);
-                          GenerateWorld(currentBiome);
-                      }
-                      EndDrawing();
-                      continue;
-                  }
-
-                  if (state == STATE_PAUSED) {
-                      BeginDrawing();
-                      ClearBackground((Color){ 14, 20, 32, 255 });
-                      RenderWorld3D(cam);
-                      DrawRectangle(0, 0, sw, sh, Fade(BLACK, 0.65f));
-
-                      const char* pTitle = "GAME PAUSED";
-                      DrawText(pTitle, (sw - MeasureText(pTitle, 48)) / 2, sh / 5, 48, WHITE);
-
-                      if (GuiButton((Rectangle){ sw / 2.0f - 160, sh / 2.0f - 60, 320, 70 }, "RESUME", DARKGREEN, 28)) {
-                          state = STATE_PLAYING;
-                      }
-                      if (GuiButton((Rectangle){ sw / 2.0f - 160, sh / 2.0f + 25, 320, 70 }, "RESET WORLD", DARKBLUE, 28)) {
-                          GenerateWorld(currentBiome);
-                          cam.position = (currentBiome == BIOME_DEEP_FREEZE) ? (Vector3){ 5.0f, 4.0f, 5.0f } : (Vector3){ 12.0f, 13.0f, 12.0f };
-                          state = STATE_PLAYING;
-                      }
-                      if (GuiButton((Rectangle){ sw / 2.0f - 160, sh / 2.0f + 110, 320, 70 }, "MAIN MENU", MAROON, 28)) {
-                          state = STATE_MENU;
-                      }
-                      EndDrawing();
-                      continue;
-                  }
-
-                  Rectangle btnPause = { sw - 95, 20, 75, 65 };
-                  Rectangle btnJump  = { sw - 155, sh - 135, 130, 105 };
-                  Rectangle btnBreak = { sw - 155, sh - 255, 130, 105 };
-                  Rectangle btnPlace = { sw - 300, sh - 135, 130, 105 };
-                  Vector2 joyCenter  = { 145, sh - 145 };
-
-                  if (GuiButton(btnPause, "||", (Color){ 30, 30, 40, 200 }, 28)) {
-                      state = STATE_PAUSED;
-                  }
-
-                  Vector3 forward = Vector3Normalize(Vector3Subtract(cam.target, cam.position));
-                  Vector3 right   = Vector3Normalize(Vector3CrossProduct(forward, cam.up));
-                  Vector3 moveDir = { 0 };
-
-                  bool doJump = false, doBreak = false, doPlace = false;
-                  bool lookTouching = false;
-
-                  int touchCount = GetTouchPointCount();
-                  for (int i = 0; i < touchCount; i++) {
-                      Vector2 tp = GetTouchPosition(i);
-                      if (CheckCollisionPointRec(tp, btnPause)) continue;
-
-                      bool hitHotbar = false;
-                      float hbStartX = sw / 2.0f - (5 * 72) / 2.0f;
-                      for (int s = 0; s < 5; s++) {
-                          Rectangle slotRect = { hbStartX + s * 72, sh - 85, 66, 66 };
-                          if (CheckCollisionPointRec(tp, slotRect)) {
-                              selectedSlot = s;
-                              hitHotbar = true;
-                          }
-                      }
-                      if (hitHotbar) continue;
-
-                      if (CheckCollisionPointRec(tp, btnJump)) {
-                          doJump = true;
-                      } else if (CheckCollisionPointRec(tp, btnBreak)) {
-                          doBreak = true;
-                      } else if (CheckCollisionPointRec(tp, btnPlace)) {
-                          doPlace = true;
-                      } else if (tp.x < sw * 0.35f) {
-                          Vector2 delta = Vector2Subtract(tp, joyCenter);
-                          if (Vector2Length(delta) > 10.0f) {
-                              delta = Vector2Normalize(delta);
-                              Vector3 flatFwd = Vector3Normalize((Vector3){ forward.x, 0, forward.z });
-                              moveDir = Vector3Add(moveDir, Vector3Scale(flatFwd, -delta.y));
-                              moveDir = Vector3Add(moveDir, Vector3Scale(right, delta.x));
-                          }
-                      } else {
-                          lookTouching = true;
-                          if (lastLookTouch.x >= 0) {
-                              Vector2 lookDelta = Vector2Subtract(tp, lastLookTouch);
-                              forward = Vector3RotateByAxisAngle(forward, cam.up, -lookDelta.x * 0.004f);
-                              forward = Vector3RotateByAxisAngle(forward, right, -lookDelta.y * 0.004f);
-                          }
-                          lastLookTouch = tp;
-                      }
-                  }
-                  if (!lookTouching) lastLookTouch = (Vector2){ -1, -1 };
-
-                  if (Vector3Length(moveDir) > 0) moveDir = Vector3Normalize(moveDir);
-                  Vector3 nextPos = cam.position;
-                  nextPos.x += moveDir.x * 5.5f * dt;
-                  if (!CheckPlayerCollision(nextPos)) cam.position.x = nextPos.x;
-
-                  nextPos = cam.position;
-                  nextPos.z += moveDir.z * 5.5f * dt;
-                  if (!CheckPlayerCollision(nextPos)) cam.position.z = nextPos.z;
-
-                  if (grounded && doJump) {
-                      PlaySound(sndJump);
-                      playerVel.y = JUMP_FORCE;
-                      grounded = false;
-                  }
-                  playerVel.y += GRAVITY * dt;
-                  nextPos = cam.position;
-                  nextPos.y += playerVel.y * dt;
-
-                  if (!CheckPlayerCollision(nextPos)) {
-                      cam.position.y = nextPos.y;
-                      grounded = false;
-                  } else {
-                      if (playerVel.y < 0) grounded = true;
-                      playerVel.y = 0;
-                  }
-                  cam.target = Vector3Add(cam.position, forward);
-
-                  if (cam.position.y < -10.0f) {
-                      cam.position = (Vector3){ 12.0f, 14.0f, 12.0f };
-                      playerVel = (Vector3){ 0 };
-                  }
-
-                  int bx = (int)floorf(cam.position.x);
-                  int by = (int)floorf(cam.position.y - 1.7f);
-                  int bz = (int)floorf(cam.position.z);
-                  if (bx >= 0 && bx < CHUNK_X && by >= 0 && by < CHUNK_Y && bz >= 0 && bz < CHUNK_Z) {
-                      if (world[bx][by][bz].id == BLK_BRITTLE_ICE) {
-                          world[bx][by][bz].stateTimer += dt;
-                          if (world[bx][by][bz].stateTimer > 0.7f) {
-                              PlaySound(sndBreak);
-                              world[bx][by][bz].id = BLK_AIR;
-                          }
-                      }
-                  }
-
-                  if (doBreak || doPlace) {
-                      for (float d = 0.5f; d < 5.0f; d += 0.15f) {
-                          Vector3 p = Vector3Add(cam.position, Vector3Scale(forward, d));
-                          int hx = (int)floorf(p.x), hy = (int)floorf(p.y), hz = (int)floorf(p.z);
-                          if (hx >= 0 && hx < CHUNK_X && hy >= 0 && hy < CHUNK_Y && hz >= 0 && hz < CHUNK_Z && world[hx][hy][hz].id != BLK_AIR) {
-                              if (doBreak) {
-                                  PlaySound(sndBreak);
-                                  world[hx][hy][hz].id = BLK_AIR;
-                              } else {
-                                  Vector3 prev = Vector3Add(cam.position, Vector3Scale(forward, d - 0.2f));
-                                  int px = (int)floorf(prev.x), py = (int)floorf(prev.y), pz = (int)floorf(prev.z);
-                                  if (px >= 0 && px < CHUNK_X && py >= 0 && py < CHUNK_Y && pz >= 0 && pz < CHUNK_Z && world[px][py][pz].id == BLK_AIR) {
-                                      PlaySound(sndPlace);
-                                      world[px][py][pz].id = hotbar[selectedSlot];
-                                  }
-                              }
-                              break;
-                          }
-                      }
-                  }
-
-                  if (frostbite.active && Vector3Distance(frostbite.pos, cam.position) < 14.0f) {
-                      frostbite.shootCooldown -= dt;
-                      if (frostbite.shootCooldown <= 0.0f && !iceBall.active) {
-                          iceBall.active = true;
-                          iceBall.pos = Vector3Add(frostbite.pos, (Vector3){ 0, 1.0f, 0 });
-                          iceBall.vel = Vector3Scale(Vector3Normalize(Vector3Subtract(cam.position, iceBall.pos)), 9.0f);
-                          frostbite.shootCooldown = 2.5f;
-                      }
-                  }
-                  if (iceBall.active) {
-                      iceBall.pos = Vector3Add(iceBall.pos, Vector3Scale(iceBall.vel, dt));
-                      if (Vector3Distance(iceBall.pos, cam.position) < 0.8f || IsSolid((int)iceBall.pos.x, (int)iceBall.pos.y, (int)iceBall.pos.z)) {
-                          iceBall.active = false;
-                      }
-                  }
-
-                  BeginDrawing();
-                  ClearBackground((Color){ 14, 20, 32, 255 });
-                  RenderWorld3D(cam);
-
-                  DrawCircle(sw / 2, sh / 2, 4, WHITE);
-                  DrawCircleLines((int)joyCenter.x, (int)joyCenter.y, 85, Fade(WHITE, 0.5f));
-                  DrawRectangleRec(btnJump,  Fade(SKYBLUE, 0.45f));
-                  DrawRectangleRec(btnBreak, Fade(RED, 0.45f));
-                  DrawRectangleRec(btnPlace, Fade(GREEN, 0.45f));
-                  DrawText("JUMP",  (int)btnJump.x + 30,  (int)btnJump.y + 42,  24, WHITE);
-                  DrawText("BREAK", (int)btnBreak.x + 22, (int)btnBreak.y + 42, 24, WHITE);
-                  DrawText("PLACE", (int)btnPlace.x + 22, (int)btnPlace.y + 42, 24, WHITE);
-
-                  float hbStartX = sw / 2.0f - (5 * 72) / 2.0f;
-                  for (int s = 0; s < 5; s++) {
-                      Rectangle slotRect = { hbStartX + s * 72, sh - 85, 66, 66 };
-                      DrawRectangleRec(slotRect, Fade(BLACK, 0.6f));
-                      DrawRectangle((int)slotRect.x + 15, (int)slotRect.y + 15, 36, 36, GetBlockColor(hotbar[s], 0.0f));
-                      DrawRectangleLinesEx(slotRect, (s == selectedSlot) ? 4 : 2, (s == selectedSlot) ? YELLOW : GRAY);
-                  }
-                  const char* selName = GetBlockName(hotbar[selectedSlot]);
-                  DrawText(selName, (sw - MeasureText(selName, 20)) / 2, sh - 112, 20, YELLOW);
-
-                  DrawText("Ineocraft v1.0", 20, 20, 22, SKYBLUE);
-                  DrawFPS(20, 48);
-                  EndDrawing();
-              }
-
-              UnloadSound(sndBreak);
-              UnloadSound(sndPlace);
-              UnloadSound(sndJump);
-              CloseAudioDevice();
-              CloseWindow();
-              return 0;
           }
           EOF
 
-      - name: Clone Raylib 5.5
-        run: |
-          git clone --depth 1 --branch 5.5 https://github.com/raysan5/raylib.git
-
-      - name: Compile Raylib & Ineocraft for ARMv7 (armeabi-v7a)
-        run: |
-          NDK_PATH=$ANDROID_HOME/ndk/26.3.11579264
-          CC=$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi21-clang
-          GLUE=$NDK_PATH/sources/android/native_app_glue
-          CFLAGS="-DPLATFORM_ANDROID -DGRAPHICS_API_OPENGL_ES2 -Iraylib/src -Iraylib/src/external/glfw/include -I$GLUE -march=armv7-a -mfloat-abi=softfp -mfpu=vfpv3-d16 -fPIC -O2"
-
-          mkdir -p obj_arm7 apk_build/lib/armeabi-v7a
-          for src in rcore rshapes rtextures rtext rmodels raudio utils; do
-            $CC $CFLAGS -c raylib/src/${src}.c -o obj_arm7/${src}.o
-          done
-          $CC $CFLAGS -c $GLUE/android_native_app_glue.c -o obj_arm7/glue.o
-          $CC $CFLAGS -c main.c -o obj_arm7/main.o
-
-          $CC -shared obj_arm7/*.o -o apk_build/lib/armeabi-v7a/libmain.so             -llog -landroid -lEGL -lGLESv2 -lOpenSLES -lm -u ANativeActivity_onCreate
-
-      - name: Compile Raylib & Ineocraft for ARM64 (arm64-v8a)
-        run: |
-          NDK_PATH=$ANDROID_HOME/ndk/26.3.11579264
-          CC=$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android21-clang
-          GLUE=$NDK_PATH/sources/android/native_app_glue
-          CFLAGS="-DPLATFORM_ANDROID -DGRAPHICS_API_OPENGL_ES2 -Iraylib/src -Iraylib/src/external/glfw/include -I$GLUE -fPIC -O2"
-
-          mkdir -p obj_arm64 apk_build/lib/arm64-v8a
-          for src in rcore rshapes rtextures rtext rmodels raudio utils; do
-            $CC $CFLAGS -c raylib/src/${src}.c -o obj_arm64/${src}.o
-          done
-          $CC $CFLAGS -c $GLUE/android_native_app_glue.c -o obj_arm64/glue.o
-          $CC $CFLAGS -c main.c -o obj_arm64/main.o
-
-          $CC -shared obj_arm64/*.o -o apk_build/lib/arm64-v8a/libmain.so             -llog -landroid -lEGL -lGLESv2 -lOpenSLES -lm -u ANativeActivity_onCreate
-
-      - name: Package & Sign Universal APK
-        run: |
-          mkdir -p apk_manifest
-          cat << 'EOF' > apk_manifest/AndroidManifest.xml
+          cat <<'EOF' > app/src/main/AndroidManifest.xml
           <?xml version="1.0" encoding="utf-8"?>
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-              package="com.iblast.ineocraft"
-              android:versionCode="6"
-              android:versionName="1.0">
-              <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="34" />
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
               <uses-feature android:glEsVersion="0x00020000" android:required="true" />
-              <application android:label="Ineocraft" android:icon="@drawable/icon" android:hasCode="false">
-                  <activity android:name="android.app.NativeActivity"
-                      android:theme="@android:style/Theme.NoTitleBar.Fullscreen"
+
+              <application
+                  android:label="iNeoCraft"
+                  android:allowBackup="true"
+                  android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
+                  <activity
+                      android:name="android.app.NativeActivity"
+                      android:screenOrientation="sensorLandscape"
                       android:configChanges="orientation|keyboardHidden|screenSize"
-                      android:screenOrientation="landscape"
                       android:exported="true">
-                      <meta-data android:name="android.app.lib_name" android:value="main" />
+                      <meta-data android:name="android.app.lib_name" android:value="ineocraft" />
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
                           <category android:name="android.intent.category.LAUNCHER" />
@@ -580,22 +82,720 @@ jobs:
           </manifest>
           EOF
 
-          BUILD_TOOLS=$ANDROID_HOME/build-tools/34.0.0
-          PLATFORM_JAR=$ANDROID_HOME/platforms/android-34/android.jar
+          cat <<'EOF' > app/src/main/cpp/CMakeLists.txt
+          cmake_minimum_required(VERSION 3.18.1)
+          project("ineocraft")
 
-          $BUILD_TOOLS/aapt package -f -M apk_manifest/AndroidManifest.xml             -S apk_build/res -I $PLATFORM_JAR -F apk_build/unsigned.apk
+          add_library(ineocraft SHARED
+              ineocraft_complete.c
+          )
 
-          cd apk_build
-          $BUILD_TOOLS/aapt add unsigned.apk lib/armeabi-v7a/libmain.so
-          $BUILD_TOOLS/aapt add unsigned.apk lib/arm64-v8a/libmain.so
-          $BUILD_TOOLS/zipalign -f 4 unsigned.apk aligned.apk
+          find_library(log-lib log)
+          find_library(android-lib android)
 
-          keytool -genkeypair -validity 10000 -dname "CN=iBlast"             -keystore debug.keystore -storepass android -keypass android             -alias androiddebugkey -keyalg RSA -keysize 2048
+          target_link_libraries(ineocraft
+              ${log-lib}
+              ${android-lib}
+              m
+          )
+          EOF
 
-          $BUILD_TOOLS/apksigner sign --ks debug.keystore             --ks-pass pass:android --key-pass pass:android             --out ineocraft_v1.0_universal.apk aligned.apk
+          cat <<'EOF' > app/src/main/cpp/ineocraft_complete.h
+          #ifndef INEOCRAFT_COMPLETE_H
+          #define INEOCRAFT_COMPLETE_H
 
-      - name: Upload Ineocraft APK Artifact
+          #include <stdint.h>
+          #include <stddef.h>
+
+          #define GAME_NAME           "iNeoCraft"
+          #define GAME_PACKAGE        "com.iblast.ineocraft"
+          #define GAME_VERSION_NAME   "1.0"
+          #define GAME_VERSION_CODE   6
+          #define GAME_AUTHOR         "iblast"
+
+          #define TEXTURE_TILE_SIZE   32
+          #define ATLAS_COLS          16
+          #define ATLAS_ROWS          32
+
+          #define CHUNK_W             16
+          #define CHUNK_H             128
+          #define CHUNK_D             16
+          #define SEA_LEVEL           42
+          #define RENDER_DISTANCE     4
+          #define MAX_LOADED_CHUNKS   ((RENDER_DISTANCE * 2 + 1) * (RENDER_DISTANCE * 2 + 1))
+          #define MAX_SAVED_WORLDS    16
+
+          #define PATH_SOUNDS_DIR     "app/src/main/assets/sounds_awesome"
+          #define PATH_FAITHFUL_DIR   "app/src/main/assets/faithful_32x_26_4"
+          #define PATH_MUSIC_FILE     "app/src/main/assets/music/1-08. Minecraft.mp3"
+          #define PATH_BG_IMAGE       "app/src/main/assets/background/CREATE_BuildAlmostAnything.png"
+          #define SAVES_ROOT_DIR      "saves"
+
+          typedef enum {
+              BLOCK_AIR = 0,
+              BLOCK_STONE,
+              BLOCK_GRASS,
+              BLOCK_DIRT,
+              BLOCK_COBBLESTONE,
+              BLOCK_PLANKS,
+              BLOCK_BEDROCK,
+              BLOCK_WATER,
+              BLOCK_SAND,
+              BLOCK_GRAVEL,
+              BLOCK_GOLD_ORE,
+              BLOCK_IRON_ORE,
+              BLOCK_COAL_ORE,
+              BLOCK_LOG,
+              BLOCK_LEAVES,
+              BLOCK_GLASS,
+              BLOCK_DIAMOND_ORE,
+              BLOCK_REDSTONE_ORE,
+              BLOCK_BRICKS,
+              BLOCK_TNT,
+              BLOCK_BOOKSHELF,
+              BLOCK_OBSIDIAN,
+              BLOCK_CRAFTING_TABLE,
+              BLOCK_FURNACE,
+              BLOCK_PRISMARINE,
+              BLOCK_SEA_LANTERN,
+              BLOCK_COUNT
+          } BlockID;
+
+          typedef struct {
+              const char* name;
+              uint8_t tex_top[2];
+              uint8_t tex_side[2];
+              uint8_t tex_bottom[2];
+              uint8_t solid;
+              uint8_t transparent;
+          } BlockDef;
+
+          typedef enum {
+              GAMEMODE_SURVIVAL = 0,
+              GAMEMODE_CREATIVE,
+              GAMEMODE_ADVENTURE,
+              GAMEMODE_SPECTATOR,
+              GAMEMODE_COUNT
+          } GameMode;
+
+          typedef enum {
+              MENU_TITLE = 0,
+              MENU_SINGLEPLAYER,
+              MENU_CREATE_WORLD,
+              MENU_OPTIONS,
+              MENU_IN_GAME,
+              MENU_PAUSE
+          } MenuState;
+
+          typedef struct {
+              char name[64];
+              int64_t seed;
+              GameMode gamemode;
+              float px, py, pz;
+              float yaw, pitch;
+              uint64_t last_played;
+          } WorldMeta;
+
+          typedef struct {
+              int cx, cz;
+              int loaded;
+              int modified;
+              uint8_t blocks[CHUNK_W][CHUNK_H][CHUNK_D];
+          } Chunk;
+
+          typedef struct {
+              float fov;
+              int render_distance;
+              float master_volume;
+              float music_volume;
+              float ui_scale;
+          } GameOptions;
+
+          typedef struct {
+              MenuState menu;
+              WorldMeta current_world;
+              WorldMeta saved_worlds[MAX_SAVED_WORLDS];
+              int saved_world_count;
+              int selected_world_idx;
+              GameOptions options;
+              uint8_t hotbar[9];
+              int selected_slot;
+              int health;
+              int hunger;
+              int running;
+              int assets_verified;
+          } GameState;
+
+          int  iNeoCraft_VerifyRequiredAssets(char* err_buf, size_t err_size);
+          int  iNeoCraft_DownloadMusicOnly(const char* url, const char* out_path);
+          void iNeoCraft_Menu_Open(MenuState target);
+          void iNeoCraft_Menu_CreateWorld(const char* world_name, int64_t seed, GameMode mode);
+          void iNeoCraft_Menu_Render(int width, int height);
+          void iNeoCraft_World_GenerateChunk(Chunk* c, int cx, int cz, int64_t seed);
+          void iNeoCraft_World_UpdateAroundPlayer(float px, float pz);
+          uint8_t iNeoCraft_World_GetBlock(int wx, int wy, int wz);
+          void iNeoCraft_World_SetBlock(int wx, int wy, int wz, uint8_t block_id);
+          int  iNeoCraft_World_Save(void);
+          int  iNeoCraft_World_Load(const char* world_name);
+          void iNeoCraft_World_ScanSaved(void);
+          int  iNeoCraft_Run(void);
+
+          #endif
+          EOF
+
+          cat <<'EOF' > app/src/main/cpp/ineocraft_complete.c
+          #include "ineocraft_complete.h"
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <string.h>
+          #include <math.h>
+          #include <time.h>
+
+          #ifdef _WIN32
+            #include <direct.h>
+            #define MKDIR(p) _mkdir(p)
+          #else
+            #include <sys/stat.h>
+            #include <sys/types.h>
+            #define MKDIR(p) mkdir(p, 0755)
+          #endif
+
+          static const BlockDef BLOCKS[BLOCK_COUNT] = {
+              [BLOCK_AIR]            = { "Air",            {0,0},   {0,0},   {0,0},   0, 1 },
+              [BLOCK_STONE]          = { "Stone",          {1,0},   {1,0},   {1,0},   1, 0 },
+              [BLOCK_GRASS]          = { "Grass Block",    {0,0},   {3,0},   {2,0},   1, 0 },
+              [BLOCK_DIRT]           = { "Dirt",           {2,0},   {2,0},   {2,0},   1, 0 },
+              [BLOCK_COBBLESTONE]    = { "Cobblestone",    {0,1},   {0,1},   {0,1},   1, 0 },
+              [BLOCK_PLANKS]         = { "Oak Planks",     {4,0},   {4,0},   {4,0},   1, 0 },
+              [BLOCK_BEDROCK]        = { "Bedrock",        {1,1},   {1,1},   {1,1},   1, 0 },
+              [BLOCK_WATER]          = { "Water",          {14,0},  {14,0},  {14,0},  0, 1 },
+              [BLOCK_SAND]           = { "Sand",           {2,1},   {2,1},   {2,1},   1, 0 },
+              [BLOCK_GRAVEL]         = { "Gravel",         {3,1},   {3,1},   {3,1},   1, 0 },
+              [BLOCK_GOLD_ORE]       = { "Gold Ore",       {0,2},   {0,2},   {0,2},   1, 0 },
+              [BLOCK_IRON_ORE]       = { "Iron Ore",       {1,2},   {1,2},   {1,2},   1, 0 },
+              [BLOCK_COAL_ORE]       = { "Coal Ore",       {2,2},   {2,2},   {2,2},   1, 0 },
+              [BLOCK_LOG]            = { "Oak Log",        {5,1},   {4,1},   {5,1},   1, 0 },
+              [BLOCK_LEAVES]         = { "Oak Leaves",     {4,3},   {4,3},   {4,3},   1, 1 },
+              [BLOCK_GLASS]          = { "Glass",          {1,3},   {1,3},   {1,3},   1, 1 },
+              [BLOCK_DIAMOND_ORE]    = { "Diamond Ore",    {2,3},   {2,3},   {2,3},   1, 0 },
+              [BLOCK_REDSTONE_ORE]   = { "Redstone Ore",   {3,3},   {3,3},   {3,3},   1, 0 },
+              [BLOCK_BRICKS]         = { "Bricks",         {7,0},   {7,0},   {7,0},   1, 0 },
+              [BLOCK_TNT]            = { "TNT",            {9,0},   {8,0},   {10,0},  1, 0 },
+              [BLOCK_BOOKSHELF]      = { "Bookshelf",      {4,0},   {3,2},   {4,0},   1, 0 },
+              [BLOCK_OBSIDIAN]       = { "Obsidian",       {5,2},   {5,2},   {5,2},   1, 0 },
+              [BLOCK_CRAFTING_TABLE] = { "Crafting Table", {11,2},  {11,3},  {4,0},   1, 0 },
+              [BLOCK_FURNACE]        = { "Furnace",        {14,3},  {12,2},  {14,3},  1, 0 },
+              [BLOCK_PRISMARINE]     = { "Prismarine",     {12,25}, {12,25}, {12,25}, 1, 0 },
+              [BLOCK_SEA_LANTERN]    = { "Sea Lantern",    {15,25}, {15,25}, {15,25}, 1, 0 }
+          };
+
+          static Chunk g_chunks[MAX_LOADED_CHUNKS];
+          static GameState g_state = {
+              .menu = MENU_TITLE,
+              .current_world = {
+                  .name = "New World",
+                  .seed = 20261215LL,
+                  .gamemode = GAMEMODE_CREATIVE,
+                  .px = 0.0f, .py = 65.0f, .pz = 0.0f,
+                  .yaw = 0.0f, .pitch = 0.0f,
+                  .last_played = 0
+              },
+              .saved_world_count = 0,
+              .selected_world_idx = -1,
+              .options = {
+                  .fov = 70.0f,
+                  .render_distance = RENDER_DISTANCE,
+                  .master_volume = 1.0f,
+                  .music_volume = 0.7f,
+                  .ui_scale = 2.0f
+              },
+              .hotbar = {
+                  BLOCK_GRASS, BLOCK_STONE, BLOCK_PLANKS,
+                  BLOCK_COBBLESTONE, BLOCK_LOG, BLOCK_GLASS,
+                  BLOCK_BRICKS, BLOCK_SEA_LANTERN, BLOCK_TNT
+              },
+              .selected_slot = 0,
+              .health = 20,
+              .hunger = 20,
+              .running = 1,
+              .assets_verified = 0
+          };
+
+          static int file_exists(const char* path) {
+              if (!path || !*path) return 0;
+              FILE* f = fopen(path, "rb");
+              if (!f) return 0;
+              fclose(f);
+              return 1;
+          }
+
+          static int dir_has_extracted_marker(const char* dir_path) {
+              if (!dir_path || !*dir_path) return 0;
+              char marker[512];
+              snprintf(marker, sizeof(marker), "%s/.extracted_ok", dir_path);
+              return file_exists(marker);
+          }
+
+          static void sanitize_world_dir_name(const char* src, char* dst, size_t dst_size) {
+              size_t j = 0;
+              for (size_t i = 0; src[i] != '\0' && j + 1 < dst_size; i++) {
+                  char c = src[i];
+                  if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                      (c >= '0' && c <= '9') || c == '_' || c == '-') {
+                      dst[j++] = c;
+                  } else if (c == ' ') {
+                      dst[j++] = '_';
+                  }
+              }
+              if (j == 0) snprintf(dst, dst_size, "World");
+              else dst[j] = '\0';
+          }
+
+          int iNeoCraft_DownloadMusicOnly(const char* url, const char* out_path) {
+              if (!url || !out_path) return 0;
+              char cmd[1024];
+              snprintf(cmd, sizeof(cmd), "curl -fsSL \"%s\" -o \"%s\"", url, out_path);
+              int rc = system(cmd);
+              return (rc == 0 && file_exists(out_path));
+          }
+
+          int iNeoCraft_VerifyRequiredAssets(char* err_buf, size_t err_size) {
+              g_state.assets_verified = 0;
+              if (!dir_has_extracted_marker(PATH_SOUNDS_DIR)) {
+                  if (err_buf) snprintf(err_buf, err_size, "Missing sounds package: %s", PATH_SOUNDS_DIR);
+                  return 0;
+              }
+              if (!dir_has_extracted_marker(PATH_FAITHFUL_DIR)) {
+                  if (err_buf) snprintf(err_buf, err_size, "Missing Faithful 32x package: %s", PATH_FAITHFUL_DIR);
+                  return 0;
+              }
+              if (!file_exists(PATH_MUSIC_FILE)) {
+                  if (err_buf) snprintf(err_buf, err_size, "Missing music file: %s", PATH_MUSIC_FILE);
+                  return 0;
+              }
+              if (!file_exists(PATH_BG_IMAGE)) {
+                  if (err_buf) snprintf(err_buf, err_size, "Missing background image: %s", PATH_BG_IMAGE);
+                  return 0;
+              }
+              g_state.assets_verified = 1;
+              return 1;
+          }
+
+          static float hash2d_seed(int x, int z, int64_t seed) {
+              uint64_t h = (uint64_t)x * 374761393ULL +
+                           (uint64_t)z * 668265263ULL +
+                           (uint64_t)seed * 1442695041ULL;
+              h = (h ^ (h >> 13)) * 1274126177ULL;
+              h = (h ^ (h >> 16)) & 0x7fffffffULL;
+              return (float)h / (float)0x7fffffffULL;
+          }
+
+          static float smooth_noise_seed(float x, float z, int64_t seed) {
+              int ix = (int)floorf(x);
+              int iz = (int)floorf(z);
+              float fx = x - (float)ix;
+              float fz = z - (float)iz;
+              fx = fx * fx * (3.0f - 2.0f * fx);
+              fz = fz * fz * (3.0f - 2.0f * fz);
+              float a = hash2d_seed(ix, iz, seed);
+              float b = hash2d_seed(ix + 1, iz, seed);
+              float c = hash2d_seed(ix, iz + 1, seed);
+              float d = hash2d_seed(ix + 1, iz + 1, seed);
+              return a + (b - a) * fx + (c - a) * fz + (a - b - c + d) * fx * fz;
+          }
+
+          static int terrain_height(int wx, int wz, int64_t seed) {
+              float base = smooth_noise_seed((float)wx * 0.015f, (float)wz * 0.015f, seed) * 28.0f;
+              float detail = smooth_noise_seed((float)wx * 0.06f, (float)wz * 0.06f, seed + 77) * 8.0f;
+              float hills = powf(smooth_noise_seed((float)wx * 0.008f + 100.0f, (float)wz * 0.008f, seed + 133), 2.4f) * 42.0f;
+              int h = (int)(32.0f + base + detail + hills);
+              if (h >= CHUNK_H - 8) h = CHUNK_H - 9;
+              if (h < 2) h = 2;
+              return h;
+          }
+
+          static void place_tree_in_chunk(Chunk* c, int lx, int ly, int lz) {
+              if (lx < 2 || lx > CHUNK_W - 3 || lz < 2 || lz > CHUNK_D - 3 || ly + 6 >= CHUNK_H) return;
+              for (int y = ly; y < ly + 4; y++) c->blocks[lx][y][lz] = BLOCK_LOG;
+              for (int y = ly + 3; y <= ly + 5; y++) {
+                  int r = (y == ly + 5) ? 1 : 2;
+                  for (int dx = -r; dx <= r; dx++) {
+                      for (int dz = -r; dz <= r; dz++) {
+                          if (c->blocks[lx + dx][y][lz + dz] == BLOCK_AIR) {
+                              c->blocks[lx + dx][y][lz + dz] = BLOCK_LEAVES;
+                          }
+                      }
+                  }
+              }
+          }
+
+          void iNeoCraft_World_GenerateChunk(Chunk* c, int cx, int cz, int64_t seed) {
+              memset(c, 0, sizeof(Chunk));
+              c->cx = cx;
+              c->cz = cz;
+              c->loaded = 1;
+              c->modified = 0;
+
+              for (int lx = 0; lx < CHUNK_W; lx++) {
+                  for (int lz = 0; lz < CHUNK_D; lz++) {
+                      int wx = cx * CHUNK_W + lx;
+                      int wz = cz * CHUNK_D + lz;
+                      int h = terrain_height(wx, wz, seed);
+
+                      for (int y = 0; y < CHUNK_H; y++) {
+                          if (y == 0) c->blocks[lx][y][lz] = BLOCK_BEDROCK;
+                          else if (y < h - 4) {
+                              float cave = smooth_noise_seed((float)wx * 0.08f + (float)y * 0.12f,
+                                                             (float)wz * 0.08f - (float)y * 0.12f, seed + 999);
+                              if (cave > 0.78f && y > 5) c->blocks[lx][y][lz] = BLOCK_AIR;
+                              else {
+                                  float ore = hash2d_seed(wx * 13 + y, wz * 17 - y, seed + 404);
+                                  if (y < 16 && ore > 0.992f) c->blocks[lx][y][lz] = BLOCK_DIAMOND_ORE;
+                                  else if (y < 20 && ore > 0.985f) c->blocks[lx][y][lz] = BLOCK_REDSTONE_ORE;
+                                  else if (y < 32 && ore > 0.980f) c->blocks[lx][y][lz] = BLOCK_GOLD_ORE;
+                                  else if (y < 54 && ore > 0.965f) c->blocks[lx][y][lz] = BLOCK_IRON_ORE;
+                                  else if (ore > 0.950f) c->blocks[lx][y][lz] = BLOCK_COAL_ORE;
+                                  else c->blocks[lx][y][lz] = BLOCK_STONE;
+                              }
+                          } else if (y < h) c->blocks[lx][y][lz] = (h <= SEA_LEVEL + 1) ? BLOCK_SAND : BLOCK_DIRT;
+                          else if (y == h) c->blocks[lx][y][lz] = (h <= SEA_LEVEL + 1) ? BLOCK_SAND : BLOCK_GRASS;
+                          else if (y <= SEA_LEVEL) c->blocks[lx][y][lz] = BLOCK_WATER;
+                      }
+
+                      if (h > SEA_LEVEL + 2 && hash2d_seed(wx * 3, wz * 5, seed + 88) > 0.985f) {
+                          place_tree_in_chunk(c, lx, h + 1, lz);
+                      }
+                  }
+              }
+          }
+
+          static Chunk* find_loaded_chunk(int cx, int cz) {
+              for (int i = 0; i < MAX_LOADED_CHUNKS; i++) {
+                  if (g_chunks[i].loaded && g_chunks[i].cx == cx && g_chunks[i].cz == cz) {
+                      return &g_chunks[i];
+                  }
+              }
+              return NULL;
+          }
+
+          static void save_single_chunk_if_exists(const char* safe_name, Chunk* c) {
+              if (!c || !c->loaded) return;
+              char chunks_dir[256];
+              char chunk_path[320];
+              snprintf(chunks_dir, sizeof(chunks_dir), "%s/%s/chunks", SAVES_ROOT_DIR, safe_name);
+              MKDIR(chunks_dir);
+              snprintf(chunk_path, sizeof(chunk_path), "%s/c_%d_%d.bin", chunks_dir, c->cx, c->cz);
+              FILE* f = fopen(chunk_path, "wb");
+              if (f) {
+                  fwrite(&c->cx, sizeof(int), 1, f);
+                  fwrite(&c->cz, sizeof(int), 1, f);
+                  fwrite(c->blocks, sizeof(uint8_t), CHUNK_W * CHUNK_H * CHUNK_D, f);
+                  fclose(f);
+              }
+          }
+
+          static int load_single_chunk_if_saved(const char* safe_name, int cx, int cz, Chunk* out_c) {
+              char chunk_path[320];
+              snprintf(chunk_path, sizeof(chunk_path), "%s/%s/chunks/c_%d_%d.bin", SAVES_ROOT_DIR, safe_name, cx, cz);
+              FILE* f = fopen(chunk_path, "rb");
+              if (!f) return 0;
+              memset(out_c, 0, sizeof(Chunk));
+              size_t r1 = fread(&out_c->cx, sizeof(int), 1, f);
+              size_t r2 = fread(&out_c->cz, sizeof(int), 1, f);
+              size_t r3 = fread(out_c->blocks, sizeof(uint8_t), CHUNK_W * CHUNK_H * CHUNK_D, f);
+              fclose(f);
+              if (r1 == 1 && r2 == 1 && r3 == (size_t)(CHUNK_W * CHUNK_H * CHUNK_D)) {
+                  out_c->loaded = 1;
+                  out_c->modified = 1;
+                  return 1;
+              }
+              return 0;
+          }
+
+          void iNeoCraft_World_UpdateAroundPlayer(float px, float pz) {
+              int pcx = (int)floorf(px / (float)CHUNK_W);
+              int pcz = (int)floorf(pz / (float)CHUNK_D);
+              int rd = g_state.options.render_distance;
+              char safe_name[64];
+              sanitize_world_dir_name(g_state.current_world.name, safe_name, sizeof(safe_name));
+
+              for (int i = 0; i < MAX_LOADED_CHUNKS; i++) {
+                  if (g_chunks[i].loaded) {
+                      if (abs(g_chunks[i].cx - pcx) > rd || abs(g_chunks[i].cz - pcz) > rd) {
+                          if (g_chunks[i].modified) save_single_chunk_if_exists(safe_name, &g_chunks[i]);
+                          g_chunks[i].loaded = 0;
+                      }
+                  }
+              }
+
+              for (int dx = -rd; dx <= rd; dx++) {
+                  for (int dz = -rd; dz <= rd; dz++) {
+                      int tcx = pcx + dx;
+                      int tcz = pcz + dz;
+                      if (find_loaded_chunk(tcx, tcz) != NULL) continue;
+                      int free_slot = -1;
+                      for (int i = 0; i < MAX_LOADED_CHUNKS; i++) {
+                          if (!g_chunks[i].loaded) { free_slot = i; break; }
+                      }
+                      if (free_slot != -1) {
+                          if (!load_single_chunk_if_saved(safe_name, tcx, tcz, &g_chunks[free_slot])) {
+                              iNeoCraft_World_GenerateChunk(&g_chunks[free_slot], tcx, tcz, g_state.current_world.seed);
+                          }
+                      }
+                  }
+              }
+          }
+
+          uint8_t iNeoCraft_World_GetBlock(int wx, int wy, int wz) {
+              if (wy < 0 || wy >= CHUNK_H) return BLOCK_AIR;
+              int cx = (int)floorf((float)wx / (float)CHUNK_W);
+              int cz = (int)floorf((float)wz / (float)CHUNK_D);
+              int lx = wx - cx * CHUNK_W;
+              int lz = wz - cz * CHUNK_D;
+              Chunk* c = find_loaded_chunk(cx, cz);
+              if (!c) return BLOCK_AIR;
+              return c->blocks[lx][wy][lz];
+          }
+
+          void iNeoCraft_World_SetBlock(int wx, int wy, int wz, uint8_t block_id) {
+              if (wy < 0 || wy >= CHUNK_H || block_id >= BLOCK_COUNT) return;
+              int cx = (int)floorf((float)wx / (float)CHUNK_W);
+              int cz = (int)floorf((float)wz / (float)CHUNK_D);
+              int lx = wx - cx * CHUNK_W;
+              int lz = wz - cz * CHUNK_D;
+              Chunk* c = find_loaded_chunk(cx, cz);
+              if (!c) return;
+              c->blocks[lx][wy][lz] = block_id;
+              c->modified = 1;
+          }
+
+          int iNeoCraft_World_Save(void) {
+              MKDIR(SAVES_ROOT_DIR);
+              char safe_name[64];
+              sanitize_world_dir_name(g_state.current_world.name, safe_name, sizeof(safe_name));
+              char world_dir[160];
+              snprintf(world_dir, sizeof(world_dir), "%s/%s", SAVES_ROOT_DIR, safe_name);
+              MKDIR(world_dir);
+              g_state.current_world.last_played = (uint64_t)time(NULL);
+              char meta_path[220];
+              snprintf(meta_path, sizeof(meta_path), "%s/world.dat", world_dir);
+              FILE* f = fopen(meta_path, "wb");
+              if (!f) return 0;
+              uint32_t magic = 0x494E4331;
+              fwrite(&magic, sizeof(uint32_t), 1, f);
+              fwrite(&g_state.current_world, sizeof(WorldMeta), 1, f);
+              fclose(f);
+              for (int i = 0; i < MAX_LOADED_CHUNKS; i++) {
+                  if (g_chunks[i].loaded) save_single_chunk_if_exists(safe_name, &g_chunks[i]);
+              }
+              iNeoCraft_World_ScanSaved();
+              return 1;
+          }
+
+          int iNeoCraft_World_Load(const char* world_name) {
+              if (!world_name || !*world_name) return 0;
+              char safe_name[64];
+              sanitize_world_dir_name(world_name, safe_name, sizeof(safe_name));
+              char meta_path[220];
+              snprintf(meta_path, sizeof(meta_path), "%s/%s/world.dat", SAVES_ROOT_DIR, safe_name);
+              FILE* f = fopen(meta_path, "rb");
+              if (!f) return 0;
+              uint32_t magic = 0;
+              WorldMeta loaded_meta;
+              size_t r1 = fread(&magic, sizeof(uint32_t), 1, f);
+              size_t r2 = fread(&loaded_meta, sizeof(WorldMeta), 1, f);
+              fclose(f);
+              if (r1 != 1 || r2 != 1 || magic != 0x494E4331) return 0;
+              memset(g_chunks, 0, sizeof(g_chunks));
+              g_state.current_world = loaded_meta;
+              iNeoCraft_World_UpdateAroundPlayer(g_state.current_world.px, g_state.current_world.pz);
+              return 1;
+          }
+
+          void iNeoCraft_World_ScanSaved(void) {
+              g_state.saved_world_count = 0;
+              FILE* idx = fopen("saves/index.txt", "r");
+              if (!idx) return;
+              char line[64];
+              while (g_state.saved_world_count < MAX_SAVED_WORLDS && fgets(line, sizeof(line), idx)) {
+                  line[strcspn(line, "\r\n")] = '\0';
+                  if (line[0] == '\0') continue;
+                  char meta_path[220];
+                  snprintf(meta_path, sizeof(meta_path), "%s/%s/world.dat", SAVES_ROOT_DIR, line);
+                  FILE* f = fopen(meta_path, "rb");
+                  if (!f) continue;
+                  uint32_t magic = 0;
+                  WorldMeta wm;
+                  if (fread(&magic, sizeof(uint32_t), 1, f) == 1 &&
+                      fread(&wm, sizeof(WorldMeta), 1, f) == 1 && magic == 0x494E4331) {
+                      g_state.saved_worlds[g_state.saved_world_count++] = wm;
+                  }
+                  fclose(f);
+              }
+              fclose(idx);
+          }
+
+          static void register_world_in_index(const char* safe_name) {
+              MKDIR(SAVES_ROOT_DIR);
+              FILE* idx = fopen("saves/index.txt", "r");
+              int exists = 0;
+              if (idx) {
+                  char line[64];
+                  while (fgets(line, sizeof(line), idx)) {
+                      line[strcspn(line, "\r\n")] = '\0';
+                      if (strcmp(line, safe_name) == 0) { exists = 1; break; }
+                  }
+                  fclose(idx);
+              }
+              if (!exists) {
+                  FILE* out = fopen("saves/index.txt", "a");
+                  if (out) { fprintf(out, "%s\n", safe_name); fclose(out); }
+              }
+          }
+
+          void iNeoCraft_Menu_Open(MenuState target) {
+              g_state.menu = target;
+              if (target == MENU_SINGLEPLAYER) iNeoCraft_World_ScanSaved();
+          }
+
+          void iNeoCraft_Menu_CreateWorld(const char* world_name, int64_t seed, GameMode mode) {
+              memset(g_chunks, 0, sizeof(g_chunks));
+              snprintf(g_state.current_world.name, sizeof(g_state.current_world.name), "%s",
+                       (world_name && *world_name) ? world_name : "New iNeoCraft World");
+              g_state.current_world.seed = (seed != 0) ? seed : (int64_t)time(NULL);
+              g_state.current_world.gamemode = mode;
+              g_state.current_world.px = 0.0f;
+              g_state.current_world.py = 65.0f;
+              g_state.current_world.pz = 0.0f;
+              g_state.current_world.yaw = 0.0f;
+              g_state.current_world.pitch = 0.0f;
+              char safe_name[64];
+              sanitize_world_dir_name(g_state.current_world.name, safe_name, sizeof(safe_name));
+              register_world_in_index(safe_name);
+              iNeoCraft_World_UpdateAroundPlayer(g_state.current_world.px, g_state.current_world.pz);
+              iNeoCraft_World_Save();
+              g_state.menu = MENU_IN_GAME;
+          }
+
+          static const char* gamemode_label(GameMode m) {
+              switch (m) {
+                  case GAMEMODE_SURVIVAL:  return "Survival";
+                  case GAMEMODE_CREATIVE:  return "Creative";
+                  case GAMEMODE_ADVENTURE: return "Adventure";
+                  case GAMEMODE_SPECTATOR: return "Spectator";
+                  default:                 return "Creative";
+              }
+          }
+
+          void iNeoCraft_Menu_Render(int width, int height) {
+              (void)width;
+              (void)height;
+              switch (g_state.menu) {
+                  case MENU_TITLE:
+                      printf("\n=== [%s v%s | Build %d | By %s] ===\n",
+                             GAME_NAME, GAME_VERSION_NAME, GAME_VERSION_CODE, GAME_AUTHOR);
+                      printf("[1] Singleplayer\n[2] Options\n[3] Quit Game\n");
+                      break;
+                  case MENU_SINGLEPLAYER:
+                      printf("\n--- Select World ---\n");
+                      for (int i = 0; i < g_state.saved_world_count; i++) {
+                          printf("  World %d: %s (Mode: %s, Seed: %lld)\n",
+                                 i + 1, g_state.saved_worlds[i].name,
+                                 gamemode_label(g_state.saved_worlds[i].gamemode),
+                                 (long long)g_state.saved_worlds[i].seed);
+                      }
+                      printf("[N] Create New World\n[B] Back to Title\n");
+                      break;
+                  case MENU_CREATE_WORLD:
+                      printf("\n--- Create New World ---\nName: %s | Mode: %s | Seed: %lld\n",
+                             g_state.current_world.name, gamemode_label(g_state.current_world.gamemode),
+                             (long long)g_state.current_world.seed);
+                      break;
+                  case MENU_OPTIONS:
+                      printf("\n--- Options ---\nFOV: %.1f | Render Distance: %d | Master Vol: %.2f | Music Vol: %.2f\n",
+                             g_state.options.fov, g_state.options.render_distance,
+                             g_state.options.master_volume, g_state.options.music_volume);
+                      break;
+                  case MENU_PAUSE:
+                      printf("\n--- Game Menu (Paused) ---\n[R] Resume to Game\n[S] Save and Quit to Title\n");
+                      break;
+                  case MENU_IN_GAME:
+                      printf("[HUD] World: %s | Mode: %s | Pos: (%.1f, %.1f, %.1f) | Slot %d: %s\n",
+                             g_state.current_world.name, gamemode_label(g_state.current_world.gamemode),
+                             g_state.current_world.px, g_state.current_world.py, g_state.current_world.pz,
+                             g_state.selected_slot + 1, BLOCKS[g_state.hotbar[g_state.selected_slot]].name);
+                      break;
+              }
+          }
+
+          int iNeoCraft_Run(void) {
+              char err_buf[256] = {0};
+              if (!iNeoCraft_VerifyRequiredAssets(err_buf, sizeof(err_buf))) {
+                  fprintf(stderr, "[%s] Startup blocked: %s\n", GAME_NAME, err_buf);
+                  return 1;
+              }
+              iNeoCraft_World_ScanSaved();
+              iNeoCraft_Menu_Open(MENU_TITLE);
+              iNeoCraft_Menu_Render(1280, 720);
+              iNeoCraft_Menu_CreateWorld("iNeoCraft_World_1", 20261215LL, GAMEMODE_CREATIVE);
+              iNeoCraft_World_SetBlock(0, 65, 0, BLOCK_SEA_LANTERN);
+              iNeoCraft_World_Save();
+              iNeoCraft_Menu_Render(1280, 720);
+              return 0;
+          }
+
+          #ifndef INEOCRAFT_NO_MAIN
+          int main(void) {
+              return iNeoCraft_Run();
+          }
+          #endif
+          EOF
+
+      - name: Download and strictly verify all required assets
+        run: |
+          set -e
+          mkdir -p /tmp/ineocraft_dl
+
+          curl -fsSL "https://cdn.modrinth.com/data/gson57m7/versions/laQi0vCt/Awesome%20Sounds.zip?mr_download_reason=standalone&mr_game_version=26.2&mr_loader=minecraft" \
+            -o /tmp/ineocraft_dl/awesome_sounds.zip
+          unzip -oq /tmp/ineocraft_dl/awesome_sounds.zip -d app/src/main/assets/sounds_awesome
+          touch app/src/main/assets/sounds_awesome/.extracted_ok
+
+          curl -fsSL "https://database.faithfulpack.net/packs/32x-Java/December%202026/Faithful%2032x%20-%2026.4.zip" \
+            -o /tmp/ineocraft_dl/faithful_32x_26_4.zip
+          unzip -oq /tmp/ineocraft_dl/faithful_32x_26_4.zip -d app/src/main/assets/faithful_32x_26_4
+          touch app/src/main/assets/faithful_32x_26_4/.extracted_ok
+
+          curl -fsSL "https://lambda.vgmtreasurechest.com/soundtracks/minecraft/ikyqfeel/1-08.%20Minecraft.mp3" \
+            -o "app/src/main/assets/music/1-08. Minecraft.mp3"
+
+          curl -fsSL "https://www.minecraft.net/content/dam/minecraftnet/games/minecraft/screenshots/CREATE_BuildAlmostAnything.png" \
+            -o "app/src/main/assets/background/CREATE_BuildAlmostAnything.png"
+
+          test -s "app/src/main/assets/music/1-08. Minecraft.mp3"
+          test -s "app/src/main/assets/background/CREATE_BuildAlmostAnything.png"
+          test -f "app/src/main/assets/sounds_awesome/.extracted_ok"
+          test -f "app/src/main/assets/faithful_32x_26_4/.extracted_ok"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Setup Android SDK & NDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install NDK and CMake
+        run: sdkmanager --install "ndk;26.1.10909125" "cmake;3.22.1"
+
+      - name: Build unsigned release APK
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon
+
+      - name: Upload unsigned APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ineocraft-v1.0-universal-apk
-          path: apk_build/ineocraft_v1.0_universal.apk
+          name: iNeoCraft-1.0-6-iblast-unsigned
+          path: app/build/outputs/apk/**/*.apk
