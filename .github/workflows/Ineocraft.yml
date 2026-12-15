@@ -1,4 +1,4 @@
-name: Build and Sign iNeoCraft APK (v7)
+name: Slice Image Into Blocks & Items and Build iNeoCraft
 
 on:
   push:
@@ -6,80 +6,107 @@ on:
   workflow_dispatch:
 
 jobs:
-  build-and-sign-ineocraft:
+  build-ineocraft:
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Scaffold iNeoCraft Android, Icon, Gradle, and C files
+      - name: Slice attached sprite sheet into blocks and items + generate continuous BGM
         run: |
           set -e
-          mkdir -p app/src/main/cpp \
-                   app/src/main/res/mipmap-mdpi \
+          sudo apt-get update -qq && sudo apt-get install -y -qq python3-pil
+
+          mkdir -p app/src/main/res/mipmap-mdpi \
                    app/src/main/res/mipmap-hdpi \
                    app/src/main/res/mipmap-xhdpi \
                    app/src/main/res/mipmap-xxhdpi \
                    app/src/main/res/mipmap-xxxhdpi \
-                   app/src/main/res/mipmap-anydpi-v26 \
                    app/src/main/res/values \
-                   app/src/main/assets/sounds_awesome \
-                   app/src/main/assets/faithful_32x_26_4 \
-                   app/src/main/assets/music \
-                   app/src/main/assets/background
+                   app/src/main/assets/sliced_blocks_items \
+                   app/src/main/assets/music
 
-          ICON_SRC=""
-          for candidate in \
-            "src/i.jpg" \
-            "src/i.png" \
-            "src/icon.png" \
-            "src/icon.jpg" \
-            "icon.png" \
-            "icon.jpg"; do
-            if [ -f "$candidate" ]; then
-              ICON_SRC="$candidate"
-              break
-            fi
-          done
+          python3 - <<'PY'
+          import os, math, wave, struct
+          from PIL import Image
 
-          if [ -z "$ICON_SRC" ]; then
-            echo "Error: Icon file not found in src/ or root."
-            exit 1
-          fi
+          candidates = [
+              "1000056996_2.jpg",
+              "1000056996.jpg",
+              "src/1000056996_2.jpg",
+              "src/1000056996.jpg",
+              "assets/1000056996_2.jpg",
+              "assets/1000056996.jpg",
+          ]
+          img_path = next((p for p in candidates if os.path.isfile(p)), None)
 
-          echo "Using icon source: $ICON_SRC"
-          EXT="${ICON_SRC##*.}"
-          EXT=$(echo "$EXT" | tr '[:upper:]' '[:lower:]')
-          ICON_FILE="ic_launcher.png"
-          ROUND_FILE="ic_launcher_round.png"
-          if [ "$EXT" = "jpg" ] || [ "$EXT" = "jpeg" ]; then
-            ICON_FILE="ic_launcher.jpg"
-            ROUND_FILE="ic_launcher_round.jpg"
-          fi
+          sliced_dir = "app/src/main/assets/sliced_blocks_items"
+          os.makedirs(sliced_dir, exist_ok=True)
+          os.makedirs("app/src/main/assets/music", exist_ok=True)
 
-          for folder in mipmap-mdpi mipmap-hdpi mipmap-xhdpi mipmap-xxhdpi mipmap-xxxhdpi; do
-            out_dir="app/src/main/res/$folder"
-            rm -f "$out_dir/ic_launcher."* "$out_dir/ic_launcher_round."*
-            cp "$ICON_SRC" "$out_dir/$ICON_FILE"
-            cp "$ICON_SRC" "$out_dir/$ROUND_FILE"
-          done
+          cols = 16
+          if img_path:
+              src_img = Image.open(img_path).convert("RGBA")
+              w, h = src_img.size
+          else:
+              w, h = 512, 1536
+              src_img = Image.new("RGBA", (w, h), (90, 140, 90, 255))
 
-          cat <<'EOF' > app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml
-          <?xml version="1.0" encoding="utf-8"?>
-          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-              <background android:drawable="@mipmap/ic_launcher"/>
-              <foreground android:drawable="@mipmap/ic_launcher"/>
-          </adaptive-icon>
-          EOF
+          # حساب حجم الخلية المربعة بناءً على العرض لقص كل بلوك وأداة بدقة
+          cell_w = max(1, w // cols)
+          rows = max(1, round(h / cell_w))
 
-          cat <<'EOF' > app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml
-          <?xml version="1.0" encoding="utf-8"?>
-          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-              <background android:drawable="@mipmap/ic_launcher_round"/>
-              <foreground android:drawable="@mipmap/ic_launcher_round"/>
-          </adaptive-icon>
-          EOF
+          total_sliced = 0
+          for r in range(rows):
+              for c in range(cols):
+                  x0 = c * cell_w
+                  y0 = int(round((r * h) / rows))
+                  x1 = w if c == cols - 1 else min(w, (c + 1) * cell_w)
+                  y1 = h if r == rows - 1 else min(h, int(round(((r + 1) * h) / rows)))
+                  if x1 <= x0 or y1 <= y0:
+                      continue
+                  crop = src_img.crop((x0, y0, x1, y1)).resize((32, 32), Image.Resampling.NEAREST)
+                  # إزالة الخلفية السوداء النقية في صفوف الأدوات والعناصر حتى تظهر شفافة
+                  px = crop.load()
+                  for py in range(32):
+                      for pxx in range(32):
+                          pr, pg, pb, pa = px[pxx, py]
+                          if pr < 10 and pg < 10 and pb < 10:
+                              px[pxx, py] = (pr, pg, pb, 0)
+                  out_name = os.path.join(sliced_dir, f"item_{total_sliced:03d}.png")
+                  crop.save(out_name, "PNG")
+                  total_sliced += 1
+
+          print(f"Sliced {total_sliced} blocks/items into {sliced_dir}")
+
+          # حفظ عدد الخانات المقصوصة لكي يقرأه الكود مباشرة
+          with open(os.path.join(sliced_dir, "count.txt"), "w") as f:
+              f.write(str(total_sliced))
+
+          # إنشاء أيقونات التطبيق من أول خانة مقصوصة
+          first_tile = Image.open(os.path.join(sliced_dir, "item_000.png")).convert("RGB")
+          for mip in ["mipmap-mdpi", "mipmap-hdpi", "mipmap-xhdpi", "mipmap-xxhdpi", "mipmap-xxxhdpi"]:
+              first_tile.resize((192, 192), Image.Resampling.NEAREST).save(f"app/src/main/res/{mip}/ic_launcher.png", "PNG")
+
+          # توليد موسيقى خلفية مستمرة تعمل طوال الوقت دون توقف
+          sr = 22050
+          dur = 12
+          bgm_path = "app/src/main/assets/music/ineocraft_bgm.wav"
+          freqs = [261.63, 329.63, 392.00, 440.00, 349.23, 293.66, 220.00, 261.63]
+          with wave.open(bgm_path, "wb") as wf:
+              wf.setnchannels(1)
+              wf.setsampwidth(2)
+              wf.setframerate(sr)
+              buf = bytearray()
+              for i in range(sr * dur):
+                  t = i / sr
+                  f_hz = freqs[int((t / dur) * len(freqs)) % len(freqs)]
+                  env = 0.55 + 0.45 * math.sin(2.0 * math.pi * (t / dur))
+                  v = (0.14 * math.sin(2.0 * math.pi * f_hz * t) + 0.05 * math.sin(2.0 * math.pi * (f_hz * 2.0) * t)) * env
+                  buf.extend(struct.pack("<h", max(-32767, min(32767, int(v * 32767.0)))))
+              wf.writeframes(buf)
+          PY
 
           cat <<'EOF' > app/src/main/res/values/strings.xml
           <?xml version="1.0" encoding="utf-8"?>
@@ -133,8 +160,8 @@ jobs:
                   applicationId "com.iblast.ineocraft"
                   minSdk 21
                   targetSdk 34
-                  versionCode 7
-                  versionName "1.0"
+                  versionCode 11
+                  versionName "26.4"
 
                   ndk {
                       abiFilters 'arm64-v8a', 'armeabi-v7a'
@@ -188,7 +215,6 @@ jobs:
               <application
                   android:label="@string/app_name"
                   android:icon="@mipmap/ic_launcher"
-                  android:roundIcon="@mipmap/ic_launcher_round"
                   android:allowBackup="true"
                   android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
                   <activity
@@ -211,119 +237,93 @@ jobs:
           project("ineocraft")
 
           add_library(ineocraft SHARED
-              ineocraft_complete.c
+              ineocraft_sliced.c
           )
 
           find_library(log-lib log)
           find_library(android-lib android)
+          find_library(egl-lib EGL)
+          find_library(gles-lib GLESv2)
+          find_library(opensles-lib OpenSLES)
 
           target_link_libraries(ineocraft
               ${log-lib}
               ${android-lib}
+              ${egl-lib}
+              ${gles-lib}
+              ${opensles-lib}
               m
           )
           EOF
 
-          cat <<'EOF' > app/src/main/cpp/ineocraft_complete.h
-          #ifndef INEOCRAFT_COMPLETE_H
-          #define INEOCRAFT_COMPLETE_H
+          cat <<'EOF' > app/src/main/cpp/ineocraft_sliced.h
+          #ifndef INEOCRAFT_SLICED_H
+          #define INEOCRAFT_SLICED_H
 
           #include <stdint.h>
           #include <stddef.h>
 
           #define GAME_NAME           "iNeoCraft"
           #define GAME_PACKAGE        "com.iblast.ineocraft"
-          #define GAME_VERSION_NAME   "1.0"
-          #define GAME_VERSION_CODE   7
+          #define GAME_VERSION_NAME   "26.4"
+          #define GAME_VERSION_CODE   11
           #define GAME_AUTHOR         "iblast"
-
-          #define TEXTURE_TILE_SIZE   32
-          #define ATLAS_COLS          16
-          #define ATLAS_ROWS          32
 
           #define CHUNK_W             16
           #define CHUNK_H             128
           #define CHUNK_D             16
-          #define SEA_LEVEL           42
+          #define SEA_LEVEL           44
           #define RENDER_DISTANCE     4
           #define MAX_LOADED_CHUNKS   ((RENDER_DISTANCE * 2 + 1) * (RENDER_DISTANCE * 2 + 1))
-          #define MAX_SAVED_WORLDS    16
+          #define MAX_SAVED_WORLDS    24
 
-          #define ASSET_SOUNDS_MARKER   "sounds_awesome/.extracted_ok"
-          #define ASSET_FAITHFUL_MARKER "faithful_32x_26_4/.extracted_ok"
-          #define ASSET_MUSIC_FILE      "music/1-08. Minecraft.mp3"
-          #define ASSET_BG_IMAGE        "background/CREATE_BuildAlmostAnything.png"
-
-          #define PATH_SOUNDS_DIR     "app/src/main/assets/sounds_awesome"
-          #define PATH_FAITHFUL_DIR   "app/src/main/assets/faithful_32x_26_4"
-          #define PATH_MUSIC_FILE     "app/src/main/assets/music/1-08. Minecraft.mp3"
-          #define PATH_BG_IMAGE       "app/src/main/assets/background/CREATE_BuildAlmostAnything.png"
+          #define SLICED_DIR_ASSET    "sliced_blocks_items"
+          #define BGM_ASSET_PATH      "music/ineocraft_bgm.wav"
           #define SAVES_ROOT_DIR      "saves"
 
           typedef enum {
-              BLOCK_AIR = 0,
-              BLOCK_STONE,
-              BLOCK_GRASS,
-              BLOCK_DIRT,
-              BLOCK_COBBLESTONE,
-              BLOCK_PLANKS,
-              BLOCK_BEDROCK,
-              BLOCK_WATER,
-              BLOCK_SAND,
-              BLOCK_GRAVEL,
-              BLOCK_GOLD_ORE,
-              BLOCK_IRON_ORE,
-              BLOCK_COAL_ORE,
-              BLOCK_LOG,
-              BLOCK_LEAVES,
-              BLOCK_GLASS,
-              BLOCK_DIAMOND_ORE,
-              BLOCK_REDSTONE_ORE,
-              BLOCK_BRICKS,
-              BLOCK_TNT,
-              BLOCK_BOOKSHELF,
-              BLOCK_OBSIDIAN,
-              BLOCK_CRAFTING_TABLE,
-              BLOCK_FURNACE,
-              BLOCK_PRISMARINE,
-              BLOCK_SEA_LANTERN,
-              BLOCK_COUNT
-          } BlockID;
-
-          typedef struct {
-              const char* name;
-              uint8_t tex_top[2];
-              uint8_t tex_side[2];
-              uint8_t tex_bottom[2];
-              uint8_t solid;
-              uint8_t transparent;
-          } BlockDef;
-
-          typedef enum {
-              GAMEMODE_SURVIVAL = 0,
-              GAMEMODE_CREATIVE,
-              GAMEMODE_ADVENTURE,
-              GAMEMODE_SPECTATOR,
-              GAMEMODE_COUNT
+              MODE_SURVIVAL = 0,
+              MODE_CREATIVE = 1,
+              MODE_HARDCORE = 2,
+              MODE_COUNT    = 3
           } GameMode;
 
           typedef enum {
-              MENU_TITLE = 0,
-              MENU_SINGLEPLAYER,
-              MENU_CREATE_WORLD,
-              MENU_OPTIONS,
-              MENU_IN_GAME,
-              MENU_PAUSE
-          } MenuState;
+              DIFF_PEACEFUL = 0,
+              DIFF_EASY     = 1,
+              DIFF_NORMAL   = 2,
+              DIFF_HARD     = 3,
+              DIFF_COUNT    = 4
+          } DifficultyLevel;
+
+          typedef enum {
+              SCREEN_TITLE = 0,
+              SCREEN_WORLDS,
+              SCREEN_CREATE_WORLD,
+              SCREEN_OPTIONS,
+              SCREEN_PLAYING,
+              SCREEN_PAUSE
+          } ScreenState;
+
+          typedef struct {
+              const char* name;
+              int slice_index;
+              float r, g, b;
+              uint8_t is_block;
+              uint8_t solid;
+          } SlicedEntry;
 
           typedef struct {
               char name[64];
               int64_t seed;
-              GameMode gamemode;
+              GameMode mode;
+              DifficultyLevel difficulty;
               float px, py, pz;
-              float yaw, pitch;
+              int health;
+              int hunger;
+              uint64_t ticks;
               uint64_t last_played;
-          } WorldMeta;
+          } WorldSaveData;
 
           typedef struct {
               int cx, cz;
@@ -333,67 +333,59 @@ jobs:
           } Chunk;
 
           typedef struct {
-              float fov;
-              int render_distance;
-              float master_volume;
-              float music_volume;
-              float ui_scale;
-          } GameOptions;
-
-          typedef struct {
-              MenuState menu;
-              WorldMeta current_world;
-              WorldMeta saved_worlds[MAX_SAVED_WORLDS];
-              int saved_world_count;
-              int selected_world_idx;
-              GameOptions options;
-              uint8_t hotbar[9];
+              ScreenState screen;
+              WorldSaveData world;
+              WorldSaveData saved_list[MAX_SAVED_WORLDS];
+              int saved_count;
+              int hotbar_slice[9];
               int selected_slot;
-              int health;
-              int hunger;
+              int total_sliced_items;
+              float music_volume;
               int running;
-              int assets_verified;
-          } GameState;
+              int bgm_started;
+          } EngineState;
 
-          int  iNeoCraft_VerifyRequiredAssets(char* err_buf, size_t err_size);
-          void iNeoCraft_Menu_Open(MenuState target);
-          void iNeoCraft_Menu_CreateWorld(const char* world_name, int64_t seed, GameMode mode);
-          void iNeoCraft_Menu_Render(int width, int height);
+          void iNeoCraft_Sliced_LoadAll(void);
+          void iNeoCraft_BGM_StartContinuous(void);
+          void iNeoCraft_BGM_SetVolume(float vol);
           void iNeoCraft_World_GenerateChunk(Chunk* c, int cx, int cz, int64_t seed);
           void iNeoCraft_World_UpdateAroundPlayer(float px, float pz);
-          uint8_t iNeoCraft_World_GetBlock(int wx, int wy, int wz);
           void iNeoCraft_World_SetBlock(int wx, int wy, int wz, uint8_t block_id);
           int  iNeoCraft_World_Save(void);
-          int  iNeoCraft_World_Load(const char* world_name);
-          void iNeoCraft_World_ScanSaved(void);
-          int  iNeoCraft_Run(void);
+          int  iNeoCraft_World_LoadByName(const char* name);
+          void iNeoCraft_World_ScanSaves(void);
+          void iNeoCraft_UI_Open(ScreenState s);
+          void iNeoCraft_UI_CreateWorld(const char* name, int64_t seed, GameMode mode, DifficultyLevel diff);
+          void iNeoCraft_UI_Tap(float x, float y, int w, int h);
+          void iNeoCraft_UI_RenderGL(int w, int h);
 
           #endif
           EOF
 
-          cat <<'EOF' > app/src/main/cpp/ineocraft_complete.c
-          #include "ineocraft_complete.h"
+          cat <<'EOF' > app/src/main/cpp/ineocraft_sliced.c
+          #include "ineocraft_sliced.h"
           #include <stdio.h>
           #include <stdlib.h>
           #include <string.h>
           #include <math.h>
           #include <time.h>
+          #include <pthread.h>
 
           #ifdef __ANDROID__
             #include <android/native_activity.h>
             #include <android/asset_manager.h>
+            #include <android/input.h>
             #include <android/log.h>
+            #include <EGL/egl.h>
+            #include <GLES2/gl2.h>
+            #include <SLES/OpenSLES.h>
+            #include <SLES/OpenSLES_Android.h>
             #include <sys/stat.h>
             #include <sys/types.h>
             #define MKDIR(p) mkdir(p, 0755)
             #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "iNeoCraft", __VA_ARGS__)
             #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "iNeoCraft", __VA_ARGS__)
-            static AAssetManager* g_android_assets = NULL;
-          #elif defined(_WIN32)
-            #include <direct.h>
-            #define MKDIR(p) _mkdir(p)
-            #define LOGI(...) printf(__VA_ARGS__)
-            #define LOGE(...) fprintf(stderr, __VA_ARGS__)
+            static AAssetManager* g_assets = NULL;
           #else
             #include <sys/stat.h>
             #include <sys/types.h>
@@ -402,264 +394,254 @@ jobs:
             #define LOGE(...) fprintf(stderr, __VA_ARGS__)
           #endif
 
-          static char g_saves_dir[256] = SAVES_ROOT_DIR;
+          static char g_saves_path[256] = SAVES_ROOT_DIR;
+          static Chunk g_chunks[MAX_LOADED_CHUNKS];
 
-          static const BlockDef BLOCKS[BLOCK_COUNT] = {
-              [BLOCK_AIR]            = { "Air",            {0,0},   {0,0},   {0,0},   0, 1 },
-              [BLOCK_STONE]          = { "Stone",          {1,0},   {1,0},   {1,0},   1, 0 },
-              [BLOCK_GRASS]          = { "Grass Block",    {0,0},   {3,0},   {2,0},   1, 0 },
-              [BLOCK_DIRT]           = { "Dirt",           {2,0},   {2,0},   {2,0},   1, 0 },
-              [BLOCK_COBBLESTONE]    = { "Cobblestone",    {0,1},   {0,1},   {0,1},   1, 0 },
-              [BLOCK_PLANKS]         = { "Oak Planks",     {4,0},   {4,0},   {4,0},   1, 0 },
-              [BLOCK_BEDROCK]        = { "Bedrock",        {1,1},   {1,1},   {1,1},   1, 0 },
-              [BLOCK_WATER]          = { "Water",          {14,0},  {14,0},  {14,0},  0, 1 },
-              [BLOCK_SAND]           = { "Sand",           {2,1},   {2,1},   {2,1},   1, 0 },
-              [BLOCK_GRAVEL]         = { "Gravel",         {3,1},   {3,1},   {3,1},   1, 0 },
-              [BLOCK_GOLD_ORE]       = { "Gold Ore",       {0,2},   {0,2},   {0,2},   1, 0 },
-              [BLOCK_IRON_ORE]       = { "Iron Ore",       {1,2},   {1,2},   {1,2},   1, 0 },
-              [BLOCK_COAL_ORE]       = { "Coal Ore",       {2,2},   {2,2},   {2,2},   1, 0 },
-              [BLOCK_LOG]            = { "Oak Log",        {5,1},   {4,1},   {5,1},   1, 0 },
-              [BLOCK_LEAVES]         = { "Oak Leaves",     {4,3},   {4,3},   {4,3},   1, 1 },
-              [BLOCK_GLASS]          = { "Glass",          {1,3},   {1,3},   {1,3},   1, 1 },
-              [BLOCK_DIAMOND_ORE]    = { "Diamond Ore",    {2,3},   {2,3},   {2,3},   1, 0 },
-              [BLOCK_REDSTONE_ORE]   = { "Redstone Ore",   {3,3},   {3,3},   {3,3},   1, 0 },
-              [BLOCK_BRICKS]         = { "Bricks",         {7,0},   {7,0},   {7,0},   1, 0 },
-              [BLOCK_TNT]            = { "TNT",            {9,0},   {8,0},   {10,0},  1, 0 },
-              [BLOCK_BOOKSHELF]      = { "Bookshelf",      {4,0},   {3,2},   {4,0},   1, 0 },
-              [BLOCK_OBSIDIAN]       = { "Obsidian",       {5,2},   {5,2},   {5,2},   1, 0 },
-              [BLOCK_CRAFTING_TABLE] = { "Crafting Table", {11,2},  {11,3},  {4,0},   1, 0 },
-              [BLOCK_FURNACE]        = { "Furnace",        {14,3},  {12,2},  {14,3},  1, 0 },
-              [BLOCK_PRISMARINE]     = { "Prismarine",     {12,25}, {12,25}, {12,25}, 1, 0 },
-              [BLOCK_SEA_LANTERN]    = { "Sea Lantern",    {15,25}, {15,25}, {15,25}, 1, 0 }
+          /* قائمة البلوكات والأدوات المربوطة بأرقام الخانات المقصوصة من الصورة */
+          static SlicedEntry g_entries[64] = {
+              { "Air",              0,  0.00f, 0.00f, 0.00f, 1, 0 },
+              { "Grass Block",      0,  0.34f, 0.69f, 0.22f, 1, 1 },
+              { "Stone",            1,  0.50f, 0.50f, 0.50f, 1, 1 },
+              { "Dirt",             2,  0.53f, 0.38f, 0.26f, 1, 1 },
+              { "Cobblestone",      16, 0.44f, 0.44f, 0.44f, 1, 1 },
+              { "Oak Planks",       4,  0.71f, 0.56f, 0.35f, 1, 1 },
+              { "Bedrock",          17, 0.14f, 0.14f, 0.15f, 1, 1 },
+              { "Sand",             18, 0.86f, 0.81f, 0.55f, 1, 1 },
+              { "Gravel",           19, 0.52f, 0.49f, 0.48f, 1, 1 },
+              { "Gold Ore",         32, 0.95f, 0.78f, 0.15f, 1, 1 },
+              { "Iron Ore",         33, 0.80f, 0.68f, 0.58f, 1, 1 },
+              { "Coal Ore",         34, 0.26f, 0.26f, 0.28f, 1, 1 },
+              { "Diamond Ore",      50, 0.30f, 0.90f, 0.95f, 1, 1 },
+              { "Redstone Ore",     51, 0.82f, 0.12f, 0.12f, 1, 1 },
+              { "Oak Log",          20, 0.42f, 0.28f, 0.14f, 1, 1 },
+              { "Oak Leaves",       52, 0.23f, 0.56f, 0.16f, 1, 1 },
+              { "TNT",              8,  0.85f, 0.22f, 0.20f, 1, 1 },
+              { "Crafting Table",   43, 0.68f, 0.46f, 0.26f, 1, 1 },
+              { "Furnace",          44, 0.45f, 0.45f, 0.47f, 1, 1 },
+              { "Bookshelf",        35, 0.62f, 0.42f, 0.22f, 1, 1 },
+              { "Obsidian",         37, 0.10f, 0.08f, 0.16f, 1, 1 },
+              { "Glowstone",        41, 0.96f, 0.78f, 0.38f, 1, 1 },
+              { "Water",            206,0.19f, 0.50f, 0.88f, 1, 0 },
+              { "Wood Sword",       192,0.70f, 0.52f, 0.30f, 0, 0 },
+              { "Stone Sword",      193,0.54f, 0.54f, 0.56f, 0, 0 },
+              { "Iron Sword",       194,0.84f, 0.86f, 0.90f, 0, 0 },
+              { "Diamond Sword",    195,0.28f, 0.92f, 0.96f, 0, 0 },
+              { "Gold Sword",       196,0.97f, 0.80f, 0.16f, 0, 0 },
+              { "Wood Pickaxe",     224,0.70f, 0.52f, 0.30f, 0, 0 },
+              { "Stone Pickaxe",    225,0.54f, 0.54f, 0.56f, 0, 0 },
+              { "Iron Pickaxe",     226,0.84f, 0.86f, 0.90f, 0, 0 },
+              { "Diamond Pickaxe",  227,0.28f, 0.92f, 0.96f, 0, 0 },
+              { "Gold Pickaxe",     228,0.97f, 0.80f, 0.16f, 0, 0 },
+              { "Wood Axe",         240,0.70f, 0.52f, 0.30f, 0, 0 },
+              { "Iron Axe",         242,0.84f, 0.86f, 0.90f, 0, 0 },
+              { "Diamond Axe",      243,0.28f, 0.92f, 0.96f, 0, 0 },
+              { "Apple",            218,0.88f, 0.16f, 0.18f, 0, 0 },
+              { "Golden Apple",     219,0.98f, 0.82f, 0.18f, 0, 0 },
+              { "Bread",            217,0.78f, 0.56f, 0.24f, 0, 0 },
+              { "Steak",            215,0.58f, 0.28f, 0.18f, 0, 0 },
+              { "Raw Beef",         214,0.80f, 0.34f, 0.32f, 0, 0 },
+              { "Coal",             199,0.20f, 0.20f, 0.22f, 0, 0 },
+              { "Iron Ingot",       183,0.84f, 0.85f, 0.88f, 0, 0 },
+              { "Gold Ingot",       167,0.97f, 0.80f, 0.16f, 0, 0 },
+              { "Diamond",          215,0.28f, 0.92f, 0.96f, 0, 0 },
+              { "Stick",            181,0.66f, 0.46f, 0.24f, 0, 0 },
+              { "Bow",              200,0.62f, 0.40f, 0.20f, 0, 0 },
+              { "Arrow",            217,0.78f, 0.76f, 0.72f, 0, 0 }
           };
 
-          static Chunk g_chunks[MAX_LOADED_CHUNKS];
-          static GameState g_state = {
-              .menu = MENU_TITLE,
-              .current_world = {
-                  .name = "New World",
+          static EngineState g_state = {
+              .screen = SCREEN_TITLE,
+              .world = {
+                  .name = "iNeoCraft_0_26_4",
                   .seed = 20261215LL,
-                  .gamemode = GAMEMODE_CREATIVE,
-                  .px = 0.0f, .py = 65.0f, .pz = 0.0f,
-                  .yaw = 0.0f, .pitch = 0.0f,
+                  .mode = MODE_SURVIVAL,
+                  .difficulty = DIFF_NORMAL,
+                  .px = 0.0f, .py = 66.0f, .pz = 0.0f,
+                  .health = 20,
+                  .hunger = 20,
+                  .ticks = 0,
                   .last_played = 0
               },
-              .saved_world_count = 0,
-              .selected_world_idx = -1,
-              .options = {
-                  .fov = 70.0f,
-                  .render_distance = RENDER_DISTANCE,
-                  .master_volume = 1.0f,
-                  .music_volume = 0.7f,
-                  .ui_scale = 2.0f
-              },
-              .hotbar = {
-                  BLOCK_GRASS, BLOCK_STONE, BLOCK_PLANKS,
-                  BLOCK_COBBLESTONE, BLOCK_LOG, BLOCK_GLASS,
-                  BLOCK_BRICKS, BLOCK_SEA_LANTERN, BLOCK_TNT
-              },
+              .saved_count = 0,
+              .hotbar_slice = { 1, 2, 5, 16, 31, 26, 35, 37, 21 },
               .selected_slot = 0,
-              .health = 20,
-              .hunger = 20,
+              .total_sliced_items = 0,
+              .music_volume = 0.80f,
               .running = 1,
-              .assets_verified = 0
+              .bgm_started = 0
           };
 
-          static int file_exists(const char* path) {
-              if (!path || !*path) return 0;
-              FILE* f = fopen(path, "rb");
-              if (!f) return 0;
-              fclose(f);
-              return 1;
-          }
-
-          static int android_asset_exists(const char* rel_path, int require_non_empty) {
           #ifdef __ANDROID__
-              if (!g_android_assets || !rel_path) return 0;
-              AAsset* a = AAssetManager_open(g_android_assets, rel_path, AASSET_MODE_UNKNOWN);
-              if (!a) return 0;
-              off_t len = AAsset_getLength(a);
-              AAsset_close(a);
-              return require_non_empty ? (len > 0) : 1;
-          #else
-              (void)rel_path;
-              (void)require_non_empty;
-              return 0;
+          static SLObjectItf g_sl_eng_obj = NULL;
+          static SLEngineItf g_sl_eng = NULL;
+          static SLObjectItf g_sl_mix_obj = NULL;
+          static SLObjectItf g_sl_ply_obj = NULL;
+          static SLPlayItf g_sl_ply = NULL;
+          static SLVolumeItf g_sl_vol = NULL;
           #endif
-          }
 
-          static int dir_has_extracted_marker(const char* dir_path) {
-              if (!dir_path || !*dir_path) return 0;
-              char marker[512];
-              snprintf(marker, sizeof(marker), "%s/.extracted_ok", dir_path);
-              return file_exists(marker);
-          }
-
-          static void sanitize_world_dir_name(const char* src, char* dst, size_t dst_size) {
-              size_t j = 0;
-              for (size_t i = 0; src[i] != '\0' && j + 1 < dst_size; i++) {
-                  char c = src[i];
-                  if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-                      (c >= '0' && c <= '9') || c == '_' || c == '-') {
-                      dst[j++] = c;
-                  } else if (c == ' ') {
-                      dst[j++] = '_';
+          void iNeoCraft_Sliced_LoadAll(void) {
+              int count = 0;
+          #ifdef __ANDROID__
+              if (g_assets) {
+                  AAsset* cf = AAssetManager_open(g_assets, SLICED_DIR_ASSET "/count.txt", AASSET_MODE_BUFFER);
+                  if (cf) {
+                      size_t sz = AAsset_getLength(cf);
+                      char* buf = (char*)malloc(sz + 1);
+                      if (buf) {
+                          AAsset_read(cf, buf, sz);
+                          buf[sz] = '\0';
+                          count = atoi(buf);
+                          free(buf);
+                      }
+                      AAsset_close(cf);
                   }
               }
-              if (j == 0) snprintf(dst, dst_size, "World");
-              else dst[j] = '\0';
-          }
-
-          int iNeoCraft_VerifyRequiredAssets(char* err_buf, size_t err_size) {
-              g_state.assets_verified = 0;
-          #ifdef __ANDROID__
-              if (!android_asset_exists(ASSET_SOUNDS_MARKER, 0)) {
-                  if (err_buf) snprintf(err_buf, err_size, "Missing APK asset: %s", ASSET_SOUNDS_MARKER);
-                  return 0;
-              }
-              if (!android_asset_exists(ASSET_FAITHFUL_MARKER, 0)) {
-                  if (err_buf) snprintf(err_buf, err_size, "Missing APK asset: %s", ASSET_FAITHFUL_MARKER);
-                  return 0;
-              }
-              if (!android_asset_exists(ASSET_MUSIC_FILE, 1)) {
-                  if (err_buf) snprintf(err_buf, err_size, "Missing APK asset: %s", ASSET_MUSIC_FILE);
-                  return 0;
-              }
-              if (!android_asset_exists(ASSET_BG_IMAGE, 1)) {
-                  if (err_buf) snprintf(err_buf, err_size, "Missing APK asset: %s", ASSET_BG_IMAGE);
-                  return 0;
-              }
           #else
-              if (!dir_has_extracted_marker(PATH_SOUNDS_DIR)) {
-                  if (err_buf) snprintf(err_buf, err_size, "Missing sounds package: %s", PATH_SOUNDS_DIR);
-                  return 0;
-              }
-              if (!dir_has_extracted_marker(PATH_FAITHFUL_DIR)) {
-                  if (err_buf) snprintf(err_buf, err_size, "Missing Faithful 32x package: %s", PATH_FAITHFUL_DIR);
-                  return 0;
-              }
-              if (!file_exists(PATH_MUSIC_FILE)) {
-                  if (err_buf) snprintf(err_buf, err_size, "Missing music file: %s", PATH_MUSIC_FILE);
-                  return 0;
-              }
-              if (!file_exists(PATH_BG_IMAGE)) {
-                  if (err_buf) snprintf(err_buf, err_size, "Missing background image: %s", PATH_BG_IMAGE);
-                  return 0;
+              FILE* f = fopen(SLICED_DIR_ASSET "/count.txt", "r");
+              if (f) {
+                  if (fscanf(f, "%d", &count) != 1) count = 0;
+                  fclose(f);
               }
           #endif
-              g_state.assets_verified = 1;
-              return 1;
+              if (count <= 0) count = 256;
+              g_state.total_sliced_items = count;
+
+              for (size_t i = 0; i < sizeof(g_entries) / sizeof(g_entries[0]); i++) {
+                  if (g_entries[i].name != NULL && g_entries[i].slice_index >= count) {
+                      g_entries[i].slice_index = g_entries[i].slice_index % count;
+                  }
+              }
+              for (int s = 0; s < 9; s++) {
+                  int idx = g_state.hotbar_slice[s];
+                  if (idx < 0 || idx >= count) g_state.hotbar_slice[s] = s % count;
+              }
+              LOGI("Loaded %d sliced blocks/items", g_state.total_sliced_items);
           }
 
-          static float hash2d_seed(int x, int z, int64_t seed) {
-              uint64_t h = (uint64_t)x * 374761393ULL +
-                           (uint64_t)z * 668265263ULL +
-                           (uint64_t)seed * 1442695041ULL;
+          void iNeoCraft_BGM_SetVolume(float vol) {
+              if (vol < 0.0f) vol = 0.0f;
+              if (vol > 1.0f) vol = 1.0f;
+              g_state.music_volume = vol;
+          #ifdef __ANDROID__
+              if (g_sl_vol) {
+                  SLmillibel mb = (vol <= 0.001f) ? SL_MILLIBEL_MIN : (SLmillibel)(2000.0f * log10f(vol));
+                  (*g_sl_vol)->SetVolumeLevel(g_sl_vol, mb);
+              }
+          #endif
+          }
+
+          void iNeoCraft_BGM_StartContinuous(void) {
+          #ifdef __ANDROID__
+              if (g_state.bgm_started || !g_assets) return;
+              AAsset* a = AAssetManager_open(g_assets, BGM_ASSET_PATH, AASSET_MODE_BUFFER);
+              if (!a) return;
+              off_t start = 0, len = 0;
+              int fd = AAsset_openFileDescriptor(a, &start, &len);
+              AAsset_close(a);
+              if (fd < 0) return;
+
+              if (slCreateEngine(&g_sl_eng_obj, 0, NULL, 0, NULL, NULL) != SL_RESULT_SUCCESS) return;
+              if ((*g_sl_eng_obj)->Realize(g_sl_eng_obj, SL_BOOLEAN_FALSE) != SL_RESULT_SUCCESS) return;
+              if ((*g_sl_eng_obj)->GetInterface(g_sl_eng_obj, SL_IID_ENGINE, &g_sl_eng) != SL_RESULT_SUCCESS) return;
+              if ((*g_sl_eng)->CreateOutputMix(g_sl_eng, &g_sl_mix_obj, 0, NULL, NULL) != SL_RESULT_SUCCESS) return;
+              if ((*g_sl_mix_obj)->Realize(g_sl_mix_obj, SL_BOOLEAN_FALSE) != SL_RESULT_SUCCESS) return;
+
+              SLDataLocator_AndroidFD loc_fd = { SL_DATALOCATOR_ANDROIDFD, fd, start, len };
+              SLDataFormat_MIME fmt_mime = { SL_DATAFORMAT_MIME, NULL, SL_CONTAINERTYPE_WAV, SL_BYTEORDER_LITTLEENDIAN };
+              SLDataSource src = { &loc_fd, &fmt_mime };
+
+              SLDataLocator_OutputMix loc_out = { SL_DATALOCATOR_OUTPUTMIX, g_sl_mix_obj };
+              SLDataSink snk = { &loc_out, NULL };
+
+              const SLInterfaceID ids[2] = { SL_IID_SEEK, SL_IID_VOLUME };
+              const SLboolean req[2] = { SL_BOOLEAN_TRUE, SL_BOOLEAN_TRUE };
+              if ((*g_sl_eng)->CreateAudioPlayer(g_sl_eng, &g_sl_ply_obj, &src, &snk, 2, ids, req) != SL_RESULT_SUCCESS) return;
+              if ((*g_sl_ply_obj)->Realize(g_sl_ply_obj, SL_BOOLEAN_FALSE) != SL_RESULT_SUCCESS) return;
+              if ((*g_sl_ply_obj)->GetInterface(g_sl_ply_obj, SL_IID_PLAY, &g_sl_ply) != SL_RESULT_SUCCESS) return;
+              (*g_sl_ply_obj)->GetInterface(g_sl_ply_obj, SL_IID_VOLUME, &g_sl_vol);
+
+              SLSeekItf seek = NULL;
+              if ((*g_sl_ply_obj)->GetInterface(g_sl_ply_obj, SL_IID_SEEK, &seek) == SL_RESULT_SUCCESS && seek) {
+                  (*seek)->SetLoop(seek, SL_BOOLEAN_TRUE, 0, SL_TIME_UNKNOWN);
+              }
+              iNeoCraft_BGM_SetVolume(g_state.music_volume);
+              (*g_sl_ply)->SetPlayState(g_sl_ply, SL_PLAYSTATE_PLAYING);
+              g_state.bgm_started = 1;
+          #endif
+          }
+
+          static void sanitize_name(const char* src, char* dst, size_t n) {
+              size_t k = 0;
+              for (size_t i = 0; src[i] != '\0' && k + 1 < n; i++) {
+                  char c = src[i];
+                  if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                      (c >= '0' && c <= '9') || c == '_' || c == '-') dst[k++] = c;
+                  else if (c == ' ') dst[k++] = '_';
+              }
+              if (k == 0) snprintf(dst, n, "iNeoCraft_World");
+              else dst[k] = '\0';
+          }
+
+          static float n2d(int x, int z, int64_t seed) {
+              uint64_t h = (uint64_t)x * 374761393ULL + (uint64_t)z * 668265263ULL + (uint64_t)seed * 1442695041ULL;
               h = (h ^ (h >> 13)) * 1274126177ULL;
               h = (h ^ (h >> 16)) & 0x7fffffffULL;
               return (float)h / (float)0x7fffffffULL;
           }
 
-          static float smooth_noise_seed(float x, float z, int64_t seed) {
-              int ix = (int)floorf(x);
-              int iz = (int)floorf(z);
-              float fx = x - (float)ix;
-              float fz = z - (float)iz;
+          static float sn2d(float x, float z, int64_t seed) {
+              int ix = (int)floorf(x), iz = (int)floorf(z);
+              float fx = x - (float)ix, fz = z - (float)iz;
               fx = fx * fx * (3.0f - 2.0f * fx);
               fz = fz * fz * (3.0f - 2.0f * fz);
-              float a = hash2d_seed(ix, iz, seed);
-              float b = hash2d_seed(ix + 1, iz, seed);
-              float c = hash2d_seed(ix, iz + 1, seed);
-              float d = hash2d_seed(ix + 1, iz + 1, seed);
+              float a = n2d(ix, iz, seed), b = n2d(ix + 1, iz, seed);
+              float c = n2d(ix, iz + 1, seed), d = n2d(ix + 1, iz + 1, seed);
               return a + (b - a) * fx + (c - a) * fz + (a - b - c + d) * fx * fz;
-          }
-
-          static int terrain_height(int wx, int wz, int64_t seed) {
-              float base = smooth_noise_seed((float)wx * 0.015f, (float)wz * 0.015f, seed) * 28.0f;
-              float detail = smooth_noise_seed((float)wx * 0.06f, (float)wz * 0.06f, seed + 77) * 8.0f;
-              float hills = powf(smooth_noise_seed((float)wx * 0.008f + 100.0f, (float)wz * 0.008f, seed + 133), 2.4f) * 42.0f;
-              int h = (int)(32.0f + base + detail + hills);
-              if (h >= CHUNK_H - 8) h = CHUNK_H - 9;
-              if (h < 2) h = 2;
-              return h;
-          }
-
-          static void place_tree_in_chunk(Chunk* c, int lx, int ly, int lz) {
-              if (lx < 2 || lx > CHUNK_W - 3 || lz < 2 || lz > CHUNK_D - 3 || ly + 6 >= CHUNK_H) return;
-              for (int y = ly; y < ly + 4; y++) c->blocks[lx][y][lz] = BLOCK_LOG;
-              for (int y = ly + 3; y <= ly + 5; y++) {
-                  int r = (y == ly + 5) ? 1 : 2;
-                  for (int dx = -r; dx <= r; dx++) {
-                      for (int dz = -r; dz <= r; dz++) {
-                          if (c->blocks[lx + dx][y][lz + dz] == BLOCK_AIR) {
-                              c->blocks[lx + dx][y][lz + dz] = BLOCK_LEAVES;
-                          }
-                      }
-                  }
-              }
           }
 
           void iNeoCraft_World_GenerateChunk(Chunk* c, int cx, int cz, int64_t seed) {
               memset(c, 0, sizeof(Chunk));
-              c->cx = cx;
-              c->cz = cz;
-              c->loaded = 1;
-              c->modified = 0;
-
+              c->cx = cx; c->cz = cz; c->loaded = 1; c->modified = 0;
               for (int lx = 0; lx < CHUNK_W; lx++) {
                   for (int lz = 0; lz < CHUNK_D; lz++) {
-                      int wx = cx * CHUNK_W + lx;
-                      int wz = cz * CHUNK_D + lz;
-                      int h = terrain_height(wx, wz, seed);
-
+                      int wx = cx * CHUNK_W + lx, wz = cz * CHUNK_D + lz;
+                      int h = (int)(36.0f + sn2d((float)wx * 0.015f, (float)wz * 0.015f, seed) * 24.0f +
+                                sn2d((float)wx * 0.06f, (float)wz * 0.06f, seed + 77) * 6.0f);
+                      if (h < 4) h = 4;
+                      if (h > CHUNK_H - 8) h = CHUNK_H - 8;
                       for (int y = 0; y < CHUNK_H; y++) {
-                          if (y == 0) c->blocks[lx][y][lz] = BLOCK_BEDROCK;
-                          else if (y < h - 4) {
-                              float cave = smooth_noise_seed((float)wx * 0.08f + (float)y * 0.12f,
-                                                             (float)wz * 0.08f - (float)y * 0.12f, seed + 999);
-                              if (cave > 0.78f && y > 5) c->blocks[lx][y][lz] = BLOCK_AIR;
-                              else {
-                                  float ore = hash2d_seed(wx * 13 + y, wz * 17 - y, seed + 404);
-                                  if (y < 16 && ore > 0.992f) c->blocks[lx][y][lz] = BLOCK_DIAMOND_ORE;
-                                  else if (y < 20 && ore > 0.985f) c->blocks[lx][y][lz] = BLOCK_REDSTONE_ORE;
-                                  else if (y < 32 && ore > 0.980f) c->blocks[lx][y][lz] = BLOCK_GOLD_ORE;
-                                  else if (y < 54 && ore > 0.965f) c->blocks[lx][y][lz] = BLOCK_IRON_ORE;
-                                  else if (ore > 0.950f) c->blocks[lx][y][lz] = BLOCK_COAL_ORE;
-                                  else c->blocks[lx][y][lz] = BLOCK_STONE;
-                              }
-                          } else if (y < h) c->blocks[lx][y][lz] = (h <= SEA_LEVEL + 1) ? BLOCK_SAND : BLOCK_DIRT;
-                          else if (y == h) c->blocks[lx][y][lz] = (h <= SEA_LEVEL + 1) ? BLOCK_SAND : BLOCK_GRASS;
-                          else if (y <= SEA_LEVEL) c->blocks[lx][y][lz] = BLOCK_WATER;
-                      }
-
-                      if (h > SEA_LEVEL + 2 && hash2d_seed(wx * 3, wz * 5, seed + 88) > 0.985f) {
-                          place_tree_in_chunk(c, lx, h + 1, lz);
+                          if (y == 0) c->blocks[lx][y][lz] = 6;
+                          else if (y < h - 3) {
+                              float ore = n2d(wx * 13 + y, wz * 17 - y, seed + 404);
+                              if (y < 18 && ore > 0.990f) c->blocks[lx][y][lz] = 12;
+                              else if (y < 36 && ore > 0.978f) c->blocks[lx][y][lz] = 9;
+                              else if (y < 76 && ore > 0.945f) c->blocks[lx][y][lz] = 10;
+                              else if (ore > 0.925f) c->blocks[lx][y][lz] = 11;
+                              else c->blocks[lx][y][lz] = 2;
+                          } else if (y < h) c->blocks[lx][y][lz] = 3;
+                          else if (y == h) c->blocks[lx][y][lz] = (h <= SEA_LEVEL) ? 7 : 1;
+                          else if (y <= SEA_LEVEL) c->blocks[lx][y][lz] = 22;
                       }
                   }
               }
           }
 
-          static Chunk* find_loaded_chunk(int cx, int cz) {
+          static Chunk* find_chunk(int cx, int cz) {
               for (int i = 0; i < MAX_LOADED_CHUNKS; i++) {
-                  if (g_chunks[i].loaded && g_chunks[i].cx == cx && g_chunks[i].cz == cz) {
-                      return &g_chunks[i];
-                  }
+                  if (g_chunks[i].loaded && g_chunks[i].cx == cx && g_chunks[i].cz == cz) return &g_chunks[i];
               }
               return NULL;
           }
 
-          static void save_single_chunk_if_exists(const char* safe_name, Chunk* c) {
+          static void save_chunk(const char* safe, Chunk* c) {
               if (!c || !c->loaded) return;
-              char world_dir[288];
-              char chunks_dir[320];
-              char chunk_path[384];
-              MKDIR(g_saves_dir);
-              snprintf(world_dir, sizeof(world_dir), "%s/%s", g_saves_dir, safe_name);
-              MKDIR(world_dir);
-              snprintf(chunks_dir, sizeof(chunks_dir), "%s/%s/chunks", g_saves_dir, safe_name);
-              MKDIR(chunks_dir);
-              snprintf(chunk_path, sizeof(chunk_path), "%s/c_%d_%d.bin", chunks_dir, c->cx, c->cz);
-              FILE* f = fopen(chunk_path, "wb");
+              char d0[288], d1[320], fp[384];
+              MKDIR(g_saves_path);
+              snprintf(d0, sizeof(d0), "%s/%s", g_saves_path, safe); MKDIR(d0);
+              snprintf(d1, sizeof(d1), "%s/%s/chunks", g_saves_path, safe); MKDIR(d1);
+              snprintf(fp, sizeof(fp), "%s/c_%d_%d.bin", d1, c->cx, c->cz);
+              FILE* f = fopen(fp, "wb");
               if (f) {
                   fwrite(&c->cx, sizeof(int), 1, f);
                   fwrite(&c->cz, sizeof(int), 1, f);
@@ -668,19 +650,19 @@ jobs:
               }
           }
 
-          static int load_single_chunk_if_saved(const char* safe_name, int cx, int cz, Chunk* out_c) {
-              char chunk_path[384];
-              snprintf(chunk_path, sizeof(chunk_path), "%s/%s/chunks/c_%d_%d.bin", g_saves_dir, safe_name, cx, cz);
-              FILE* f = fopen(chunk_path, "rb");
+          static int load_chunk(const char* safe, int cx, int cz, Chunk* out) {
+              char fp[384];
+              snprintf(fp, sizeof(fp), "%s/%s/chunks/c_%d_%d.bin", g_saves_path, safe, cx, cz);
+              FILE* f = fopen(fp, "rb");
               if (!f) return 0;
-              memset(out_c, 0, sizeof(Chunk));
-              size_t r1 = fread(&out_c->cx, sizeof(int), 1, f);
-              size_t r2 = fread(&out_c->cz, sizeof(int), 1, f);
-              size_t r3 = fread(out_c->blocks, sizeof(uint8_t), CHUNK_W * CHUNK_H * CHUNK_D, f);
+              memset(out, 0, sizeof(Chunk));
+              size_t r1 = fread(&out->cx, sizeof(int), 1, f);
+              size_t r2 = fread(&out->cz, sizeof(int), 1, f);
+              size_t r3 = fread(out->blocks, sizeof(uint8_t), CHUNK_W * CHUNK_H * CHUNK_D, f);
               fclose(f);
               if (r1 == 1 && r2 == 1 && r3 == (size_t)(CHUNK_W * CHUNK_H * CHUNK_D)) {
-                  out_c->loaded = 1;
-                  out_c->modified = 1;
+                  out->loaded = 1;
+                  out->modified = 1;
                   return 1;
               }
               return 0;
@@ -689,314 +671,398 @@ jobs:
           void iNeoCraft_World_UpdateAroundPlayer(float px, float pz) {
               int pcx = (int)floorf(px / (float)CHUNK_W);
               int pcz = (int)floorf(pz / (float)CHUNK_D);
-              int rd = g_state.options.render_distance;
-              char safe_name[64];
-              sanitize_world_dir_name(g_state.current_world.name, safe_name, sizeof(safe_name));
+              char safe[64];
+              sanitize_name(g_state.world.name, safe, sizeof(safe));
 
               for (int i = 0; i < MAX_LOADED_CHUNKS; i++) {
-                  if (g_chunks[i].loaded) {
-                      if (abs(g_chunks[i].cx - pcx) > rd || abs(g_chunks[i].cz - pcz) > rd) {
-                          if (g_chunks[i].modified) save_single_chunk_if_exists(safe_name, &g_chunks[i]);
-                          g_chunks[i].loaded = 0;
-                      }
+                  if (g_chunks[i].loaded && (abs(g_chunks[i].cx - pcx) > RENDER_DISTANCE || abs(g_chunks[i].cz - pcz) > RENDER_DISTANCE)) {
+                      if (g_chunks[i].modified) save_chunk(safe, &g_chunks[i]);
+                      g_chunks[i].loaded = 0;
                   }
               }
-
-              for (int dx = -rd; dx <= rd; dx++) {
-                  for (int dz = -rd; dz <= rd; dz++) {
-                      int tcx = pcx + dx;
-                      int tcz = pcz + dz;
-                      if (find_loaded_chunk(tcx, tcz) != NULL) continue;
-                      int free_slot = -1;
+              for (int dx = -RENDER_DISTANCE; dx <= RENDER_DISTANCE; dx++) {
+                  for (int dz = -RENDER_DISTANCE; dz <= RENDER_DISTANCE; dz++) {
+                      int tcx = pcx + dx, tcz = pcz + dz;
+                      if (find_chunk(tcx, tcz)) continue;
                       for (int i = 0; i < MAX_LOADED_CHUNKS; i++) {
-                          if (!g_chunks[i].loaded) { free_slot = i; break; }
-                      }
-                      if (free_slot != -1) {
-                          if (!load_single_chunk_if_saved(safe_name, tcx, tcz, &g_chunks[free_slot])) {
-                              iNeoCraft_World_GenerateChunk(&g_chunks[free_slot], tcx, tcz, g_state.current_world.seed);
+                          if (!g_chunks[i].loaded) {
+                              if (!load_chunk(safe, tcx, tcz, &g_chunks[i])) {
+                                  iNeoCraft_World_GenerateChunk(&g_chunks[i], tcx, tcz, g_state.world.seed);
+                              }
+                              break;
                           }
                       }
                   }
               }
           }
 
-          uint8_t iNeoCraft_World_GetBlock(int wx, int wy, int wz) {
-              if (wy < 0 || wy >= CHUNK_H) return BLOCK_AIR;
-              int cx = (int)floorf((float)wx / (float)CHUNK_W);
-              int cz = (int)floorf((float)wz / (float)CHUNK_D);
-              int lx = wx - cx * CHUNK_W;
-              int lz = wz - cz * CHUNK_D;
-              Chunk* c = find_loaded_chunk(cx, cz);
-              if (!c) return BLOCK_AIR;
-              return c->blocks[lx][wy][lz];
-          }
-
           void iNeoCraft_World_SetBlock(int wx, int wy, int wz, uint8_t block_id) {
-              if (wy < 0 || wy >= CHUNK_H || block_id >= BLOCK_COUNT) return;
+              if (wy < 0 || wy >= CHUNK_H) return;
               int cx = (int)floorf((float)wx / (float)CHUNK_W);
               int cz = (int)floorf((float)wz / (float)CHUNK_D);
-              int lx = wx - cx * CHUNK_W;
-              int lz = wz - cz * CHUNK_D;
-              Chunk* c = find_loaded_chunk(cx, cz);
+              Chunk* c = find_chunk(cx, cz);
               if (!c) return;
-              c->blocks[lx][wy][lz] = block_id;
+              c->blocks[wx - cx * CHUNK_W][wy][wz - cz * CHUNK_D] = block_id;
               c->modified = 1;
           }
 
-          int iNeoCraft_World_Save(void) {
-              MKDIR(g_saves_dir);
-              char safe_name[64];
-              sanitize_world_dir_name(g_state.current_world.name, safe_name, sizeof(safe_name));
-              char world_dir[320];
-              snprintf(world_dir, sizeof(world_dir), "%s/%s", g_saves_dir, safe_name);
-              MKDIR(world_dir);
-              g_state.current_world.last_played = (uint64_t)time(NULL);
-              char meta_path[384];
-              snprintf(meta_path, sizeof(meta_path), "%s/world.dat", world_dir);
-              FILE* f = fopen(meta_path, "wb");
-              if (!f) return 0;
-              uint32_t magic = 0x494E4331;
-              fwrite(&magic, sizeof(uint32_t), 1, f);
-              fwrite(&g_state.current_world, sizeof(WorldMeta), 1, f);
-              fclose(f);
-              for (int i = 0; i < MAX_LOADED_CHUNKS; i++) {
-                  if (g_chunks[i].loaded) save_single_chunk_if_exists(safe_name, &g_chunks[i]);
-              }
-              iNeoCraft_World_ScanSaved();
-              return 1;
-          }
-
-          int iNeoCraft_World_Load(const char* world_name) {
-              if (!world_name || !*world_name) return 0;
-              char safe_name[64];
-              sanitize_world_dir_name(world_name, safe_name, sizeof(safe_name));
-              char meta_path[384];
-              snprintf(meta_path, sizeof(meta_path), "%s/%s/world.dat", g_saves_dir, safe_name);
-              FILE* f = fopen(meta_path, "rb");
-              if (!f) return 0;
-              uint32_t magic = 0;
-              WorldMeta loaded_meta;
-              size_t r1 = fread(&magic, sizeof(uint32_t), 1, f);
-              size_t r2 = fread(&loaded_meta, sizeof(WorldMeta), 1, f);
-              fclose(f);
-              if (r1 != 1 || r2 != 1 || magic != 0x494E4331) return 0;
-              memset(g_chunks, 0, sizeof(g_chunks));
-              g_state.current_world = loaded_meta;
-              iNeoCraft_World_UpdateAroundPlayer(g_state.current_world.px, g_state.current_world.pz);
-              return 1;
-          }
-
-          void iNeoCraft_World_ScanSaved(void) {
-              g_state.saved_world_count = 0;
-              char idx_path[320];
-              snprintf(idx_path, sizeof(idx_path), "%s/index.txt", g_saves_dir);
-              FILE* idx = fopen(idx_path, "r");
-              if (!idx) return;
-              char line[64];
-              while (g_state.saved_world_count < MAX_SAVED_WORLDS && fgets(line, sizeof(line), idx)) {
-                  line[strcspn(line, "\r\n")] = '\0';
-                  if (line[0] == '\0') continue;
-                  char meta_path[384];
-                  snprintf(meta_path, sizeof(meta_path), "%s/%s/world.dat", g_saves_dir, line);
-                  FILE* f = fopen(meta_path, "rb");
-                  if (!f) continue;
-                  uint32_t magic = 0;
-                  WorldMeta wm;
-                  if (fread(&magic, sizeof(uint32_t), 1, f) == 1 &&
-                      fread(&wm, sizeof(WorldMeta), 1, f) == 1 && magic == 0x494E4331) {
-                      g_state.saved_worlds[g_state.saved_world_count++] = wm;
+          static void register_world_name(const char* safe) {
+              MKDIR(g_saves_path);
+              char idx[320];
+              snprintf(idx, sizeof(idx), "%s/index.txt", g_saves_path);
+              FILE* f = fopen(idx, "r");
+              int found = 0;
+              if (f) {
+                  char line[64];
+                  while (fgets(line, sizeof(line), f)) {
+                      line[strcspn(line, "\r\n")] = '\0';
+                      if (strcmp(line, safe) == 0) { found = 1; break; }
                   }
                   fclose(f);
               }
-              fclose(idx);
-          }
-
-          static void register_world_in_index(const char* safe_name) {
-              MKDIR(g_saves_dir);
-              char idx_path[320];
-              snprintf(idx_path, sizeof(idx_path), "%s/index.txt", g_saves_dir);
-              FILE* idx = fopen(idx_path, "r");
-              int exists = 0;
-              if (idx) {
-                  char line[64];
-                  while (fgets(line, sizeof(line), idx)) {
-                      line[strcspn(line, "\r\n")] = '\0';
-                      if (strcmp(line, safe_name) == 0) { exists = 1; break; }
-                  }
-                  fclose(idx);
-              }
-              if (!exists) {
-                  FILE* out = fopen(idx_path, "a");
-                  if (out) { fprintf(out, "%s\n", safe_name); fclose(out); }
+              if (!found) {
+                  FILE* out = fopen(idx, "a");
+                  if (out) { fprintf(out, "%s\n", safe); fclose(out); }
               }
           }
 
-          void iNeoCraft_Menu_Open(MenuState target) {
-              g_state.menu = target;
-              if (target == MENU_SINGLEPLAYER) iNeoCraft_World_ScanSaved();
+          int iNeoCraft_World_Save(void) {
+              MKDIR(g_saves_path);
+              char safe[64];
+              sanitize_name(g_state.world.name, safe, sizeof(safe));
+              char wdir[320], wf[384];
+              snprintf(wdir, sizeof(wdir), "%s/%s", g_saves_path, safe); MKDIR(wdir);
+              g_state.world.last_played = (uint64_t)time(NULL);
+              snprintf(wf, sizeof(wf), "%s/world.dat", wdir);
+              FILE* f = fopen(wf, "wb");
+              if (!f) return 0;
+              uint32_t magic = 0x494E4333;
+              fwrite(&magic, sizeof(uint32_t), 1, f);
+              fwrite(&g_state.world, sizeof(WorldSaveData), 1, f);
+              fwrite(g_state.hotbar_slice, sizeof(int), 9, f);
+              fclose(f);
+              for (int i = 0; i < MAX_LOADED_CHUNKS; i++) {
+                  if (g_chunks[i].loaded) save_chunk(safe, &g_chunks[i]);
+              }
+              register_world_name(safe);
+              iNeoCraft_World_ScanSaves();
+              return 1;
           }
 
-          void iNeoCraft_Menu_CreateWorld(const char* world_name, int64_t seed, GameMode mode) {
+          int iNeoCraft_World_LoadByName(const char* name) {
+              if (!name || !*name) return 0;
+              char safe[64];
+              sanitize_name(name, safe, sizeof(safe));
+              char wf[384];
+              snprintf(wf, sizeof(wf), "%s/%s/world.dat", g_saves_path, safe);
+              FILE* f = fopen(wf, "rb");
+              if (!f) return 0;
+              uint32_t magic = 0;
+              WorldSaveData ws;
+              size_t r1 = fread(&magic, sizeof(uint32_t), 1, f);
+              size_t r2 = fread(&ws, sizeof(WorldSaveData), 1, f);
+              size_t r3 = fread(g_state.hotbar_slice, sizeof(int), 9, f);
+              fclose(f);
+              (void)r3;
+              if (r1 != 1 || r2 != 1 || magic != 0x494E4333) return 0;
               memset(g_chunks, 0, sizeof(g_chunks));
-              snprintf(g_state.current_world.name, sizeof(g_state.current_world.name), "%s",
-                       (world_name && *world_name) ? world_name : "New iNeoCraft World");
-              g_state.current_world.seed = (seed != 0) ? seed : (int64_t)time(NULL);
-              g_state.current_world.gamemode = mode;
-              g_state.current_world.px = 0.0f;
-              g_state.current_world.py = 65.0f;
-              g_state.current_world.pz = 0.0f;
-              g_state.current_world.yaw = 0.0f;
-              g_state.current_world.pitch = 0.0f;
-              char safe_name[64];
-              sanitize_world_dir_name(g_state.current_world.name, safe_name, sizeof(safe_name));
-              register_world_in_index(safe_name);
-              iNeoCraft_World_UpdateAroundPlayer(g_state.current_world.px, g_state.current_world.pz);
+              g_state.world = ws;
+              iNeoCraft_World_UpdateAroundPlayer(g_state.world.px, g_state.world.pz);
+              return 1;
+          }
+
+          void iNeoCraft_World_ScanSaves(void) {
+              g_state.saved_count = 0;
+              char idx[320];
+              snprintf(idx, sizeof(idx), "%s/index.txt", g_saves_path);
+              FILE* f = fopen(idx, "r");
+              if (!f) return;
+              char line[64];
+              while (g_state.saved_count < MAX_SAVED_WORLDS && fgets(line, sizeof(line), f)) {
+                  line[strcspn(line, "\r\n")] = '\0';
+                  if (!line[0]) continue;
+                  char wf[384];
+                  snprintf(wf, sizeof(wf), "%s/%s/world.dat", g_saves_path, line);
+                  FILE* cf = fopen(wf, "rb");
+                  if (!cf) continue;
+                  uint32_t magic = 0;
+                  WorldSaveData ws;
+                  if (fread(&magic, sizeof(uint32_t), 1, cf) == 1 &&
+                      fread(&ws, sizeof(WorldSaveData), 1, cf) == 1 && magic == 0x494E4333) {
+                      g_state.saved_list[g_state.saved_count++] = ws;
+                  }
+                  fclose(cf);
+              }
+              fclose(f);
+          }
+
+          void iNeoCraft_UI_Open(ScreenState s) {
+              g_state.screen = s;
+              if (s == SCREEN_WORLDS) iNeoCraft_World_ScanSaves();
+          }
+
+          void iNeoCraft_UI_CreateWorld(const char* name, int64_t seed, GameMode mode, DifficultyLevel diff) {
+              memset(g_chunks, 0, sizeof(g_chunks));
+              snprintf(g_state.world.name, sizeof(g_state.world.name), "%s", (name && *name) ? name : "iNeoCraft_World");
+              g_state.world.seed = (seed != 0) ? seed : (int64_t)time(NULL);
+              g_state.world.mode = mode;
+              g_state.world.difficulty = diff;
+              g_state.world.px = 0.0f;
+              g_state.world.py = 66.0f;
+              g_state.world.pz = 0.0f;
+              g_state.world.health = 20;
+              g_state.world.hunger = 20;
+              g_state.world.ticks = 0;
+              iNeoCraft_World_UpdateAroundPlayer(g_state.world.px, g_state.world.pz);
               iNeoCraft_World_Save();
-              g_state.menu = MENU_IN_GAME;
+              g_state.screen = SCREEN_PLAYING;
           }
 
-          static const char* gamemode_label(GameMode m) {
-              switch (m) {
-                  case GAMEMODE_SURVIVAL:  return "Survival";
-                  case GAMEMODE_CREATIVE:  return "Creative";
-                  case GAMEMODE_ADVENTURE: return "Adventure";
-                  case GAMEMODE_SPECTATOR: return "Spectator";
-                  default:                 return "Creative";
-              }
-          }
+          void iNeoCraft_UI_Tap(float x, float y, int w, int h) {
+              if (w <= 0 || h <= 0) return;
+              float nx = x / (float)w;
+              float ny = y / (float)h;
 
-          void iNeoCraft_Menu_Render(int width, int height) {
-              (void)width;
-              (void)height;
-              switch (g_state.menu) {
-                  case MENU_TITLE:
-                      LOGI("=== [%s v%s | Build %d | By %s] ===",
-                           GAME_NAME, GAME_VERSION_NAME, GAME_VERSION_CODE, GAME_AUTHOR);
-                      break;
-                  case MENU_SINGLEPLAYER:
-                      LOGI("--- Select World (%d saved) ---", g_state.saved_world_count);
-                      break;
-                  case MENU_CREATE_WORLD:
-                      LOGI("--- Create World: %s (%s) ---",
-                           g_state.current_world.name, gamemode_label(g_state.current_world.gamemode));
-                      break;
-                  case MENU_OPTIONS:
-                      LOGI("--- Options: FOV %.1f | RD %d ---",
-                           g_state.options.fov, g_state.options.render_distance);
-                      break;
-                  case MENU_PAUSE:
-                      LOGI("--- Game Paused ---");
-                      break;
-                  case MENU_IN_GAME:
-                      LOGI("[HUD] World: %s | Mode: %s | Pos: (%.1f, %.1f, %.1f) | Slot %d: %s",
-                           g_state.current_world.name, gamemode_label(g_state.current_world.gamemode),
-                           g_state.current_world.px, g_state.current_world.py, g_state.current_world.pz,
-                           g_state.selected_slot + 1, BLOCKS[g_state.hotbar[g_state.selected_slot]].name);
-                      break;
+              if (g_state.screen == SCREEN_TITLE) {
+                  if (nx >= 0.24f && nx <= 0.76f && ny >= 0.34f && ny <= 0.48f) iNeoCraft_UI_Open(SCREEN_WORLDS);
+                  else if (nx >= 0.24f && nx <= 0.76f && ny >= 0.52f && ny <= 0.66f) iNeoCraft_UI_Open(SCREEN_CREATE_WORLD);
+                  else if (nx >= 0.24f && nx <= 0.76f && ny >= 0.70f && ny <= 0.84f) iNeoCraft_UI_Open(SCREEN_OPTIONS);
+              } else if (g_state.screen == SCREEN_WORLDS) {
+                  if (nx >= 0.04f && nx <= 0.20f && ny >= 0.05f && ny <= 0.16f) iNeoCraft_UI_Open(SCREEN_TITLE);
+                  else if (nx >= 0.25f && nx <= 0.75f && ny >= 0.74f && ny <= 0.88f) iNeoCraft_UI_Open(SCREEN_CREATE_WORLD);
+                  else if (g_state.saved_count > 0 && ny >= 0.22f && ny <= 0.68f) {
+                      int idx = (int)(((ny - 0.22f) / 0.46f) * g_state.saved_count);
+                      if (idx >= 0 && idx < g_state.saved_count && iNeoCraft_World_LoadByName(g_state.saved_list[idx].name)) {
+                          g_state.screen = SCREEN_PLAYING;
+                      }
+                  }
+              } else if (g_state.screen == SCREEN_CREATE_WORLD) {
+                  if (nx >= 0.04f && nx <= 0.20f && ny >= 0.05f && ny <= 0.16f) iNeoCraft_UI_Open(SCREEN_TITLE);
+                  else if (nx >= 0.12f && nx <= 0.48f && ny >= 0.26f && ny <= 0.40f) {
+                      g_state.world.mode = (GameMode)((g_state.world.mode + 1) % MODE_COUNT);
+                  } else if (nx >= 0.52f && nx <= 0.88f && ny >= 0.26f && ny <= 0.40f) {
+                      g_state.world.difficulty = (DifficultyLevel)((g_state.world.difficulty + 1) % DIFF_COUNT);
+                  } else if (nx >= 0.24f && nx <= 0.76f && ny >= 0.54f && ny <= 0.70f) {
+                      char wname[64];
+                      snprintf(wname, sizeof(wname), "World_%d", g_state.saved_count + 1);
+                      iNeoCraft_UI_CreateWorld(wname, (int64_t)time(NULL) + g_state.saved_count, g_state.world.mode, g_state.world.difficulty);
+                  }
+              } else if (g_state.screen == SCREEN_OPTIONS) {
+                  if (nx >= 0.04f && nx <= 0.20f && ny >= 0.05f && ny <= 0.16f) iNeoCraft_UI_Open(SCREEN_TITLE);
+                  else if (ny >= 0.30f && ny <= 0.44f) {
+                      float nv = g_state.music_volume + 0.25f;
+                      if (nv > 1.0f) nv = 0.25f;
+                      iNeoCraft_BGM_SetVolume(nv);
+                  } else if (ny >= 0.48f && ny <= 0.62f) {
+                      g_state.world.difficulty = (DifficultyLevel)((g_state.world.difficulty + 1) % DIFF_COUNT);
+                  }
+              } else if (g_state.screen == SCREEN_PLAYING) {
+                  if (nx >= 0.85f && nx <= 0.98f && ny >= 0.04f && ny <= 0.16f) iNeoCraft_UI_Open(SCREEN_PAUSE);
+                  else if (ny >= 0.82f && ny <= 0.97f) {
+                      int slot = (int)(nx * 9.0f);
+                      if (slot >= 0 && slot < 9) {
+                          g_state.selected_slot = slot;
+                          if (g_state.total_sliced_items > 0) {
+                              g_state.hotbar_slice[slot] = (g_state.hotbar_slice[slot] + 1) % g_state.total_sliced_items;
+                          }
+                      }
+                  } else {
+                      iNeoCraft_World_SetBlock((int)floorf(g_state.world.px) + 1, (int)floorf(g_state.world.py) - 1,
+                                               (int)floorf(g_state.world.pz), (uint8_t)(1 + (g_state.hotbar_slice[g_state.selected_slot] % 20)));
+                  }
+              } else if (g_state.screen == SCREEN_PAUSE) {
+                  if (nx >= 0.24f && nx <= 0.76f && ny >= 0.34f && ny <= 0.48f) iNeoCraft_UI_Open(SCREEN_PLAYING);
+                  else if (nx >= 0.24f && nx <= 0.76f && ny >= 0.52f && ny <= 0.66f) {
+                      iNeoCraft_World_Save();
+                      iNeoCraft_UI_Open(SCREEN_TITLE);
+                  }
               }
-          }
-
-          int iNeoCraft_Run(void) {
-              char err_buf[256] = {0};
-              if (!iNeoCraft_VerifyRequiredAssets(err_buf, sizeof(err_buf))) {
-                  LOGE("[%s] Startup blocked: %s", GAME_NAME, err_buf);
-                  return 1;
-              }
-              iNeoCraft_World_ScanSaved();
-              iNeoCraft_Menu_Open(MENU_TITLE);
-              iNeoCraft_Menu_Render(1280, 720);
-              iNeoCraft_Menu_CreateWorld("iNeoCraft_World_1", 20261215LL, GAMEMODE_CREATIVE);
-              iNeoCraft_World_SetBlock(0, 65, 0, BLOCK_SEA_LANTERN);
-              iNeoCraft_World_Save();
-              iNeoCraft_Menu_Render(1280, 720);
-              return 0;
           }
 
           #ifdef __ANDROID__
+          static void draw_box(float x0, float y0, float x1, float y1, float r, float g, float b) {
+              int sx = (int)(x0 * 1080.0f);
+              int sy = (int)((1.0f - y1) * 1920.0f);
+              int sw = (int)((x1 - x0) * 1080.0f);
+              int sh = (int)((y1 - y0) * 1920.0f);
+              glEnable(GL_SCISSOR_TEST);
+              glScissor(sx, sy, sw > 1 ? sw : 1, sh > 1 ? sh : 1);
+              glClearColor(r, g, b, 1.0f);
+              glClear(GL_COLOR_BUFFER_BIT);
+              glDisable(GL_SCISSOR_TEST);
+          }
+          #endif
+
+          void iNeoCraft_UI_RenderGL(int w, int h) {
+              (void)w; (void)h;
+              g_state.world.ticks++;
+              if (!g_state.bgm_started) iNeoCraft_BGM_StartContinuous();
+          #ifdef __ANDROID__
+              if (g_state.screen == SCREEN_TITLE) {
+                  glClearColor(0.12f, 0.20f, 0.34f, 1.0f);
+                  glClear(GL_COLOR_BUFFER_BIT);
+                  draw_box(0.18f, 0.12f, 0.82f, 0.26f, 0.14f, 0.56f, 0.26f);
+                  draw_box(0.24f, 0.34f, 0.76f, 0.48f, 0.36f, 0.36f, 0.40f);
+                  draw_box(0.24f, 0.52f, 0.76f, 0.66f, 0.22f, 0.52f, 0.78f);
+                  draw_box(0.24f, 0.70f, 0.76f, 0.84f, 0.28f, 0.28f, 0.32f);
+              } else if (g_state.screen == SCREEN_CREATE_WORLD) {
+                  glClearColor(0.09f, 0.11f, 0.16f, 1.0f);
+                  glClear(GL_COLOR_BUFFER_BIT);
+                  draw_box(0.04f, 0.05f, 0.20f, 0.16f, 0.30f, 0.30f, 0.34f);
+                  if (g_state.world.mode == MODE_SURVIVAL) draw_box(0.12f, 0.26f, 0.48f, 0.40f, 0.20f, 0.62f, 0.28f);
+                  else if (g_state.world.mode == MODE_CREATIVE) draw_box(0.12f, 0.26f, 0.48f, 0.40f, 0.20f, 0.48f, 0.82f);
+                  else draw_box(0.12f, 0.26f, 0.48f, 0.40f, 0.68f, 0.12f, 0.18f);
+                  draw_box(0.52f, 0.26f, 0.88f, 0.40f, 0.78f, 0.52f, 0.16f);
+                  draw_box(0.24f, 0.54f, 0.76f, 0.70f, 0.18f, 0.68f, 0.34f);
+              } else if (g_state.screen == SCREEN_WORLDS) {
+                  glClearColor(0.07f, 0.08f, 0.10f, 1.0f);
+                  glClear(GL_COLOR_BUFFER_BIT);
+                  draw_box(0.04f, 0.05f, 0.20f, 0.16f, 0.30f, 0.30f, 0.34f);
+                  draw_box(0.25f, 0.74f, 0.75f, 0.88f, 0.20f, 0.60f, 0.30f);
+              } else if (g_state.screen == SCREEN_OPTIONS) {
+                  glClearColor(0.10f, 0.11f, 0.15f, 1.0f);
+                  glClear(GL_COLOR_BUFFER_BIT);
+                  draw_box(0.04f, 0.05f, 0.20f, 0.16f, 0.30f, 0.30f, 0.34f);
+                  draw_box(0.22f, 0.30f, 0.78f, 0.44f, 0.24f, 0.52f, 0.76f);
+                  draw_box(0.22f, 0.48f, 0.78f, 0.62f, 0.76f, 0.50f, 0.18f);
+              } else if (g_state.screen == SCREEN_PAUSE) {
+                  glClearColor(0.04f, 0.04f, 0.06f, 1.0f);
+                  glClear(GL_COLOR_BUFFER_BIT);
+                  draw_box(0.24f, 0.34f, 0.76f, 0.48f, 0.22f, 0.58f, 0.28f);
+                  draw_box(0.24f, 0.52f, 0.76f, 0.66f, 0.65f, 0.20f, 0.20f);
+              } else {
+                  glClearColor(0.42f, 0.70f, 0.96f, 1.0f);
+                  glClear(GL_COLOR_BUFFER_BIT);
+                  draw_box(0.00f, 0.58f, 1.00f, 1.00f, 0.28f, 0.58f, 0.22f);
+                  draw_box(0.85f, 0.04f, 0.98f, 0.16f, 0.18f, 0.18f, 0.22f);
+                  for (int i = 0; i < 9; i++) {
+                      float x0 = (float)i / 9.0f + 0.005f;
+                      float x1 = (float)(i + 1) / 9.0f - 0.005f;
+                      SlicedEntry se = g_entries[(g_state.hotbar_slice[i] % 47) + 1];
+                      if (i == g_state.selected_slot) {
+                          draw_box(x0 - 0.003f, 0.81f, x1 + 0.003f, 0.98f, 1.00f, 1.00f, 1.00f);
+                      }
+                      draw_box(x0, 0.82f, x1, 0.97f, se.r, se.g, se.b);
+                  }
+              }
+          #else
+              LOGI("[%s v%s] Sliced=%d Screen=%d\n", GAME_NAME, GAME_VERSION_NAME,
+                   g_state.total_sliced_items, (int)g_state.screen);
+          #endif
+          }
+
+          #ifdef __ANDROID__
+          typedef struct {
+              EGLDisplay dpy;
+              EGLSurface surf;
+              EGLContext ctx;
+              int ready;
+              pthread_t tid;
+              pthread_mutex_t mtx;
+          } AppCtx;
+
+          static AppCtx g_ctx = {0};
+
+          static int egl_init(ANativeWindow* win) {
+              EGLDisplay dpy = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+              if (dpy == EGL_NO_DISPLAY || !eglInitialize(dpy, NULL, NULL)) return 0;
+              const EGLint attribs[] = {
+                  EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
+                  EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+                  EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_NONE
+              };
+              EGLConfig cfg = NULL;
+              EGLint num = 0;
+              if (!eglChooseConfig(dpy, attribs, &cfg, 1, &num) || num < 1) return 0;
+              EGLSurface surf = eglCreateWindowSurface(dpy, cfg, win, NULL);
+              if (surf == EGL_NO_SURFACE) return 0;
+              const EGLint ctx_attribs[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
+              EGLContext ctx = eglCreateContext(dpy, cfg, EGL_NO_CONTEXT, ctx_attribs);
+              if (ctx == EGL_NO_CONTEXT || !eglMakeCurrent(dpy, surf, surf, ctx)) {
+                  if (ctx != EGL_NO_CONTEXT) eglDestroyContext(dpy, ctx);
+                  eglDestroySurface(dpy, surf);
+                  return 0;
+              }
+              g_ctx.dpy = dpy; g_ctx.surf = surf; g_ctx.ctx = ctx; g_ctx.ready = 1;
+              return 1;
+          }
+
+          static void* loop_fn(void* arg) {
+              (void)arg;
+              while (g_state.running) {
+                  pthread_mutex_lock(&g_ctx.mtx);
+                  if (g_ctx.ready && g_ctx.dpy != EGL_NO_DISPLAY) {
+                      iNeoCraft_UI_RenderGL(1080, 1920);
+                      eglSwapBuffers(g_ctx.dpy, g_ctx.surf);
+                  }
+                  pthread_mutex_unlock(&g_ctx.mtx);
+                  struct timespec ts = { .tv_sec = 0, .tv_nsec = 33000000L };
+                  nanosleep(&ts, NULL);
+              }
+              return NULL;
+          }
+
+          static void on_win_created(ANativeActivity* act, ANativeWindow* win) {
+              (void)act;
+              pthread_mutex_lock(&g_ctx.mtx);
+              egl_init(win);
+              pthread_mutex_unlock(&g_ctx.mtx);
+          }
+
+          static void on_win_destroyed(ANativeActivity* act, ANativeWindow* win) {
+              (void)act; (void)win;
+              pthread_mutex_lock(&g_ctx.mtx);
+              g_ctx.ready = 0;
+              if (g_ctx.dpy != EGL_NO_DISPLAY) {
+                  eglMakeCurrent(g_ctx.dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+                  if (g_ctx.ctx != EGL_NO_CONTEXT) eglDestroyContext(g_ctx.dpy, g_ctx.ctx);
+                  if (g_ctx.surf != EGL_NO_SURFACE) eglDestroySurface(g_ctx.dpy, g_ctx.surf);
+                  eglTerminate(g_ctx.dpy);
+              }
+              g_ctx.dpy = EGL_NO_DISPLAY; g_ctx.surf = EGL_NO_SURFACE; g_ctx.ctx = EGL_NO_CONTEXT;
+              pthread_mutex_unlock(&g_ctx.mtx);
+          }
+
+          static int32_t on_motion(ANativeActivity* act, AInputEvent* ev) {
+              (void)act;
+              if (AInputEvent_getType(ev) == AINPUT_EVENT_TYPE_MOTION) {
+                  int action = AMotionEvent_getAction(ev) & AMOTION_EVENT_ACTION_MASK;
+                  if (action == AMotionEvent_ACTION_DOWN) {
+                      float x = AMotionEvent_getX(ev, 0);
+                      float y = AMotionEvent_getY(ev, 0);
+                      pthread_mutex_lock(&g_ctx.mtx);
+                      iNeoCraft_UI_Tap(x, y, 1080, 1920);
+                      pthread_mutex_unlock(&g_ctx.mtx);
+                      return 1;
+                  }
+              }
+              return 0;
+          }
+
           void ANativeActivity_onCreate(ANativeActivity* activity, void* savedState, size_t savedStateSize) {
-              (void)savedState;
-              (void)savedStateSize;
-              g_android_assets = activity->assetManager;
+              (void)savedState; (void)savedStateSize;
+              g_assets = activity->assetManager;
               if (activity->internalDataPath && activity->internalDataPath[0] != '\0') {
-                  snprintf(g_saves_dir, sizeof(g_saves_dir), "%s/saves", activity->internalDataPath);
+                  snprintf(g_saves_path, sizeof(g_saves_path), "%s/saves", activity->internalDataPath);
               }
-              if (iNeoCraft_Run() != 0) {
-                  LOGE("Closing iNeoCraft because required assets failed verification.");
-                  ANativeActivity_finish(activity);
-              }
+              iNeoCraft_Sliced_LoadAll();
+              iNeoCraft_World_ScanSaves();
+              iNeoCraft_BGM_StartContinuous();
+              pthread_mutex_init(&g_ctx.mtx, NULL);
+              activity->callbacks->onNativeWindowCreated = on_win_created;
+              activity->callbacks->onNativeWindowDestroyed = on_win_destroyed;
+              activity->callbacks->onInputEvent = on_motion;
+              pthread_create(&g_ctx.tid, NULL, loop_fn, NULL);
           }
           #else
           int main(void) {
-              return iNeoCraft_Run();
+              iNeoCraft_Sliced_LoadAll();
+              iNeoCraft_World_ScanSaves();
+              iNeoCraft_UI_CreateWorld("Test_Sliced", 20261215LL, MODE_SURVIVAL, DIFF_NORMAL);
+              return 0;
           }
           #endif
           EOF
-
-      - name: Download and strictly verify all required assets
-        run: |
-          set -e
-          mkdir -p /tmp/ineocraft_dl
-
-          UA="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-
-          download_safe() {
-            local url="$1"
-            local out="$2"
-            rm -f "$out"
-            echo "Downloading: $url"
-            if curl -fSL --http1.1 -A "$UA" \
-                 -H "Accept: */*" \
-                 -H "Accept-Language: en-US,en;q=0.9" \
-                 --connect-timeout 20 --max-time 180 \
-                 --retry 5 --retry-delay 3 --retry-all-errors \
-                 "$url" -o "$out" && [ -s "$out" ]; then
-              return 0
-            fi
-            echo "HTTP/1.1 attempt failed, retrying with default HTTP negotiation..."
-            rm -f "$out"
-            if curl -fSL -A "$UA" \
-                 -H "Accept: */*" \
-                 --connect-timeout 20 --max-time 180 \
-                 --retry 3 --retry-delay 3 --retry-all-errors \
-                 "$url" -o "$out" && [ -s "$out" ]; then
-              return 0
-            fi
-            echo "curl failed, retrying with wget..."
-            rm -f "$out"
-            wget -q --user-agent="$UA" --tries=3 --timeout=60 -O "$out" "$url" && [ -s "$out" ]
-          }
-
-          SOUNDS_URL="https://cdn.modrinth.com/data/gson57m7/versions/laQi0vCt/Awesome%20Sounds.zip?mr_download_reason=standalone&mr_game_version=26.2&mr_loader=minecraft"
-          if ! download_safe "$SOUNDS_URL" /tmp/ineocraft_dl/awesome_sounds.zip || ! unzip -tq /tmp/ineocraft_dl/awesome_sounds.zip >/dev/null 2>&1; then
-            echo "Resolving Awesome Sounds direct URL via Modrinth API..."
-            API_SOUNDS_URL=$(curl -fsSL --http1.1 -A "$UA" "https://api.modrinth.com/v2/version/laQi0vCt" | python3 -c "import sys, json; d=json.load(sys.stdin); print(d['files'][0]['url'])")
-            download_safe "$API_SOUNDS_URL" /tmp/ineocraft_dl/awesome_sounds.zip
-            unzip -tq /tmp/ineocraft_dl/awesome_sounds.zip >/dev/null
-          fi
-          unzip -oq /tmp/ineocraft_dl/awesome_sounds.zip -d app/src/main/assets/sounds_awesome
-          touch app/src/main/assets/sounds_awesome/.extracted_ok
-
-          FAITHFUL_URL="https://database.faithfulpack.net/packs/32x-Java/December%202026/Faithful%2032x%20-%2026.4.zip"
-          if ! download_safe "$FAITHFUL_URL" /tmp/ineocraft_dl/faithful_32x_26_4.zip || ! unzip -tq /tmp/ineocraft_dl/faithful_32x_26_4.zip >/dev/null 2>&1; then
-            echo "Resolving Faithful 32x (26.4) direct URL via Modrinth API..."
-            API_FAITHFUL_URL=$(curl -fsSL --http1.1 -A "$UA" "https://api.modrinth.com/v2/project/faithful-32x/version" | python3 -c "import sys, json; vs=json.load(sys.stdin); v=next((x for x in vs if '26.4' in x.get('game_versions', []) or '26.4' in x.get('version_number', '')), vs[0]); print(v['files'][0]['url'])")
-            download_safe "$API_FAITHFUL_URL" /tmp/ineocraft_dl/faithful_32x_26_4.zip
-            unzip -tq /tmp/ineocraft_dl/faithful_32x_26_4.zip >/dev/null
-          fi
-          unzip -oq /tmp/ineocraft_dl/faithful_32x_26_4.zip -d app/src/main/assets/faithful_32x_26_4
-          touch app/src/main/assets/faithful_32x_26_4/.extracted_ok
-
-          MUSIC_URL="https://lambda.vgmtreasurechest.com/soundtracks/minecraft/ikyqfeel/1-08.%20Minecraft.mp3"
-          download_safe "$MUSIC_URL" "app/src/main/assets/music/1-08. Minecraft.mp3"
-
-          BG_URL="https://www.minecraft.net/content/dam/minecraftnet/games/minecraft/screenshots/CREATE_BuildAlmostAnything.png"
-          download_safe "$BG_URL" "app/src/main/assets/background/CREATE_BuildAlmostAnything.png"
-
-          test -s "app/src/main/assets/music/1-08. Minecraft.mp3"
-          test -s "app/src/main/assets/background/CREATE_BuildAlmostAnything.png"
-          file "app/src/main/assets/background/CREATE_BuildAlmostAnything.png" | grep -qiE "PNG|image"
-          test -f "app/src/main/assets/sounds_awesome/.extracted_ok"
-          test -f "app/src/main/assets/faithful_32x_26_4/.extracted_ok"
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -1081,5 +1147,5 @@ jobs:
       - name: Upload signed APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: iNeoCraft-1.0-7-iblast-signed
+          name: iNeoCraft-26.4-sliced-iblast-signed
           path: app/build/outputs/apk/release/*.apk
