@@ -1,0 +1,1460 @@
+name: Build dyo market APKs
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Java 11
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '11'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install build tools and platform
+        run: |
+          yes | sdkmanager --install "platforms;android-19" "build-tools;30.0.3" > /dev/null
+
+      - name: Write sources, resources and signing key
+        run: |
+          mkdir -p build keys
+          cat > build/MainActivity.java << 'JAVA'
+          package com.iBlast.dyomarket;
+
+          import android.app.Activity;
+          import android.app.Application;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.content.pm.PackageInfo;
+          import android.content.pm.PackageManager;
+          import android.graphics.Bitmap;
+          import android.graphics.BitmapFactory;
+          import android.graphics.Typeface;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.os.Environment;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.text.Editable;
+          import android.text.TextWatcher;
+          import android.util.Log;
+          import android.view.Gravity;
+          import android.view.View;
+          import android.view.ViewGroup;
+          import android.widget.AdapterView;
+          import android.widget.BaseAdapter;
+          import android.widget.Button;
+          import android.widget.EditText;
+          import android.widget.ImageView;
+          import android.widget.LinearLayout;
+          import android.widget.ListView;
+          import android.widget.ProgressBar;
+          import android.widget.ScrollView;
+          import android.widget.TextView;
+          import android.widget.Toast;
+
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+
+          import java.io.BufferedReader;
+          import java.io.DataOutputStream;
+          import java.io.File;
+          import java.io.FileInputStream;
+          import java.io.FileOutputStream;
+          import java.io.InputStream;
+          import java.io.InputStreamReader;
+          import java.io.OutputStream;
+          import java.io.PrintWriter;
+          import java.net.HttpURLConnection;
+          import java.net.URL;
+          import java.util.ArrayList;
+          import java.util.HashMap;
+          import java.util.concurrent.ExecutorService;
+          import java.util.concurrent.Executors;
+
+          // dyo market: one file with the whole app.
+          public class MainActivity extends Activity {
+
+              static final String APPS_URL = "https://dyo-market.gt.tc/app1.json";
+              static final String[] CAT_KEYS = {"apps", "games"};
+              static final String[] LANG_CODES = {"ar", "en", "fr", "es", "de", "tr", "ru", "pt", "id", "it"};
+              static final String[] LANG_NAMES = {"العربية", "English", "Français", "Español", "Deutsch",
+                      "Türkçe", "Русский", "Português", "Bahasa Indonesia", "Italiano"};
+
+              static final HashMap<String, String> S = new HashMap<String, String>();
+
+              static void p(String lang, String key, String value) {
+                  S.put(lang + "." + key, value);
+              }
+
+              static {
+                  // ---- Arabic ----
+                  p("ar", "search", "بحث");
+                  p("ar", "search_hint", "ابحث عن تطبيق");
+                  p("ar", "cat_apps", "التطبيقات");
+                  p("ar", "cat_games", "الألعاب");
+                  p("ar", "install", "تثبيت");
+                  p("ar", "installing", "جاري التثبيت");
+                  p("ar", "update", "تحديث");
+                  p("ar", "open", "فتح");
+                  p("ar", "installed", "تم التثبيت");
+                  p("ar", "failed", "فشل");
+                  p("ar", "no_link", "لا يوجد رابط تحميل");
+                  p("ar", "load_error", "تعذر تحميل التطبيقات. اضغط لإعادة المحاولة.");
+                  p("ar", "no_apps", "لا توجد تطبيقات بعد");
+                  p("ar", "settings", "الإعدادات");
+                  p("ar", "choose_lang", "اختر اللغة");
+                  p("ar", "welcome", "مرحباً بك في dyo market");
+                  p("ar", "welcome_text", "هذا الإعداد يختار مكان حفظ التحميلات ويفحص الروت.");
+                  p("ar", "dl_location", "مكان التحميل");
+                  p("ar", "internal", "الذاكرة الداخلية");
+                  p("ar", "sd_card", "بطاقة SD");
+                  p("ar", "no_sd", "لا توجد بطاقة SD");
+                  p("ar", "custom", "مسار مخصص (يتطلب روت)");
+                  p("ar", "custom_hint", "مثال: /storage/XXXX-XXXX/dyo market");
+                  p("ar", "root_title", "فحص الروت");
+                  p("ar", "root_ok", "الروت متاح. التثبيت سيكون صامتاً.");
+                  p("ar", "root_no", "لا يوجد روت. سيفتح التثبيت عبر مثبت النظام.");
+                  p("ar", "next", "التالي");
+                  p("ar", "back", "رجوع");
+                  p("ar", "finish", "إنهاء");
+                  p("ar", "type_path", "اكتب المسار");
+                  p("ar", "needs_root", "المسار المخصص يتطلب روت");
+                  p("ar", "unknown_src", "فعّل تثبيت التطبيقات من مصادر غير معروفة من الإعدادات.");
+
+                  // ---- English ----
+                  p("en", "search", "Search");
+                  p("en", "search_hint", "Search apps");
+                  p("en", "cat_apps", "Apps");
+                  p("en", "cat_games", "Games");
+                  p("en", "install", "Install");
+                  p("en", "installing", "Installing");
+                  p("en", "update", "Update");
+                  p("en", "open", "Open");
+                  p("en", "installed", "Installed");
+                  p("en", "failed", "Failed");
+                  p("en", "no_link", "No download link");
+                  p("en", "load_error", "Could not load apps. Tap to retry.");
+                  p("en", "no_apps", "No apps on the server yet");
+                  p("en", "settings", "Settings");
+                  p("en", "choose_lang", "Choose language");
+                  p("en", "welcome", "Welcome to dyo market");
+                  p("en", "welcome_text", "This setup chooses where downloads are saved and checks for root.");
+                  p("en", "dl_location", "Download location");
+                  p("en", "internal", "Internal storage");
+                  p("en", "sd_card", "SD card");
+                  p("en", "no_sd", "No SD card found");
+                  p("en", "custom", "Custom path (requires root)");
+                  p("en", "custom_hint", "Example: /storage/XXXX-XXXX/dyo market");
+                  p("en", "root_title", "Root check");
+                  p("en", "root_ok", "Root is available. Installs will be silent.");
+                  p("en", "root_no", "No root. Installs will open the system installer.");
+                  p("en", "next", "Next");
+                  p("en", "back", "Back");
+                  p("en", "finish", "Finish");
+                  p("en", "type_path", "Type a folder path");
+                  p("en", "needs_root", "Custom path requires root");
+                  p("en", "unknown_src", "Enable installing from unknown sources in Settings.");
+
+                  // ---- French ----
+                  p("fr", "search", "Rechercher");
+                  p("fr", "search_hint", "Rechercher une application");
+                  p("fr", "cat_apps", "Applications");
+                  p("fr", "cat_games", "Jeux");
+                  p("fr", "install", "Installer");
+                  p("fr", "installing", "Installation");
+                  p("fr", "update", "Mettre à jour");
+                  p("fr", "open", "Ouvrir");
+                  p("fr", "installed", "Installé");
+                  p("fr", "failed", "Échec");
+                  p("fr", "no_link", "Pas de lien de téléchargement");
+                  p("fr", "load_error", "Impossible de charger les applications. Appuyez pour réessayer.");
+                  p("fr", "no_apps", "Aucune application pour le moment");
+                  p("fr", "settings", "Paramètres");
+                  p("fr", "choose_lang", "Choisissez la langue");
+                  p("fr", "welcome", "Bienvenue sur dyo market");
+                  p("fr", "welcome_text", "Cette configuration choisit où enregistrer les téléchargements et vérifie le root.");
+                  p("fr", "dl_location", "Emplacement de téléchargement");
+                  p("fr", "internal", "Stockage interne");
+                  p("fr", "sd_card", "Carte SD");
+                  p("fr", "no_sd", "Aucune carte SD trouvée");
+                  p("fr", "custom", "Chemin personnalisé (root requis)");
+                  p("fr", "custom_hint", "Exemple : /storage/XXXX-XXXX/dyo market");
+                  p("fr", "root_title", "Vérification du root");
+                  p("fr", "root_ok", "Root disponible. Les installations seront silencieuses.");
+                  p("fr", "root_no", "Pas de root. L'installation ouvrira le programme d'installation du système.");
+                  p("fr", "next", "Suivant");
+                  p("fr", "back", "Retour");
+                  p("fr", "finish", "Terminer");
+                  p("fr", "type_path", "Saisissez un chemin de dossier");
+                  p("fr", "needs_root", "Le chemin personnalisé nécessite le root");
+                  p("fr", "unknown_src", "Activez l'installation depuis des sources inconnues dans les paramètres.");
+
+                  // ---- Spanish ----
+                  p("es", "search", "Buscar");
+                  p("es", "search_hint", "Buscar aplicaciones");
+                  p("es", "cat_apps", "Aplicaciones");
+                  p("es", "cat_games", "Juegos");
+                  p("es", "install", "Instalar");
+                  p("es", "installing", "Instalando");
+                  p("es", "update", "Actualizar");
+                  p("es", "open", "Abrir");
+                  p("es", "installed", "Instalado");
+                  p("es", "failed", "Error");
+                  p("es", "no_link", "Sin enlace de descarga");
+                  p("es", "load_error", "No se pudieron cargar las apps. Toca para reintentar.");
+                  p("es", "no_apps", "Aún no hay apps en el servidor");
+                  p("es", "settings", "Ajustes");
+                  p("es", "choose_lang", "Elige el idioma");
+                  p("es", "welcome", "Bienvenido a dyo market");
+                  p("es", "welcome_text", "Esta configuración elige dónde se guardan las descargas y comprueba el root.");
+                  p("es", "dl_location", "Ubicación de descarga");
+                  p("es", "internal", "Almacenamiento interno");
+                  p("es", "sd_card", "Tarjeta SD");
+                  p("es", "no_sd", "No se encontró tarjeta SD");
+                  p("es", "custom", "Ruta personalizada (requiere root)");
+                  p("es", "custom_hint", "Ejemplo: /storage/XXXX-XXXX/dyo market");
+                  p("es", "root_title", "Comprobación de root");
+                  p("es", "root_ok", "Root disponible. Las instalaciones serán silenciosas.");
+                  p("es", "root_no", "Sin root. La instalación abrirá el instalador del sistema.");
+                  p("es", "next", "Siguiente");
+                  p("es", "back", "Atrás");
+                  p("es", "finish", "Finalizar");
+                  p("es", "type_path", "Escribe una ruta de carpeta");
+                  p("es", "needs_root", "La ruta personalizada requiere root");
+                  p("es", "unknown_src", "Activa la instalación de fuentes desconocidas en Ajustes.");
+
+                  // ---- German ----
+                  p("de", "search", "Suchen");
+                  p("de", "search_hint", "Apps suchen");
+                  p("de", "cat_apps", "Apps");
+                  p("de", "cat_games", "Spiele");
+                  p("de", "install", "Installieren");
+                  p("de", "installing", "Installiere");
+                  p("de", "update", "Aktualisieren");
+                  p("de", "open", "Öffnen");
+                  p("de", "installed", "Installiert");
+                  p("de", "failed", "Fehlgeschlagen");
+                  p("de", "no_link", "Kein Download-Link");
+                  p("de", "load_error", "Apps konnten nicht geladen werden. Tippen zum Wiederholen.");
+                  p("de", "no_apps", "Noch keine Apps auf dem Server");
+                  p("de", "settings", "Einstellungen");
+                  p("de", "choose_lang", "Sprache wählen");
+                  p("de", "welcome", "Willkommen bei dyo market");
+                  p("de", "welcome_text", "Diese Einrichtung wählt den Speicherort für Downloads und prüft Root.");
+                  p("de", "dl_location", "Download-Speicherort");
+                  p("de", "internal", "Interner Speicher");
+                  p("de", "sd_card", "SD-Karte");
+                  p("de", "no_sd", "Keine SD-Karte gefunden");
+                  p("de", "custom", "Eigener Pfad (Root nötig)");
+                  p("de", "custom_hint", "Beispiel: /storage/XXXX-XXXX/dyo market");
+                  p("de", "root_title", "Root-Prüfung");
+                  p("de", "root_ok", "Root verfügbar. Installationen laufen still ab.");
+                  p("de", "root_no", "Kein Root. Die Installation öffnet den Systeminstaller.");
+                  p("de", "next", "Weiter");
+                  p("de", "back", "Zurück");
+                  p("de", "finish", "Fertig");
+                  p("de", "type_path", "Ordnerpfad eingeben");
+                  p("de", "needs_root", "Eigener Pfad benötigt Root");
+                  p("de", "unknown_src", "Installation aus unbekannten Quellen in den Einstellungen aktivieren.");
+
+                  // ---- Turkish ----
+                  p("tr", "search", "Ara");
+                  p("tr", "search_hint", "Uygulama ara");
+                  p("tr", "cat_apps", "Uygulamalar");
+                  p("tr", "cat_games", "Oyunlar");
+                  p("tr", "install", "Yükle");
+                  p("tr", "installing", "Yükleniyor");
+                  p("tr", "update", "Güncelle");
+                  p("tr", "open", "Aç");
+                  p("tr", "installed", "Yüklendi");
+                  p("tr", "failed", "Başarısız");
+                  p("tr", "no_link", "İndirme bağlantısı yok");
+                  p("tr", "load_error", "Uygulamalar yüklenemedi. Yeniden denemek için dokunun.");
+                  p("tr", "no_apps", "Sunucuda henüz uygulama yok");
+                  p("tr", "settings", "Ayarlar");
+                  p("tr", "choose_lang", "Dil seçin");
+                  p("tr", "welcome", "dyo market'e hoş geldiniz");
+                  p("tr", "welcome_text", "Bu kurulum indirmelerin kaydedileceği yeri seçer ve root'u kontrol eder.");
+                  p("tr", "dl_location", "İndirme konumu");
+                  p("tr", "internal", "Dahili depolama");
+                  p("tr", "sd_card", "SD kart");
+                  p("tr", "no_sd", "SD kart bulunamadı");
+                  p("tr", "custom", "Özel yol (root gerekir)");
+                  p("tr", "custom_hint", "Örnek: /storage/XXXX-XXXX/dyo market");
+                  p("tr", "root_title", "Root kontrolü");
+                  p("tr", "root_ok", "Root mevcut. Yüklemeler sessiz olacak.");
+                  p("tr", "root_no", "Root yok. Yükleme sistem yükleyicisini açacak.");
+                  p("tr", "next", "İleri");
+                  p("tr", "back", "Geri");
+                  p("tr", "finish", "Bitir");
+                  p("tr", "type_path", "Klasör yolu yazın");
+                  p("tr", "needs_root", "Özel yol root gerektirir");
+                  p("tr", "unknown_src", "Ayarlar'dan bilinmeyen kaynaklardan yüklemeyi etkinleştirin.");
+
+                  // ---- Russian ----
+                  p("ru", "search", "Поиск");
+                  p("ru", "search_hint", "Поиск приложений");
+                  p("ru", "cat_apps", "Приложения");
+                  p("ru", "cat_games", "Игры");
+                  p("ru", "install", "Установить");
+                  p("ru", "installing", "Установка");
+                  p("ru", "update", "Обновить");
+                  p("ru", "open", "Открыть");
+                  p("ru", "installed", "Установлено");
+                  p("ru", "failed", "Ошибка");
+                  p("ru", "no_link", "Нет ссылки для загрузки");
+                  p("ru", "load_error", "Не удалось загрузить приложения. Нажмите, чтобы повторить.");
+                  p("ru", "no_apps", "На сервере пока нет приложений");
+                  p("ru", "settings", "Настройки");
+                  p("ru", "choose_lang", "Выберите язык");
+                  p("ru", "welcome", "Добро пожаловать в dyo market");
+                  p("ru", "welcome_text", "Эта настройка выбирает папку для загрузок и проверяет root.");
+                  p("ru", "dl_location", "Папка загрузки");
+                  p("ru", "internal", "Внутренняя память");
+                  p("ru", "sd_card", "SD-карта");
+                  p("ru", "no_sd", "SD-карта не найдена");
+                  p("ru", "custom", "Свой путь (нужен root)");
+                  p("ru", "custom_hint", "Пример: /storage/XXXX-XXXX/dyo market");
+                  p("ru", "root_title", "Проверка root");
+                  p("ru", "root_ok", "Root доступен. Установка будет тихой.");
+                  p("ru", "root_no", "Root нет. Установка откроет системный установщик.");
+                  p("ru", "next", "Далее");
+                  p("ru", "back", "Назад");
+                  p("ru", "finish", "Готово");
+                  p("ru", "type_path", "Введите путь к папке");
+                  p("ru", "needs_root", "Свой путь требует root");
+                  p("ru", "unknown_src", "Включите установку из неизвестных источников в настройках.");
+
+                  // ---- Portuguese ----
+                  p("pt", "search", "Pesquisar");
+                  p("pt", "search_hint", "Pesquisar apps");
+                  p("pt", "cat_apps", "Apps");
+                  p("pt", "cat_games", "Jogos");
+                  p("pt", "install", "Instalar");
+                  p("pt", "installing", "Instalando");
+                  p("pt", "update", "Atualizar");
+                  p("pt", "open", "Abrir");
+                  p("pt", "installed", "Instalado");
+                  p("pt", "failed", "Falhou");
+                  p("pt", "no_link", "Sem link de download");
+                  p("pt", "load_error", "Não foi possível carregar os apps. Toque para tentar de novo.");
+                  p("pt", "no_apps", "Ainda não há apps no servidor");
+                  p("pt", "settings", "Configurações");
+                  p("pt", "choose_lang", "Escolha o idioma");
+                  p("pt", "welcome", "Bem-vindo ao dyo market");
+                  p("pt", "welcome_text", "Esta configuração escolhe onde salvar os downloads e verifica o root.");
+                  p("pt", "dl_location", "Local de download");
+                  p("pt", "internal", "Armazenamento interno");
+                  p("pt", "sd_card", "Cartão SD");
+                  p("pt", "no_sd", "Nenhum cartão SD encontrado");
+                  p("pt", "custom", "Caminho personalizado (requer root)");
+                  p("pt", "custom_hint", "Exemplo: /storage/XXXX-XXXX/dyo market");
+                  p("pt", "root_title", "Verificação de root");
+                  p("pt", "root_ok", "Root disponível. As instalações serão silenciosas.");
+                  p("pt", "root_no", "Sem root. A instalação abrirá o instalador do sistema.");
+                  p("pt", "next", "Avançar");
+                  p("pt", "back", "Voltar");
+                  p("pt", "finish", "Concluir");
+                  p("pt", "type_path", "Digite um caminho de pasta");
+                  p("pt", "needs_root", "O caminho personalizado requer root");
+                  p("pt", "unknown_src", "Ative a instalação de fontes desconhecidas nas configurações.");
+
+                  // ---- Indonesian ----
+                  p("id", "search", "Cari");
+                  p("id", "search_hint", "Cari aplikasi");
+                  p("id", "cat_apps", "Aplikasi");
+                  p("id", "cat_games", "Game");
+                  p("id", "install", "Pasang");
+                  p("id", "installing", "Memasang");
+                  p("id", "update", "Perbarui");
+                  p("id", "open", "Buka");
+                  p("id", "installed", "Terpasang");
+                  p("id", "failed", "Gagal");
+                  p("id", "no_link", "Tidak ada tautan unduhan");
+                  p("id", "load_error", "Gagal memuat aplikasi. Ketuk untuk coba lagi.");
+                  p("id", "no_apps", "Belum ada aplikasi di server");
+                  p("id", "settings", "Pengaturan");
+                  p("id", "choose_lang", "Pilih bahasa");
+                  p("id", "welcome", "Selamat datang di dyo market");
+                  p("id", "welcome_text", "Pengaturan ini memilih tempat unduhan disimpan dan memeriksa root.");
+                  p("id", "dl_location", "Lokasi unduhan");
+                  p("id", "internal", "Penyimpanan internal");
+                  p("id", "sd_card", "Kartu SD");
+                  p("id", "no_sd", "Kartu SD tidak ditemukan");
+                  p("id", "custom", "Jalur kustom (butuh root)");
+                  p("id", "custom_hint", "Contoh: /storage/XXXX-XXXX/dyo market");
+                  p("id", "root_title", "Pemeriksaan root");
+                  p("id", "root_ok", "Root tersedia. Pemasangan akan senyap.");
+                  p("id", "root_no", "Tanpa root. Pemasangan akan membuka pemasang sistem.");
+                  p("id", "next", "Lanjut");
+                  p("id", "back", "Kembali");
+                  p("id", "finish", "Selesai");
+                  p("id", "type_path", "Ketik jalur folder");
+                  p("id", "needs_root", "Jalur kustom butuh root");
+                  p("id", "unknown_src", "Aktifkan pemasangan dari sumber tidak dikenal di Pengaturan.");
+
+                  // ---- Italian ----
+                  p("it", "search", "Cerca");
+                  p("it", "search_hint", "Cerca app");
+                  p("it", "cat_apps", "App");
+                  p("it", "cat_games", "Giochi");
+                  p("it", "install", "Installa");
+                  p("it", "installing", "Installazione");
+                  p("it", "update", "Aggiorna");
+                  p("it", "open", "Apri");
+                  p("it", "installed", "Installata");
+                  p("it", "failed", "Errore");
+                  p("it", "no_link", "Nessun link di download");
+                  p("it", "load_error", "Impossibile caricare le app. Tocca per riprovare.");
+                  p("it", "no_apps", "Nessuna app sul server per ora");
+                  p("it", "settings", "Impostazioni");
+                  p("it", "choose_lang", "Scegli la lingua");
+                  p("it", "welcome", "Benvenuto in dyo market");
+                  p("it", "welcome_text", "Questa configurazione sceglie dove salvare i download e controlla il root.");
+                  p("it", "dl_location", "Posizione di download");
+                  p("it", "internal", "Memoria interna");
+                  p("it", "sd_card", "Scheda SD");
+                  p("it", "no_sd", "Nessuna scheda SD trovata");
+                  p("it", "custom", "Percorso personalizzato (richiede root)");
+                  p("it", "custom_hint", "Esempio: /storage/XXXX-XXXX/dyo market");
+                  p("it", "root_title", "Controllo root");
+                  p("it", "root_ok", "Root disponibile. Le installazioni saranno silenziose.");
+                  p("it", "root_no", "Nessun root. L'installazione aprirà l'installer di sistema.");
+                  p("it", "next", "Avanti");
+                  p("it", "back", "Indietro");
+                  p("it", "finish", "Fine");
+                  p("it", "type_path", "Scrivi un percorso di cartella");
+                  p("it", "needs_root", "Il percorso personalizzato richiede root");
+                  p("it", "unknown_src", "Attiva l'installazione da origini sconosciute nelle impostazioni.");
+              }
+
+              static String s(String key) {
+                  String v = S.get(Settings.lang + "." + key);
+                  if (v == null) v = S.get("en." + key);
+                  return (v == null) ? key : v;
+              }
+
+              private final ArrayList<AppItem> all = new ArrayList<AppItem>();
+              private final ArrayList<AppItem> shown = new ArrayList<AppItem>();
+              private final HashMap<String, Bitmap> icons = new HashMap<String, Bitmap>();
+              private final Handler handler = new Handler(Looper.getMainLooper());
+
+              private AppAdapter adapter;
+              private EditText searchBox;
+              private ProgressBar progress;
+              private TextView statusText;
+              private String currentCat = "all";
+
+              // ---------- Activity ----------
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  System.setProperty("http.keepAlive", "false");
+                  Settings.loadLang(this);
+                  if (!Settings.isSetupDone(this)) {
+                      startActivity(new Intent(this, SetupActivity.class));
+                      finish();
+                      return;
+                  }
+                  try {
+                      buildUi();
+                      loadApps();
+                  } catch (Throwable t) {
+                      showError(t);
+                  }
+              }
+
+              @Override
+              protected void onResume() {
+                  super.onResume();
+                  if (adapter != null) adapter.notifyDataSetChanged();
+              }
+
+              private void showError(Throwable t) {
+                  TextView tv = new TextView(this);
+                  tv.setTextColor(0xFF000000);
+                  tv.setTextSize(12);
+                  tv.setPadding(24, 24, 24, 24);
+                  tv.setText("dyo market error:\n" + Log.getStackTraceString(t));
+                  ScrollView sv = new ScrollView(this);
+                  sv.addView(tv);
+                  setContentView(sv);
+              }
+
+              private int dp(int v) {
+                  return (int) (v * getResources().getDisplayMetrics().density + 0.5f);
+              }
+
+              // ---------- Main screen ----------
+
+              private void buildUi() {
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setBackgroundColor(0xFFF2F2F2);
+
+                  LinearLayout header = new LinearLayout(this);
+                  header.setOrientation(LinearLayout.HORIZONTAL);
+                  header.setGravity(Gravity.CENTER_VERTICAL);
+                  header.setBackgroundColor(0xFF414141);
+                  header.setPadding(dp(16), dp(12), dp(8), dp(12));
+                  TextView title = new TextView(this);
+                  title.setText("dyo market");
+                  title.setTextColor(0xFFFFFFFF);
+                  title.setTextSize(20);
+                  title.setTypeface(null, Typeface.BOLD);
+                  header.addView(title, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+                  Button settings = new Button(this);
+                  settings.setText(s("settings"));
+                  settings.setTextSize(12);
+                  settings.setOnClickListener(new View.OnClickListener() {
+                      public void onClick(View v) {
+                          Intent i = new Intent(MainActivity.this, SetupActivity.class);
+                          i.putExtra("from_settings", true);
+                          startActivity(i);
+                      }
+                  });
+                  header.addView(settings);
+                  root.addView(header, new LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+                  searchBox = new EditText(this);
+                  searchBox.setHint(s("search_hint"));
+                  searchBox.setSingleLine(true);
+                  searchBox.setBackgroundColor(0xFFFFFFFF);
+                  searchBox.setPadding(dp(12), dp(10), dp(12), dp(10));
+                  searchBox.addTextChangedListener(new TextWatcher() {
+                      public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+                      public void onTextChanged(CharSequence s, int a, int b, int c) {}
+                      public void afterTextChanged(Editable s) { applyFilter(); }
+                  });
+                  LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                  sp.setMargins(dp(8), dp(8), dp(8), dp(8));
+                  root.addView(searchBox, sp);
+
+                  LinearLayout catRow = new LinearLayout(this);
+                  catRow.setOrientation(LinearLayout.HORIZONTAL);
+                  for (int i = 0; i < CAT_KEYS.length; i++) {
+                      final String key = CAT_KEYS[i];
+                      Button btn = new Button(this);
+                      btn.setText(s("cat_" + key));
+                      btn.setTextColor(0xFFFFFFFF);
+                      btn.setBackgroundColor(0xFF5CA143);
+                      btn.setOnClickListener(new View.OnClickListener() {
+                          public void onClick(View v) {
+                              currentCat = key;
+                              applyFilter();
+                          }
+                      });
+                      LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+                      bp.setMargins(dp(3), dp(3), dp(3), dp(3));
+                      catRow.addView(btn, bp);
+                  }
+                  root.addView(catRow, new LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+                  progress = new ProgressBar(this);
+                  LinearLayout.LayoutParams pp = new LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                  pp.gravity = Gravity.CENTER_HORIZONTAL;
+                  pp.setMargins(0, dp(8), 0, dp(8));
+                  root.addView(progress, pp);
+
+                  statusText = new TextView(this);
+                  statusText.setTextColor(0xFF7A1F1F);
+                  statusText.setBackgroundColor(0xFFFDECEA);
+                  statusText.setPadding(dp(12), dp(10), dp(12), dp(10));
+                  statusText.setVisibility(View.GONE);
+                  statusText.setOnClickListener(new View.OnClickListener() {
+                      public void onClick(View v) { loadApps(); }
+                  });
+                  LinearLayout.LayoutParams stp = new LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                  stp.setMargins(dp(8), 0, dp(8), dp(4));
+                  root.addView(statusText, stp);
+
+                  ListView list = new ListView(this);
+                  adapter = new AppAdapter();
+                  list.setAdapter(adapter);
+                  root.addView(list, new LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+
+                  setContentView(root);
+              }
+
+              private void applyFilter() {
+                  String q = (searchBox == null) ? "" : searchBox.getText().toString().trim().toLowerCase();
+                  shown.clear();
+                  for (AppItem a : all) {
+                      if (!"apps".equals(a.category) && !"games".equals(a.category)) continue;
+                      if (!"all".equals(currentCat) && !currentCat.equals(a.category)) continue;
+                      if (q.length() > 0
+                              && !a.name.toLowerCase().contains(q)
+                              && !a.packageName.toLowerCase().contains(q)) continue;
+                      shown.add(a);
+                  }
+                  if (adapter != null) adapter.notifyDataSetChanged();
+              }
+
+              private String categoryLabel(String key) {
+                  return s("cat_" + key);
+              }
+
+              private void loadApps() {
+                  progress.setVisibility(View.VISIBLE);
+                  statusText.setVisibility(View.GONE);
+                  new Thread(new Runnable() {
+                      public void run() {
+                          final ArrayList<AppItem> result = new ArrayList<AppItem>();
+                          String error = null;
+                          try {
+                              result.addAll(JsonApps.parse(downloadText(APPS_URL)));
+                          } catch (Throwable t) {
+                              error = t.toString();
+                          }
+                          final String err = error;
+                          handler.post(new Runnable() {
+                              public void run() {
+                                  progress.setVisibility(View.GONE);
+                                  if (err != null) {
+                                      statusText.setText(s("load_error") + "\n" + err);
+                                      statusText.setVisibility(View.VISIBLE);
+                                  } else {
+                                      all.clear();
+                                      all.addAll(result);
+                                      if (result.isEmpty()) {
+                                          statusText.setText(s("no_apps"));
+                                          statusText.setVisibility(View.VISIBLE);
+                                      } else {
+                                          statusText.setVisibility(View.GONE);
+                                      }
+                                      applyFilter();
+                                  }
+                              }
+                          });
+                      }
+                  }).start();
+              }
+
+              static InputStream openStream(String address) throws Exception {
+                  HttpURLConnection conn = (HttpURLConnection) new URL(address).openConnection();
+                  conn.setConnectTimeout(15000);
+                  conn.setReadTimeout(15000);
+                  conn.setRequestProperty("User-Agent", "dyo-market/1.0");
+                  if (conn.getResponseCode() != 200) throw new Exception("HTTP " + conn.getResponseCode());
+                  return conn.getInputStream();
+              }
+
+              static String downloadText(String address) throws Exception {
+                  InputStream in = openStream(address);
+                  BufferedReader reader = new BufferedReader(new InputStreamReader(in, "UTF-8"));
+                  StringBuilder sb = new StringBuilder();
+                  String line;
+                  while ((line = reader.readLine()) != null) sb.append(line).append('\n');
+                  reader.close();
+                  return sb.toString().replace("\uFEFF", "");
+              }
+
+              private void setIcon(final ImageView icon, final String url) {
+                  icon.setImageResource(android.R.drawable.sym_def_app_icon);
+                  if (url == null || url.length() == 0) return;
+                  icon.setTag(url);
+                  Bitmap cached = icons.get(url);
+                  if (cached != null) {
+                      icon.setImageBitmap(cached);
+                      return;
+                  }
+                  new Thread(new Runnable() {
+                      public void run() {
+                          try {
+                              InputStream in = openStream(url);
+                              final Bitmap bmp = BitmapFactory.decodeStream(in);
+                              in.close();
+                              if (bmp == null) return;
+                              handler.post(new Runnable() {
+                                  public void run() {
+                                      icons.put(url, bmp);
+                                      if (url.equals(icon.getTag())) icon.setImageBitmap(bmp);
+                                  }
+                              });
+                          } catch (Throwable t) {
+                              // keep default icon
+                          }
+                      }
+                  }).start();
+              }
+
+              private String actionLabel(AppItem a) {
+                  int inst = Installer.installedVersionCode(this, a.packageName);
+                  if (inst < 0) return s("install");
+                  if (inst < a.versionCode) return s("update");
+                  return s("open");
+              }
+
+              private void onAction(final AppItem a, final Button btn) {
+                  int inst = Installer.installedVersionCode(this, a.packageName);
+                  if (inst >= 0 && inst >= a.versionCode) {
+                      Installer.open(this, a.packageName);
+                      return;
+                  }
+                  if (a.apkUrl == null || a.apkUrl.length() == 0) {
+                      Toast.makeText(this, s("no_link"), Toast.LENGTH_SHORT).show();
+                      return;
+                  }
+                  final String label = actionLabel(a);
+                  final File staged = new File(Settings.stagingDir(this),
+                          a.packageName + "-" + a.versionCode + ".apk");
+                  btn.setEnabled(false);
+                  btn.setText("0%");
+                  DownloadManager.enqueue(a.apkUrl, staged, new DownloadManager.Listener() {
+                      public void onProgress(int percent) {
+                          btn.setText(percent + "%");
+                      }
+                      public void onDone(File file) {
+                          btn.setText(s("installing"));
+                          finishInstall(file, a, btn);
+                      }
+                      public void onError(String message) {
+                          btn.setEnabled(true);
+                          btn.setText(label);
+                          Toast.makeText(MainActivity.this, s("failed") + ": " + message, Toast.LENGTH_LONG).show();
+                      }
+                  }, handler);
+              }
+
+              // Moves the APK to the chosen folder (root if needed), then installs it.
+              private void finishInstall(final File staged, final AppItem a, final Button btn) {
+                  new Thread(new Runnable() {
+                      public void run() {
+                          String error = null;
+                          File toInstall = staged;
+                          try {
+                              toInstall = Storage.publish(staged, Settings.downloadDir(MainActivity.this));
+                          } catch (Throwable t) {
+                              error = t.toString();
+                          }
+                          final boolean root = Installer.hasRoot();
+                          final boolean ok = (error == null) && root && Installer.installWithRoot(toInstall).contains("Success");
+                          final File finalFile = toInstall;
+                          final String err = error;
+                          handler.post(new Runnable() {
+                              public void run() {
+                                  if (err != null) {
+                                      Toast.makeText(MainActivity.this, s("failed") + ": " + err, Toast.LENGTH_LONG).show();
+                                  } else if (ok) {
+                                      Toast.makeText(MainActivity.this, a.name + " " + s("installed"), Toast.LENGTH_SHORT).show();
+                                  } else if (!root) {
+                                      Installer.openSystemInstaller(MainActivity.this, finalFile);
+                                  } else {
+                                      Toast.makeText(MainActivity.this, s("failed"), Toast.LENGTH_LONG).show();
+                                  }
+                                  btn.setEnabled(true);
+                                  btn.setText(actionLabel(a));
+                                  if (adapter != null) adapter.notifyDataSetChanged();
+                              }
+                          });
+                      }
+                  }).start();
+              }
+
+              private class AppAdapter extends BaseAdapter {
+                  public int getCount() { return shown.size(); }
+                  public Object getItem(int position) { return shown.get(position); }
+                  public long getItemId(int position) { return position; }
+
+                  public View getView(int position, View convertView, ViewGroup parent) {
+                      final AppItem a = shown.get(position);
+
+                      LinearLayout row = new LinearLayout(MainActivity.this);
+                      row.setOrientation(LinearLayout.HORIZONTAL);
+                      row.setGravity(Gravity.CENTER_VERTICAL);
+                      row.setBackgroundColor(0xFFFFFFFF);
+                      row.setPadding(dp(10), dp(10), dp(10), dp(10));
+
+                      ImageView icon = new ImageView(MainActivity.this);
+                      icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                      row.addView(icon, new LinearLayout.LayoutParams(dp(56), dp(56)));
+                      setIcon(icon, a.iconUrl);
+
+                      LinearLayout col = new LinearLayout(MainActivity.this);
+                      col.setOrientation(LinearLayout.VERTICAL);
+                      col.setPadding(dp(12), 0, dp(8), 0);
+
+                      TextView name = new TextView(MainActivity.this);
+                      name.setText(a.name);
+                      name.setTextColor(0xFF222222);
+                      name.setTextSize(16);
+                      name.setTypeface(null, Typeface.BOLD);
+                      col.addView(name);
+
+                      TextView info = new TextView(MainActivity.this);
+                      info.setText(categoryLabel(a.category) + "  •  " + a.version);
+                      info.setTextColor(0xFF888888);
+                      info.setTextSize(12);
+                      col.addView(info);
+
+                      TextView desc = new TextView(MainActivity.this);
+                      desc.setText(a.description);
+                      desc.setTextColor(0xFF444444);
+                      desc.setTextSize(12);
+                      desc.setMaxLines(1);
+                      col.addView(desc);
+
+                      row.addView(col, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+                      final Button action = new Button(MainActivity.this);
+                      action.setText(actionLabel(a));
+                      action.setTextSize(12);
+                      action.setTextColor(0xFFFFFFFF);
+                      action.setBackgroundColor(0xFF5CA143);
+                      action.setOnClickListener(new View.OnClickListener() {
+                          public void onClick(View v) { onAction(a, action); }
+                      });
+                      row.addView(action);
+
+                      return row;
+                  }
+              }
+
+              // ---------- Setup wizard (language, welcome, storage, root) ----------
+
+              public static class SetupActivity extends Activity {
+
+                  private static final int INTERNAL = 0, SDCARD = 1, CUSTOM = 2;
+
+                  private int step = 0;
+                  private int choice = INTERNAL;
+                  private boolean rootChecked = false;
+                  private boolean rootOk = false;
+                  private String sdPath = null;
+                  private String chosenPath = null;
+                  private boolean fromSettings = false;
+
+                  private LinearLayout box;
+                  private EditText customPath;
+                  private Button nextBtn, backBtn;
+                  private TextView header;
+                  private final Handler handler = new Handler(Looper.getMainLooper());
+
+                  @Override
+                  protected void onCreate(Bundle savedInstanceState) {
+                      super.onCreate(savedInstanceState);
+                      fromSettings = getIntent().getBooleanExtra("from_settings", false);
+                      try {
+                          buildUi();
+                          sdPath = findSdCard();
+                          choice = Settings.isCustomPath(this) ? CUSTOM : INTERNAL;
+                          new Thread(new Runnable() {
+                              public void run() {
+                                  final boolean ok = Installer.hasRoot();
+                                  handler.post(new Runnable() {
+                                      public void run() {
+                                          rootOk = ok;
+                                          rootChecked = true;
+                                          if (step == 2 || step == 3) showStep();
+                                      }
+                                  });
+                              }
+                          }).start();
+                          showStep();
+                      } catch (Throwable t) {
+                          TextView tv = new TextView(this);
+                          tv.setText("Setup error:\n" + Log.getStackTraceString(t));
+                          setContentView(tv);
+                      }
+                  }
+
+                  private int dp(int v) {
+                      return (int) (v * getResources().getDisplayMetrics().density + 0.5f);
+                  }
+
+                  private void buildUi() {
+                      LinearLayout root = new LinearLayout(this);
+                      root.setOrientation(LinearLayout.VERTICAL);
+                      root.setBackgroundColor(0xFFF2F2F2);
+
+                      header = new TextView(this);
+                      header.setTextColor(0xFFFFFFFF);
+                      header.setTextSize(20);
+                      header.setTypeface(null, Typeface.BOLD);
+                      header.setBackgroundColor(0xFF414141);
+                      header.setPadding(dp(16), dp(14), dp(16), dp(14));
+                      root.addView(header);
+
+                      ScrollView sv = new ScrollView(this);
+                      box = new LinearLayout(this);
+                      box.setOrientation(LinearLayout.VERTICAL);
+                      box.setPadding(dp(16), dp(16), dp(16), dp(16));
+                      sv.addView(box);
+                      root.addView(sv, new LinearLayout.LayoutParams(
+                              LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+
+                      LinearLayout nav = new LinearLayout(this);
+                      nav.setOrientation(LinearLayout.HORIZONTAL);
+                      nav.setPadding(dp(8), dp(8), dp(8), dp(8));
+                      backBtn = new Button(this);
+                      backBtn.setOnClickListener(new View.OnClickListener() {
+                          public void onClick(View v) {
+                              if (step > 0) { step--; showStep(); }
+                          }
+                      });
+                      nav.addView(backBtn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+                      nextBtn = new Button(this);
+                      nextBtn.setOnClickListener(new View.OnClickListener() {
+                          public void onClick(View v) { onNext(); }
+                      });
+                      nav.addView(nextBtn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+                      root.addView(nav, new LinearLayout.LayoutParams(
+                              LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+                      setContentView(root);
+                  }
+
+                  private void text(String s, boolean bold) {
+                      TextView t = new TextView(this);
+                      t.setText(s);
+                      t.setTextSize(bold ? 18 : 15);
+                      t.setTextColor(0xFF222222);
+                      if (bold) t.setTypeface(null, Typeface.BOLD);
+                      t.setPadding(0, dp(8), 0, dp(8));
+                      box.addView(t);
+                  }
+
+                  private void showStep() {
+                      box.removeAllViews();
+                      header.setText("dyo market");
+                      backBtn.setText(s("back"));
+                      backBtn.setVisibility(step == 0 ? View.GONE : View.VISIBLE);
+                      nextBtn.setText(step == 3 ? s("finish") : s("next"));
+
+                      if (step == 0) {
+                          text(s("choose_lang"), true);
+                          for (int i = 0; i < LANG_CODES.length; i++) {
+                              final String code = LANG_CODES[i];
+                              Button b = new Button(this);
+                              b.setText(LANG_NAMES[i]);
+                              b.setTextColor(0xFFFFFFFF);
+                              b.setBackgroundColor(code.equals(Settings.lang) ? 0xFF5CA143 : 0xFF777777);
+                              b.setOnClickListener(new View.OnClickListener() {
+                                  public void onClick(View v) {
+                                      Settings.setLang(SetupActivity.this, code);
+                                      showStep();
+                                  }
+                              });
+                              LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
+                                      LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                              p.setMargins(0, dp(3), 0, dp(3));
+                              box.addView(b, p);
+                          }
+                      } else if (step == 1) {
+                          text(s("welcome"), true);
+                          text(s("welcome_text"), false);
+                      } else if (step == 2) {
+                          text(s("dl_location"), true);
+                          addChoice(INTERNAL, s("internal") + ": " + internalPath());
+                          if (sdPath != null) addChoice(SDCARD, s("sd_card") + ": " + sdPath);
+                          else text(s("no_sd"), false);
+                          addChoice(CUSTOM, s("custom"));
+                          if (choice == CUSTOM) {
+                              customPath = new EditText(this);
+                              customPath.setHint(s("custom_hint"));
+                              customPath.setSingleLine(true);
+                              if (Settings.isCustomPath(this)) customPath.setText(Settings.downloadDir(this));
+                              box.addView(customPath);
+                          }
+                      } else if (step == 3) {
+                          text(s("root_title"), true);
+                          if (!rootChecked) {
+                              text("...", false);
+                          } else if (rootOk) {
+                              text(s("root_ok"), false);
+                          } else {
+                              text(s("root_no") + "\n" + s("unknown_src"), false);
+                          }
+                      }
+                  }
+
+                  private void addChoice(final int which, String label) {
+                      Button b = new Button(this);
+                      b.setText(label);
+                      b.setTextColor(0xFFFFFFFF);
+                      b.setBackgroundColor(which == choice ? 0xFF5CA143 : 0xFF777777);
+                      b.setOnClickListener(new View.OnClickListener() {
+                          public void onClick(View v) {
+                              if (which == SDCARD && sdPath == null) return;
+                              choice = which;
+                              showStep();
+                          }
+                      });
+                      LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
+                              LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                      p.setMargins(0, dp(4), 0, dp(4));
+                      box.addView(b, p);
+                  }
+
+                  private void onNext() {
+                      if (step == 2) {
+                          if (choice == INTERNAL) {
+                              chosenPath = internalPath();
+                          } else if (choice == SDCARD) {
+                              chosenPath = sdPath;
+                          } else {
+                              String p = (customPath == null) ? "" : customPath.getText().toString().trim();
+                              if (p.length() == 0) {
+                                  Toast.makeText(this, s("type_path"), Toast.LENGTH_SHORT).show();
+                                  return;
+                              }
+                              if (rootChecked && !rootOk) {
+                                  Toast.makeText(this, s("needs_root"), Toast.LENGTH_LONG).show();
+                                  return;
+                              }
+                              chosenPath = p;
+                          }
+                          step = 3;
+                          showStep();
+                      } else if (step < 3) {
+                          step++;
+                          showStep();
+                      } else {
+                          Settings.setDownloadDir(this, chosenPath, choice == CUSTOM);
+                          Settings.setSetupDone(this, true);
+                          if (!fromSettings) startActivity(new Intent(this, MainActivity.class));
+                          finish();
+                      }
+                  }
+
+                  private String internalPath() {
+                      return Environment.getExternalStorageDirectory().getAbsolutePath() + "/dyo market";
+                  }
+
+                  private String findSdCard() {
+                      File storage = new File("/storage");
+                      File[] dirs = storage.listFiles();
+                      if (dirs != null) {
+                          for (File d : dirs) {
+                              String n = d.getName();
+                              if (n.equals("emulated") || n.equals("self")) continue;
+                              if (d.isDirectory()) return d.getAbsolutePath() + "/dyo market";
+                          }
+                      }
+                      File[] alt = {new File("/mnt/extSdCard"), new File("/mnt/sdcard2")};
+                      for (File f : alt) {
+                          if (f.isDirectory()) return f.getAbsolutePath() + "/dyo market";
+                      }
+                      return null;
+                  }
+              }
+
+              // ---------- Settings ----------
+
+              static class Settings {
+                  static String lang = "en";
+                  private static final String PREFS = "dyo_settings";
+
+                  static SharedPreferences prefs(Context c) {
+                      return c.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+                  }
+
+                  static void loadLang(Context c) {
+                      lang = prefs(c).getString("lang", "en");
+                  }
+
+                  static void setLang(Context c, String code) {
+                      lang = code;
+                      prefs(c).edit().putString("lang", code).commit();
+                  }
+
+                  static boolean isSetupDone(Context c) {
+                      return prefs(c).getBoolean("setup_done", false);
+                  }
+
+                  static void setSetupDone(Context c, boolean v) {
+                      prefs(c).edit().putBoolean("setup_done", v).commit();
+                  }
+
+                  static boolean isCustomPath(Context c) {
+                      return prefs(c).getBoolean("custom", false);
+                  }
+
+                  static void setDownloadDir(Context c, String dir, boolean custom) {
+                      prefs(c).edit().putString("download_dir", dir).putBoolean("custom", custom).commit();
+                  }
+
+                  static String downloadDir(Context c) {
+                      String d = prefs(c).getString("download_dir", "");
+                      if (d.length() == 0) d = Environment.getExternalStorageDirectory().getAbsolutePath() + "/dyo market";
+                      return d;
+                  }
+
+                  // App-private staging folder: downloads always land here first.
+                  static File stagingDir(Context c) {
+                      File f = c.getExternalFilesDir(null);
+                      if (f == null) f = c.getFilesDir();
+                      f.mkdirs();
+                      return f;
+                  }
+              }
+
+              // ---------- Built-in download manager (no system DownloadManager) ----------
+
+              static class DownloadManager {
+                  interface Listener {
+                      void onProgress(int percent);
+                      void onDone(File file);
+                      void onError(String message);
+                  }
+
+                  private static final ExecutorService pool = Executors.newFixedThreadPool(2);
+
+                  static void enqueue(final String url, final File dest, final Listener l, final Handler h) {
+                      pool.execute(new Runnable() {
+                          public void run() {
+                              try {
+                                  long existing = dest.exists() ? dest.length() : 0;
+                                  HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+                                  c.setConnectTimeout(20000);
+                                  c.setReadTimeout(20000);
+                                  c.setRequestProperty("User-Agent", "dyo-market/1.0");
+                                  if (existing > 0) c.setRequestProperty("Range", "bytes=" + existing + "-");
+                                  int code = c.getResponseCode();
+                                  if (code == 416) {
+                                      c.disconnect();
+                                      h.post(new Runnable() { public void run() { l.onDone(dest); } });
+                                      return;
+                                  }
+                                  if (code != 200 && code != 206) throw new Exception("HTTP " + code);
+
+                                  boolean append = (code == 206 && existing > 0);
+                                  if (!append) existing = 0;
+                                  long remaining = c.getContentLength();
+                                  final long full = (remaining > 0) ? existing + remaining : -1;
+
+                                  InputStream in = c.getInputStream();
+                                  FileOutputStream out = new FileOutputStream(dest, append);
+                                  byte[] buf = new byte[8192];
+                                  long done = existing;
+                                  int n;
+                                  int last = -1;
+                                  while ((n = in.read(buf)) != -1) {
+                                      out.write(buf, 0, n);
+                                      done += n;
+                                      if (full > 0) {
+                                          final int pct = (int) (done * 100 / full);
+                                          if (pct != last) {
+                                              last = pct;
+                                              h.post(new Runnable() { public void run() { l.onProgress(pct); } });
+                                          }
+                                      }
+                                  }
+                                  out.close();
+                                  in.close();
+                                  c.disconnect();
+                                  h.post(new Runnable() { public void run() { l.onDone(dest); } });
+                              } catch (final Throwable t) {
+                                  final String msg = t.toString();
+                                  h.post(new Runnable() { public void run() { l.onError(msg); } });
+                              }
+                          }
+                      });
+                  }
+              }
+
+              // ---------- Storage (copy to chosen folder, using root if needed) ----------
+
+              static class Storage {
+                  static File publish(File src, String dir) throws Exception {
+                      File d = new File(dir);
+                      if (!d.exists()) d.mkdirs();
+                      File dst = new File(d, src.getName());
+                      if (d.isDirectory() && d.canWrite()) {
+                          copy(src, dst);
+                          return dst;
+                      }
+                      Installer.runSu("mkdir -p \"" + dir + "\" && cp \"" + src.getAbsolutePath()
+                              + "\" \"" + dst.getAbsolutePath() + "\" && chmod 644 \"" + dst.getAbsolutePath() + "\"");
+                      if (!dst.exists()) throw new Exception("copy to " + dir + " failed (root needed)");
+                      return dst;
+                  }
+
+                  static void copy(File src, File dst) throws Exception {
+                      FileInputStream in = new FileInputStream(src);
+                      OutputStream out = new FileOutputStream(dst);
+                      byte[] buf = new byte[8192];
+                      int n;
+                      while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
+                      out.close();
+                      in.close();
+                  }
+              }
+
+              // ---------- Installer ----------
+
+              static class Installer {
+                  static int installedVersionCode(Context c, String pkg) {
+                      try {
+                          PackageInfo pi = c.getPackageManager().getPackageInfo(pkg, 0);
+                          return pi.versionCode;
+                      } catch (PackageManager.NameNotFoundException e) {
+                          return -1;
+                      }
+                  }
+
+                  static void open(Context c, String pkg) {
+                      Intent i = c.getPackageManager().getLaunchIntentForPackage(pkg);
+                      if (i != null) c.startActivity(i);
+                  }
+
+                  static String runSu(String cmd) {
+                      try {
+                          Process p = new ProcessBuilder("su").redirectErrorStream(true).start();
+                          DataOutputStream os = new DataOutputStream(p.getOutputStream());
+                          os.writeBytes(cmd + "\n");
+                          os.writeBytes("exit\n");
+                          os.flush();
+                          BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream()));
+                          StringBuilder sb = new StringBuilder();
+                          String line;
+                          while ((line = r.readLine()) != null) sb.append(line).append('\n');
+                          p.waitFor();
+                          return sb.toString();
+                      } catch (Throwable t) {
+                          return "";
+                      }
+                  }
+
+                  static boolean hasRoot() {
+                      return runSu("id").contains("uid=0");
+                  }
+
+                  static String installWithRoot(File apk) {
+                      return runSu("pm install -r \"" + apk.getAbsolutePath() + "\"");
+                  }
+
+                  static void openSystemInstaller(Context c, File apk) {
+                      Intent i = new Intent(Intent.ACTION_VIEW);
+                      i.setDataAndType(Uri.fromFile(apk), "application/vnd.android.package-archive");
+                      i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                      try {
+                          c.startActivity(i);
+                      } catch (Throwable t) {
+                          // no installer available
+                      }
+                  }
+              }
+
+              // ---------- App list (app1.json) ----------
+
+              static class AppItem {
+                  String name = "";
+                  String packageName = "";
+                  String version = "";
+                  int versionCode = 0;
+                  String category = "apps";
+                  String description = "";
+                  String iconUrl = "";
+                  String apkUrl = "";
+              }
+
+              static class JsonApps {
+                  static ArrayList<AppItem> parse(String text) throws Exception {
+                      ArrayList<AppItem> out = new ArrayList<AppItem>();
+                      String t = text.trim();
+                      JSONArray arr;
+                      if (t.startsWith("{")) {
+                          arr = new JSONObject(t).optJSONArray("apps");
+                          if (arr == null) arr = new JSONArray();
+                      } else {
+                          arr = new JSONArray(t);
+                      }
+                      for (int i = 0; i < arr.length(); i++) {
+                          JSONObject o = arr.optJSONObject(i);
+                          if (o == null) continue;
+                          AppItem a = new AppItem();
+                          a.name = o.optString("name", "");
+                          a.packageName = o.optString("package", "");
+                          a.version = o.optString("version", "");
+                          a.versionCode = o.optInt("versionCode", 0);
+                          a.category = o.optString("category", "apps").trim().toLowerCase();
+                          a.description = o.optString("description", "");
+                          a.iconUrl = o.optString("icon", "");
+                          a.apkUrl = o.optString("apk", "");
+                          out.add(a);
+                      }
+                      return out;
+                  }
+              }
+
+              // ---------- Crash logger ----------
+
+              public static class DyoApp extends Application {
+                  @Override
+                  public void onCreate() {
+                      super.onCreate();
+                      final Thread.UncaughtExceptionHandler previous = Thread.getDefaultUncaughtExceptionHandler();
+                      Thread.setDefaultUncaughtExceptionHandler(new Thread.UncaughtExceptionHandler() {
+                          public void uncaughtException(Thread t, Throwable e) {
+                              try {
+                                  File dir = getExternalFilesDir(null);
+                                  if (dir == null) dir = getFilesDir();
+                                  PrintWriter pw = new PrintWriter(new FileOutputStream(new File(dir, "crash.txt")));
+                                  pw.println("dyo market crash:");
+                                  e.printStackTrace(pw);
+                                  pw.close();
+                              } catch (Throwable ignored) {
+                              }
+                              if (previous != null) previous.uncaughtException(t, e);
+                          }
+                      });
+                  }
+              }
+          }
+          JAVA
+
+          cat > build/template.json << 'JSON'
+          {
+            "apps": [
+              {
+                "name": "dyo market",
+                "package": "com.iBlast.dyomarket",
+                "version": "__VNAME__",
+                "versionCode": 7,
+                "minSdk": __MINSDK__,
+                "abi": "__ABI__",
+                "category": "apps",
+                "description": "The dyo market app store",
+                "icon": "https://dyo-market.gt.tc/icons/dyo.png",
+                "apk": "https://dyo-market.gt.tc/apks/dyo-market-__VNAME__-__ABI__.apk"
+              },
+              {
+                "name": "Cars: Fast as Lightning",
+                "package": "com.example.cars",
+                "version": "1.0",
+                "versionCode": 1,
+                "category": "games",
+                "description": "Racing game",
+                "icon": "https://dyo-market.gt.tc/icons/cars.png",
+                "apk": "https://dyo-market.gt.tc/apks/cars.apk"
+              },
+              {
+                "name": "Terra Battle",
+                "package": "com.example.terra",
+                "version": "2.0",
+                "versionCode": 2,
+                "category": "games",
+                "description": "Strategy RPG",
+                "icon": "https://dyo-market.gt.tc/icons/terra.png",
+                "apk": "https://dyo-market.gt.tc/apks/terra.apk"
+              },
+              {
+                "name": "Sample Tool",
+                "package": "com.example.tool",
+                "version": "1.0",
+                "versionCode": 1,
+                "category": "apps",
+                "description": "Useful utility app",
+                "icon": "https://dyo-market.gt.tc/icons/tool.png",
+                "apk": "https://dyo-market.gt.tc/apks/tool.apk"
+              }
+            ]
+          }
+          JSON
+
+          base64 -d > keys/dyo.jks << 'KEY'
+          MIIJ/gIBAzCCCagGCSqGSIb3DQEHAaCCCZkEggmVMIIJkTCCBagGCSqGSIb3DQEHAaCCBZkEggWVMIIFkTCCBY0GCyqGSIb3DQEMCgECoIIFQDCCBTwwZgYJKoZIhvcNAQUNMFkwOAYJKoZIhvcNAQUMMCsEFC4MmRTHywdDFqGwgO2p63VjmCUdAgInEAIBIDAMBggqhkiG9w0CCQUAMB0GCWCGSAFlAwQBKgQQOdOeRwaDAp/x8g5LcdpfMwSCBNCZ4FRV23iTUtxiByrA/eQYweUDMS7IcxCSSvCqNC3jhiaMen4k84MdwUaJYvcLUW0dPkJomOrq3EIVvFEPXYS7VYeFgDZQW1CjYNgabDli9IsIyTOXj9RtJ4D+PRSvtOVlstovBl8bmJLBsTa1ebcBko8JzykIfB0NA+6W1UrZ0JkJo9dRBjklh66r/JoD9Ize3SeHK8NlvkjnZINtfUquFXM9BMJWqANxb7jK5+dr23zvqxXwZbo6BFta6P7GcjzDPrEmVF/3qsagkMC6nVdBD/zpTLTZ/1pRy4OQvnlo48PBIB8LQPOJE8JXfF/5RCUa4PY3ShAICJHuzT62jXRHIar/5sASQF8haUXhiMMeyaL2an8YMefjZk0hGUjOu29V7n32kbpw+DisRppsjG1122/bKkTLJ1vYwX//MZnY+1+MA3efrn3kF/CQqn8vEjPuFpOtt2QGXaHrM8GapTHY5J8Uf4tWwY4tMbLFvqODp7Q5vigxpj9E06zDQM1fK6OEEDbn8F3cJF0cUmfVK3VtOlqNbMHVWM7K9Y0WpUDmB2qd3BiVjB2RuLNgbPToFn3tOzmwDLr6x61UQSmC/daKWkWbDPhcX95d4Fhyis16ErCdtPwdCghMOiOtjmhLMfowFZYxinNhmjHjZbBgD1MkuzciHw3JgeMhzu45S/+Sjb3UREtZ5oY1HFTZ4sOtsyxnuXBFp88s1bLN/0kOJzs+C5ioflJAH6r5mqnl+5vnRv2hwHanc9xthjzI30+T5i/n76WQ9tbGJAbTUg/76aqatRyc3FpvEnbQ1QT3aS0peusxGdjLG7lH7vgxE6LvBsTECJ93XsGU/D26ACecKMvyZ1aSDzYu1betk3J0+qN4M2VOeoN8b5ZGyX8Osw/SVF+RsjkReu0ZSRIAF7mkVhOvjQo+tWCsV9PAtcsG4+mnm+/TiGGXwBYavd3HEPFr/49mPNVGRD+6Msa4yFMzeEIEYJDoaSJH5paQEDX4mvQwm4piCL/WmVwPIMPwHiwPPgujtUq6PcVHqatm+mEWCe1Ubx4OdUDVsXmmE9RFVm6Te/iZQ4io3jjgZ4w8JNxILSnv0cdUKKnXN0TYflbD5Ed99NsszqKodCCD5uNCGHyJPAsVFwDpy4qU9d9AesZc+Crq3jbpQ5x3GSRk74LdlUxVeC58poqMyaM25ES6EtenLUvwYqgIEsUEEEgw9nMlq03/Xb0dj/cmryiUl2QzzeNek44+QnC3hnWHaA8ViCpFg7aPfjagq7QaVaLuDdmJ1OUKsXR9rOWG1I1K820czDkyjea/oFuBLYyLNrnwekAaYD69aMKjg4+tlWCykEmNM8URKRE1gM4/6/TwBlQWEHcepRLnXBLz/YZfJrt4dTMQN0hM9MHpi5q119z/8x8xdMcZwmGnON0DBrXUBybgKTjVJMjcxm2Q16GH4fB3R/03sgf3NjDMLNrsjtRax1Us/x3cMf2uX6m1/xQwuoYAngBtqlBLTZ5QKBIs8ZGgKU8BTwMJfY1o/B681li2MpFJ1yNcDqxubbg+osRxUq8WwZKDm+wQlB57+yJphX9sE/529wXblsUV2W69oqqqHLH8zV7ye43alTi8tcyM9hVZW9HLyt6bEl8y+F6spLkFXJeHczE6MBUGCSqGSIb3DQEJFDEIHgYAZAB5AG8wIQYJKoZIhvcNAQkVMRQEElRpbWUgMTc5NzY4MTU5MDUwODCCA+EGCSqGSIb3DQEHBqCCA9IwggPOAgEAMIIDxwYJKoZIhvcNAQcBMGYGCSqGSIb3DQEFDTBZMDgGCSqGSIb3DQEFDDArBBSJ606NiFq/lnS/W8kW1fOtygzX4QICJxACASAwDAYIKoZIhvcNAgkFADAdBglghkgBZQMEASoEEBfC+A922i3WqhE4wjS4EweAggNQhtME++9BY9EOSteQ2iyJX7DUTG11rCipAxR/U/qXi4/CflhZZoITKosYPr2ilOiV9djNG7UfHQX1o4Ox8CFwGFcG++cUy48GtsymJEEnGwedFSvMEFc2PNZy166Q1s99w8/LPkR14WO3wP7bvlX1qD+J9gfH9VlfDhpFlGgMjtcyW7+naLyDCnagI1fSk5aj/Y+iOyUscSvu1fNmqoguwf0d2STN3oQFChXvKRJmWg28RQlenMUNeXsT2YUO91ECcDqufhV+pQe2eiKxCgjc88u3l/BqEAdwUJnb38dY4u0QT3znn0e03ACHJYrZao/pd2PPrBbXXQ+/FzK0rAEJjYzRbqCxTB8XPpgckZejAsO52okiJ57qhC2IbNmw6UsBz8EgJSkCwwh1ODrtTOXT09j7rK2O6yD6F8l5dAxwDuGVPfyKBUxfAa3DDfG+q7FPEc3HGq68WtyAMmycox6ckNwE+KemIVTZmQoUryk7wkMezBPvi2rX0mPoj5n4qLJuQMXciN6I7u/Ytb601W0HG6HtOjxV6Es708nGnJp7PAU1Pe4/je+9msOmIxOs74SA0Us1lUhvaPwSK6rzVSiKUpXAmB3rqs0lVeA3vAsoS1VqYKgjCnYrOr3k2Q1n54WloT7T/ABN6DfFWTKjvlcb+imKBIQhUKFgcYFVM10kI1I83wfH7NzAPkxuny0ku85UZHr/0I25ldkOrkZQugYjOsEEGQWfsORzB9fSjG5CIP3H/qsL/JbWDgcB/uKICscJoZU+H/6vKuncxUqx+dsyubK0Rs7xvl2XTrRsHypcERgb67gaREYkPyFrNspq8DU0pxJfYJe59Exp14+U5XIDMHbB9AQSLWQvIi8wEPs1VLHEDyM38/XItqaUHL0plO0839KuJjComgqpKZ7/yfv/2NTrNkxu2+9GV89t/Gx7Q1/B3I/o8pFzMF7jHHhDx/tyVTUhWj7fgZ/nesC9+Q9xh0apc/EwED0BM1ejV1lo1wLVAOlhxJDPxwOOS3C1rxLqCyJ34wJ6hgalamxzvoiYkibs+wcNaGIZpZ3doZ20P5ubXD7VmiYTsTU+uwjh51ekGGuOPJ8MOzi2rer25Z+Ltyey1URMYNVT9ngFQX262cMwTTAxMA0GCWCGSAFlAwQCAQUABCA1SBWLse33nt66Pm36N1GB9ah3yRdrgCMyEmBttc4rJgQUUmK+z9s1Pxa/fvjMUIIpynliIwgCAicQ
+          KEY
+
+      - name: Build 4 APKs and app lists
+        env:
+          KEY_PASSWORD: dyo123456
+        run: |
+          set -e
+          BT="$ANDROID_HOME/build-tools/30.0.3"
+          JAR="$ANDROID_HOME/platforms/android-19/android.jar"
+          mkdir -p out
+
+          # N  versionName  minSdk  abi
+          while read N VNAME MINSDK ABI; do
+            W=build/v$N
+            rm -rf $W
+            mkdir -p $W/src $W/classes $W/dex $W/gen $W/res/values
+
+            cat > $W/AndroidManifest.xml << MANIFEST
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+              package="com.iBlast.dyomarket"
+              android:versionCode="7"
+              android:versionName="$VNAME">
+              <uses-sdk android:minSdkVersion="$MINSDK" android:targetSdkVersion="$MINSDK" />
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
+              <application
+                  android:name=".MainActivity\$DyoApp"
+                  android:label="@string/app_name"
+                  android:icon="@android:drawable/sym_def_app_icon"
+                  android:theme="@android:style/Theme.NoTitleBar">
+                  <activity android:name=".MainActivity" android:label="@string/app_name">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+                  <activity android:name=".MainActivity\$SetupActivity" android:label="@string/app_name" />
+              </application>
+          </manifest>
+          MANIFEST
+
+            cat > $W/res/values/strings.xml << 'STRINGS'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="app_name">dyo market</string>
+          </resources>
+          STRINGS
+
+            sed "s|app1.json|app$N.json|" build/MainActivity.java > $W/src/MainActivity.java
+
+            "$BT/aapt" package -f -m -J $W/gen -S $W/res -M $W/AndroidManifest.xml -I "$JAR"
+
+            javac -encoding UTF-8 -source 8 -target 8 -bootclasspath "$JAR" -classpath "$JAR" \
+              -d $W/classes $(find $W/src $W/gen -name "*.java")
+
+            "$BT/d8" --release --lib "$JAR" --min-api 14 --output $W/dex \
+              $(find $W/classes -name "*.class")
+
+            "$BT/aapt" package -f -M $W/AndroidManifest.xml -S $W/res -I "$JAR" -F $W/unsigned.apk
+            zip -j "$W/unsigned.apk" "$W/dex/classes.dex" > /dev/null
+
+            "$BT/zipalign" -f -p 4 $W/unsigned.apk $W/aligned.apk
+            "$BT/apksigner" sign --ks keys/dyo.jks --ks-key-alias dyo \
+              --ks-pass env:KEY_PASSWORD --key-pass env:KEY_PASSWORD \
+              --v1-signing-enabled true --v2-signing-enabled false \
+              --out out/dyo-market-$VNAME-$ABI.apk $W/aligned.apk
+
+            sed -e "s/__VNAME__/$VNAME/g" -e "s/__ABI__/$ABI/g" -e "s/__MINSDK__/$MINSDK/g" \
+              build/template.json > out/app$N.json
+          done <<VARIANTS
+          1 1.0.0 1 arm5
+          2 1.1.0 5 arm6
+          3 1.2.0 11 arm7
+          4 1.3.0 14 arm7
+          VARIANTS
+
+          ls -la out
+
+      - name: Upload APKs and app lists
+        uses: actions/upload-artifact@v4
+        with:
+          name: dyo-market-all
+          path: out/
