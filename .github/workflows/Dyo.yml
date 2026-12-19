@@ -12,11 +12,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Set up Java 11
+      - name: Set up Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '11'
+          java-version: '17'
 
       - name: Install build tools and platform
         run: |
@@ -30,7 +30,7 @@ jobs:
 
       - name: Write sources, resources and signing key
         run: |
-          mkdir -p build keys
+          mkdir -p build
           cat > build/MainActivity.java << 'JAVA'
           package com.iBlast.dyomarket;
 
@@ -1375,13 +1375,8 @@ jobs:
           }
           JSON
 
-          base64 -d > keys/dyo.jks << 'KEY'
-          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
-          KEY
 
       - name: Build 4 APKs and app lists
-        env:
-          KEY_PASSWORD: dyo123456
         run: |
           set -e
           BT="${ANDROID_SDK_ROOT}/build-tools/30.0.3"
@@ -1440,10 +1435,7 @@ jobs:
             zip -j "$W/unsigned.apk" "$W/dex/classes.dex" > /dev/null
 
             "$BT/zipalign" -f -p 4 $W/unsigned.apk $W/aligned.apk
-            "$BT/apksigner" sign --ks keys/dyo.jks --ks-key-alias dyo \
-              --ks-pass env:KEY_PASSWORD --key-pass env:KEY_PASSWORD \
-              --v1-signing-enabled true --v2-signing-enabled false \
-              --out out/dyo-market-$VNAME-$ABI.apk $W/aligned.apk
+            cp $W/aligned.apk out/dyo-market-$VNAME-$ABI.apk
 
             sed -e "s/__VNAME__/$VNAME/g" -e "s/__ABI__/$ABI/g" -e "s/__MINSDK__/$MINSDK/g" \
               build/template.json > out/app$N.json
