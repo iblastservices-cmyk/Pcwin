@@ -18,12 +18,15 @@ jobs:
           distribution: temurin
           java-version: '11'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Install build tools and platform
         run: |
-          yes | sdkmanager --install "platforms;android-19" "build-tools;30.0.3" > /dev/null
+          set -e
+          SDKMGR=$(ls -d "$ANDROID_SDK_ROOT"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -1)
+          if [ -z "$SDKMGR" ]; then SDKMGR=$(command -v sdkmanager); fi
+          echo "Using $SDKMGR"
+          yes | "$SDKMGR" --licenses > /dev/null || true
+          "$SDKMGR" --install "platforms;android-19" "build-tools;30.0.3"
+          echo "ANDROID_HOME=${ANDROID_SDK_ROOT}" >> "$GITHUB_ENV"
 
       - name: Write sources, resources and signing key
         run: |
@@ -1381,8 +1384,8 @@ jobs:
           KEY_PASSWORD: dyo123456
         run: |
           set -e
-          BT="$ANDROID_HOME/build-tools/30.0.3"
-          JAR="$ANDROID_HOME/platforms/android-19/android.jar"
+          BT="${ANDROID_SDK_ROOT}/build-tools/30.0.3"
+          JAR="${ANDROID_SDK_ROOT}/platforms/android-19/android.jar"
           mkdir -p out
 
           # N  versionName  minSdk  abi
