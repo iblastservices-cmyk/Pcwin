@@ -70,6 +70,7 @@ jobs:
           import android.widget.TextView;
           import android.widget.Toast;
           import android.webkit.CookieManager;
+          import android.webkit.JsResult;
           import android.webkit.WebChromeClient;
           import android.webkit.WebSettings;
           import android.webkit.WebView;
@@ -109,6 +110,7 @@ jobs:
               static final String GREEN = "#5CA143";
               static final int GREEN_C = 0xFF5CA143;
               static final int HEADER_C = 0xFF414141;
+              static final int MAIN_BAR_C = 0xFF8DA23B;
 
               static final HashMap<String, String> S = new HashMap<String, String>();
 
@@ -241,6 +243,20 @@ jobs:
                           "Melde dich an oder erstelle ein Konto, um fortzufahren", "Devam etmek için giriş yapın veya hesap oluşturun",
                           "Войдите или создайте аккаунт, чтобы продолжить", "Entre ou crie uma conta para continuar",
                           "Masuk atau buat akun untuk melanjutkan", "Accedi o crea un account per continuare");
+                  T("registration_done", "تم التسجيل بنجاح", "Registration complete", "Inscription terminée", "Registro completado",
+                          "Registrierung abgeschlossen", "Kayıt tamamlandı", "Регистрация завершена", "Cadastro concluído",
+                          "Pendaftaran selesai", "Registrazione completata");
+                  T("registration_done_text", "حسابك جاهز. اضغط التالي لاختيار مكان التحميل.",
+                          "Your account is ready. Press Next to choose where downloads are saved.",
+                          "Votre compte est prêt. Appuyez sur Suivant pour choisir l'emplacement des téléchargements.",
+                          "Tu cuenta está lista. Pulsa Siguiente para elegir dónde guardar las descargas.",
+                          "Dein Konto ist bereit. Tippe auf Weiter, um den Speicherort zu wählen.",
+                          "Hesabın hazır. İndirme konumunu seçmek için İleri'ye bas.",
+                          "Ваш аккаунт готов. Нажмите «Далее», чтобы выбрать папку загрузок.",
+                          "Sua conta está pronta. Toque em Avançar para escolher onde salvar os downloads.",
+                          "Akunmu sudah siap. Tekan Lanjut untuk memilih lokasi unduhan.",
+                          "Il tuo account è pronto. Premi Avanti per scegliere dove salvare i download.");
+                  T("popular", "شائع", "Popular", "Populaire", "Popular", "Beliebt", "Popüler", "Популярное", "Popular", "Populer", "Popolari");
                   T("choose_language", "اختر اللغة", "Choose language", "Choisissez la langue", "Elige el idioma",
                           "Sprache wählen", "Dil seçin", "Выберите язык", "Escolha o idioma", "Pilih bahasa", "Scegli la lingua");
                   T("choose_folder", "اختر مكان التحميل", "Choose download location", "Choisir l'emplacement",
@@ -311,7 +327,7 @@ jobs:
               // Registration / sign-in is required: the store cannot be used without an account.
               void goRequiredLogin() {
                   Intent i = new Intent(this, AccountActivity.class);
-                  i.putExtra("page", "login");
+                  i.putExtra("page", "register");
                   i.putExtra("required", true);
                   startActivity(i);
                   finish();
@@ -339,6 +355,15 @@ jobs:
                   setContentView(sv);
               }
 
+              static String versionText(Context c) {
+                  try {
+                      PackageInfo pi = c.getPackageManager().getPackageInfo(c.getPackageName(), 0);
+                      return pi.versionName + " (" + pi.versionCode + ")";
+                  } catch (Throwable t) {
+                      return "?";
+                  }
+              }
+
               static int dp(Context c, int v) {
                   return (int) (v * c.getResources().getDisplayMetrics().density + 0.5f);
               }
@@ -360,7 +385,7 @@ jobs:
                   LinearLayout bar = new LinearLayout(this);
                   bar.setOrientation(LinearLayout.HORIZONTAL);
                   bar.setGravity(Gravity.CENTER_VERTICAL);
-                  bar.setBackgroundColor(HEADER_C);
+                  bar.setBackgroundColor(MAIN_BAR_C);
                   bar.setPadding(dp(4), dp(10), dp(4), dp(10));
 
                   Button menu = iconButton("≡");
@@ -411,6 +436,14 @@ jobs:
                   tiles.addView(tile("games", GREEN_C), tileParams());
                   content.addView(tiles, new LinearLayout.LayoutParams(
                           LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+                  TextView section = new TextView(this);
+                  section.setText(s("popular"));
+                  section.setTextColor(0xFF444444);
+                  section.setTextSize(15);
+                  section.setTypeface(null, Typeface.BOLD);
+                  section.setPadding(dp(12), dp(10), dp(12), dp(4));
+                  content.addView(section);
 
                   progress = new ProgressBar(this);
                   LinearLayout.LayoutParams pp = new LinearLayout.LayoutParams(
@@ -481,10 +514,10 @@ jobs:
                   TextView t = new TextView(this);
                   t.setText(s("cat_" + key));
                   t.setTextColor(0xFFFFFFFF);
-                  t.setTextSize(16);
+                  t.setTextSize(15);
                   t.setTypeface(null, Typeface.BOLD);
                   t.setGravity(Gravity.CENTER);
-                  t.setPadding(dp(12), dp(18), dp(12), dp(18));
+                  t.setPadding(dp(8), dp(12), dp(8), dp(12));
                   t.setBackgroundColor(color);
                   t.setOnClickListener(new View.OnClickListener() {
                       public void onClick(View v) {
@@ -507,7 +540,7 @@ jobs:
 
                   LinearLayout head = new LinearLayout(this);
                   head.setOrientation(LinearLayout.VERTICAL);
-                  head.setBackgroundColor(GREEN_C);
+                  head.setBackgroundColor(MAIN_BAR_C);
                   head.setPadding(dp(16), dp(28), dp(16), dp(16));
                   TextView who = new TextView(this);
                   who.setTextColor(0xFFFFFFFF);
@@ -593,52 +626,69 @@ jobs:
                   return s("cat_" + key);
               }
 
+              private WebView catalogWeb;
+              private int catalogAttempts = 0;
+
+              // Loads app list through a WebView, so the host's JavaScript check passes like a browser.
               private void loadApps() {
                   progress.setVisibility(View.VISIBLE);
                   statusText.setVisibility(View.GONE);
-                  new Thread(new Runnable() {
-                      public void run() {
-                          final ArrayList<AppItem> result = new ArrayList<AppItem>();
-                          String error = null;
-                          boolean html = false;
-                          try {
-                              String text = downloadText(APPS_URL).trim();
-                              if (text.startsWith("<")) {
-                                  html = true;
-                              } else {
-                                  result.addAll(JsonApps.parse(text));
-                              }
-                          } catch (Throwable t) {
-                              error = t.toString();
+                  if (catalogWeb == null) {
+                      catalogWeb = new WebView(this);
+                      WebSettings ws = catalogWeb.getSettings();
+                      ws.setJavaScriptEnabled(true);
+                      ws.setDomStorageEnabled(true);
+                      CookieManager.getInstance().setAcceptCookie(true);
+                      catalogWeb.addJavascriptInterface(new CatalogBridge(), "CatalogBridge");
+                      catalogWeb.setWebViewClient(new WebViewClient() {
+                          public void onPageFinished(WebView v, String url) {
+                              v.loadUrl("javascript:CatalogBridge.onText(document.body ? document.body.textContent : '')");
                           }
-                          final String err = error;
-                          final boolean isHtml = html;
-                          handler.post(new Runnable() {
-                              public void run() {
-                                  progress.setVisibility(View.GONE);
-                                  if (isHtml) {
-                                      statusText.setText(s("html_error"));
-                                      statusText.setVisibility(View.VISIBLE);
-                                  } else if (err != null) {
-                                      statusText.setText(s("load_error") + "\n" + err);
-                                      statusText.setVisibility(View.VISIBLE);
-                                  } else {
-                                      all.clear();
-                                      all.addAll(result);
-                                      CATALOG.clear();
-                                      CATALOG.addAll(result);
-                                      if (result.isEmpty()) {
-                                          statusText.setText(s("no_apps"));
-                                          statusText.setVisibility(View.VISIBLE);
-                                      } else {
-                                          statusText.setVisibility(View.GONE);
-                                      }
-                                      applyFilter();
-                                  }
-                              }
-                          });
+                          public void onReceivedError(WebView v, int code, String desc, String failingUrl) {
+                              handler.post(new Runnable() { public void run() { onCatalogText(""); } });
+                          }
+                      });
+                  }
+                  catalogAttempts = 0;
+                  catalogWeb.loadUrl(APPS_URL + "?t=" + System.currentTimeMillis());
+              }
+
+              public class CatalogBridge {
+                  public void onText(final String text) {
+                      handler.post(new Runnable() {
+                          public void run() { onCatalogText(text); }
+                      });
+                  }
+              }
+
+              private void onCatalogText(String raw) {
+                  String t = (raw == null) ? "" : raw.replace("\uFEFF", "").trim();
+                  if (t.startsWith("{") || t.startsWith("[")) {
+                      try {
+                          ArrayList<AppItem> result = JsonApps.parse(t);
+                          progress.setVisibility(View.GONE);
+                          all.clear();
+                          all.addAll(result);
+                          CATALOG.clear();
+                          CATALOG.addAll(result);
+                          statusText.setVisibility(result.isEmpty() ? View.VISIBLE : View.GONE);
+                          if (result.isEmpty()) statusText.setText(s("no_apps"));
+                          applyFilter();
+                          return;
+                      } catch (Throwable e) {
+                          // not a valid list yet
                       }
-                  }).start();
+                  }
+                  if (catalogAttempts < 6) {
+                      catalogAttempts++;
+                      handler.postDelayed(new Runnable() {
+                          public void run() { catalogWeb.loadUrl(APPS_URL + "?t=" + System.currentTimeMillis()); }
+                      }, 1500);
+                      return;
+                  }
+                  progress.setVisibility(View.GONE);
+                  statusText.setText(s("html_error"));
+                  statusText.setVisibility(View.VISIBLE);
               }
 
               static InputStream openStream(String address) throws Exception {
@@ -918,7 +968,7 @@ jobs:
 
                       // ABOUT
                       list.addView(header(s("about")));
-                      list.addView(row(s("build_version"), "1.0.0 (7)", null));
+                      list.addView(row(s("build_version"), versionText(this), null));
 
                       setContentView(root);
                   }
@@ -1047,13 +1097,16 @@ jobs:
                   }
               }
 
-              // ---------- Setup (first run): language, welcome, mandatory sign-in ----------
+              // ---------- Setup (first run): welcome, register, done, download location ----------
 
               public static class SetupActivity extends Activity {
-                  private int step = 0;
+                  private int step = 0;          // 0 welcome+language, 1 register, 2 done, 3 location
+                  private int choice = 0;        // 0 internal, 1 sd card, 2 custom
+                  private String customValue = "";
                   private LinearLayout box;
                   private Button nextBtn, backBtn;
                   private TextView header;
+                  private final Handler handler = new Handler(Looper.getMainLooper());
 
                   @Override
                   protected void onCreate(Bundle savedInstanceState) {
@@ -1067,7 +1120,7 @@ jobs:
                           header.setTextColor(0xFFFFFFFF);
                           header.setTextSize(20);
                           header.setTypeface(null, Typeface.BOLD);
-                          header.setBackgroundColor(HEADER_C);
+                          header.setBackgroundColor(MAIN_BAR_C);
                           header.setPadding(dp(this, 16), dp(this, 14), dp(this, 16), dp(this, 14));
                           root.addView(header);
 
@@ -1090,6 +1143,8 @@ jobs:
                           });
                           nav.addView(backBtn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
                           nextBtn = new Button(this);
+                          nextBtn.setTextColor(0xFFFFFFFF);
+                          nextBtn.setBackgroundColor(GREEN_C);
                           nextBtn.setOnClickListener(new View.OnClickListener() {
                               public void onClick(View v) { onNext(); }
                           });
@@ -1108,8 +1163,11 @@ jobs:
                   @Override
                   protected void onResume() {
                       super.onResume();
-                      // Came back from the sign-in screen with an account: finish setup.
-                      if (step == 2 && Settings.user.length() > 0) finishSetup();
+                      // Came back from the registration screen with an account.
+                      if (step == 1 && Settings.user.length() > 0) {
+                          step = 2;
+                          showStep();
+                      }
                   }
 
                   private void text(String t, boolean bold) {
@@ -1126,10 +1184,15 @@ jobs:
                       box.removeAllViews();
                       header.setText(s("app_name"));
                       backBtn.setText(s("back"));
-                      backBtn.setVisibility(step == 0 ? View.GONE : View.VISIBLE);
-                      nextBtn.setText(step == 2 ? s("sign_in") : s("next"));
+                      backBtn.setVisibility(step == 0 || step == 2 ? View.GONE : View.VISIBLE);
+                      if (step == 0) nextBtn.setText(s("next"));
+                      else if (step == 1) nextBtn.setText(s("sign_in"));
+                      else if (step == 2) nextBtn.setText(s("next"));
+                      else nextBtn.setText(s("finish"));
 
                       if (step == 0) {
+                          text(s("welcome"), true);
+                          text(s("welcome_text"), false);
                           text(s("choose_language"), true);
                           for (int i = 0; i < LANG_CODES.length; i++) {
                               final String code = LANG_CODES[i];
@@ -1149,27 +1212,103 @@ jobs:
                               box.addView(b, p);
                           }
                       } else if (step == 1) {
-                          text(s("welcome"), true);
-                          text(s("welcome_text"), false);
+                          text(s("setup_account"), true);
+                      } else if (step == 2) {
+                          text(s("registration_done"), true);
+                          text(s("registration_done_text"), false);
+                          text(Settings.user, false);
                       } else {
-                          text(s("welcome"), true);
-                          text(s("setup_account"), false);
+                          text(s("dl_location"), true);
+                          addChoice(0, s("internal_label") + ": " + Settings.internalPath());
+                          String sd = Settings.findSdCard();
+                          if (sd != null) addChoice(1, s("sd_label") + ": " + sd);
+                          addChoice(2, s("custom_label"));
+                          if (choice == 2) text(customValue.length() > 0 ? customValue : s("custom_hint"), false);
                       }
+                  }
+
+                  private void addChoice(final int which, String label) {
+                      Button b = new Button(this);
+                      b.setText(label);
+                      b.setTextColor(0xFFFFFFFF);
+                      b.setBackgroundColor(which == choice ? GREEN_C : 0xFF777777);
+                      b.setOnClickListener(new View.OnClickListener() {
+                          public void onClick(View v) {
+                              choice = which;
+                              showStep();
+                          }
+                      });
+                      LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
+                              LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                      p.setMargins(0, dp(this, 4), 0, dp(this, 4));
+                      box.addView(b, p);
                   }
 
                   private void onNext() {
-                      if (step < 2) {
-                          step++;
+                      if (step == 0) {
+                          step = 1;
+                          showStep();
+                      } else if (step == 1) {
+                          if (Settings.user.length() > 0) {
+                              step = 2;
+                              showStep();
+                              return;
+                          }
+                          Intent i = new Intent(this, AccountActivity.class);
+                          i.putExtra("page", "register");
+                          i.putExtra("required", true);
+                          i.putExtra("from_setup", true);
+                          startActivity(i);
+                      } else if (step == 2) {
+                          step = 3;
                           showStep();
                       } else {
-                          Intent i = new Intent(this, AccountActivity.class);
-                          i.putExtra("page", "login");
-                          i.putExtra("required", true);
-                          startActivity(i);
+                          if (choice == 2) {
+                              askCustomPath();
+                          } else {
+                              String path = (choice == 1) ? Settings.findSdCard() : Settings.internalPath();
+                              if (path == null) path = Settings.internalPath();
+                              finishSetup(path, false);
+                          }
                       }
                   }
 
-                  private void finishSetup() {
+                  private void askCustomPath() {
+                      final EditText input = new EditText(this);
+                      input.setHint(s("custom_hint"));
+                      input.setSingleLine(true);
+                      input.setText(customValue);
+                      new AlertDialog.Builder(this)
+                              .setTitle(s("custom_label"))
+                              .setView(input)
+                              .setPositiveButton(s("ok"), new android.content.DialogInterface.OnClickListener() {
+                                  public void onClick(android.content.DialogInterface d, int which) {
+                                      final String path = input.getText().toString().trim();
+                                      if (path.length() == 0) return;
+                                      customValue = path;
+                                      new Thread(new Runnable() {
+                                          public void run() {
+                                              final boolean root = Installer.hasRoot();
+                                              handler.post(new Runnable() {
+                                                  public void run() {
+                                                      if (!root) {
+                                                          Toast.makeText(SetupActivity.this, s("root_needed"), Toast.LENGTH_LONG).show();
+                                                          showStep();
+                                                      } else {
+                                                          finishSetup(path, true);
+                                                      }
+                                                  }
+                                              });
+                                          }
+                                      }).start();
+                                  }
+                              })
+                              .setNegativeButton(s("cancel"), null)
+                              .show();
+                  }
+
+                  private void finishSetup(String path, boolean custom) {
+                      Settings.setDownloadDir(this, path, custom);
                       Settings.setSetupDone(this, true);
                       startActivity(new Intent(this, MainActivity.class));
                       finish();
@@ -1197,6 +1336,10 @@ jobs:
                   }
 
                   void goMain() {
+                      if (getIntent().getBooleanExtra("from_setup", false)) {
+                          finish();
+                          return;
+                      }
                       if (required) Settings.setSetupDone(this, true);
                       Intent i = new Intent(this, MainActivity.class);
                       i.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -1243,8 +1386,9 @@ jobs:
                           web.addJavascriptInterface(new Bridge(), "Android");
                           web.setWebViewClient(new WebViewClient() {
                               public void onPageFinished(WebView v, String url) {
-                                  if (url.contains("login.php") || url.contains("register.php")) {
-                                      if (Settings.user.length() > 0 && url.contains("login.php")) {
+                                  if (url.contains("login.php") || url.contains("register.php")
+                                          || url.contains("logout.php") || url.contains("delete_account")) {
+                                      if (Settings.user.length() > 0) {
                                           Settings.setUser(AccountActivity.this, "");
                                       }
                                   }
@@ -1257,7 +1401,23 @@ jobs:
                                   }
                               }
                           });
-                          web.setWebChromeClient(new WebChromeClient());
+                          web.setWebChromeClient(new WebChromeClient() {
+                              public boolean onJsConfirm(WebView view, String url, String message, final JsResult result) {
+                                  new AlertDialog.Builder(AccountActivity.this)
+                                          .setMessage(message)
+                                          .setPositiveButton(s("ok"), new android.content.DialogInterface.OnClickListener() {
+                                              public void onClick(android.content.DialogInterface d, int w) { result.confirm(); }
+                                          })
+                                          .setNegativeButton(s("cancel"), new android.content.DialogInterface.OnClickListener() {
+                                              public void onClick(android.content.DialogInterface d, int w) { result.cancel(); }
+                                          })
+                                          .setOnCancelListener(new android.content.DialogInterface.OnCancelListener() {
+                                              public void onCancel(android.content.DialogInterface d) { result.cancel(); }
+                                          })
+                                          .show();
+                                  return true;
+                              }
+                          });
                           root.addView(web, new LinearLayout.LayoutParams(
                                   LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
                           setContentView(root);
@@ -1267,8 +1427,10 @@ jobs:
                               web.loadUrl(BASE + "logout.php");
                           } else if ("account".equals(page) && Settings.user.length() > 0) {
                               web.loadUrl(BASE + "account.php");
-                          } else {
+                          } else if ("login".equals(page)) {
                               web.loadUrl(BASE + "login.php");
+                          } else {
+                              web.loadUrl(BASE + "register.php");
                           }
                       } catch (Throwable t) {
                           TextView tv = new TextView(this);
@@ -1747,4 +1909,3 @@ jobs:
         with:
           name: dyo-market-all
           path: out/
- 
