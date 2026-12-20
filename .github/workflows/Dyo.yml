@@ -316,6 +316,12 @@ jobs:
                   T("no_permissions", "لا توجد صلاحيات خاصة", "No special permissions", "Aucune autorisation spéciale",
                           "Sin permisos especiales", "Keine besonderen Berechtigungen", "Özel izin yok", "Особых разрешений нет",
                           "Sem permissões especiais", "Tidak ada izin khusus", "Nessuna autorizzazione speciale");
+                  T("run_setup", "إعادة الإعداد الأولي", "Run first-time setup again", "Refaire la configuration initiale",
+                          "Repetir la configuración inicial", "Ersteinrichtung wiederholen", "İlk kurulumu yeniden çalıştır",
+                          "Повторить первоначальную настройку", "Refazer a configuração inicial", "Ulangi pengaturan awal",
+                          "Ripeti la configurazione iniziale");
+                  T("setup_section", "الإعداد", "SETUP", "CONFIGURATION", "CONFIGURACIÓN", "EINRICHTUNG", "KURULUM", "НАСТРОЙКА",
+                          "CONFIGURAÇÃO", "PENGATURAN", "CONFIGURAZIONE");
                   T("choose_language", "اختر اللغة", "Choose language", "Choisissez la langue", "Elige el idioma",
                           "Sprache wählen", "Dil seçin", "Выберите язык", "Escolha o idioma", "Pilih bahasa", "Scegli la lingua");
                   T("choose_folder", "اختر مكان التحميل", "Choose download location", "Choisir l'emplacement",
@@ -1591,6 +1597,17 @@ jobs:
                                       Settings.setAutoUpdate(SettingsActivity.this, checked);
                                   }
                               }));
+
+                      // SETUP: shows the first-run screens again
+                      list.addView(header(s("setup_section")));
+                      list.addView(row(s("run_setup"), null, new View.OnClickListener() {
+                          public void onClick(View v) {
+                              Settings.setSetupDone(SettingsActivity.this, false);
+                              Intent i = new Intent(SettingsActivity.this, SetupActivity.class);
+                              i.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_NEW_TASK);
+                              startActivity(i);
+                          }
+                      }));
 
                       // ABOUT
                       list.addView(header(s("about")));
