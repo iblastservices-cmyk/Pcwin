@@ -282,6 +282,36 @@ jobs:
                           "Installationsdatei gelöscht, um Speicher zu sparen", "Yer kazanmak için kurulum dosyası silindi",
                           "Файл установки удалён для экономии места", "Arquivo de instalação excluído para economizar espaço",
                           "File instalasi dihapus untuk menghemat ruang", "File di installazione eliminato per risparmiare spazio");
+                  T("welcome", "مرحباً بك في dyo market", "Welcome to dyo market", "Bienvenue sur dyo market",
+                          "Bienvenido a dyo market", "Willkommen bei dyo market", "dyo market'e hoş geldiniz",
+                          "Добро пожаловать в dyo market", "Bem-vindo ao dyo market", "Selamat datang di dyo market",
+                          "Benvenuto in dyo market");
+                  T("welcome_text", "هذا الإعداد يختار مكان حفظ التحميلات وينشئ حسابك.",
+                          "This quick setup creates your account and chooses where downloads are saved.",
+                          "Cette configuration crée votre compte et choisit où enregistrer les téléchargements.",
+                          "Esta configuración crea tu cuenta y elige dónde guardar las descargas.",
+                          "Diese Einrichtung erstellt dein Konto und wählt den Speicherort für Downloads.",
+                          "Bu kurulum hesabını oluşturur ve indirme konumunu seçer.",
+                          "Эта настройка создаст аккаунт и выберет папку загрузок.",
+                          "Esta configuração cria sua conta e escolhe onde salvar os downloads.",
+                          "Pengaturan ini membuat akun dan memilih lokasi unduhan.",
+                          "Questa configurazione crea il tuo account e sceglie dove salvare i download.");
+                  T("back", "رجوع", "Back", "Retour", "Atrás", "Zurück", "Geri", "Назад", "Voltar", "Kembali", "Indietro");
+                  T("next", "التالي", "Next", "Suivant", "Siguiente", "Weiter", "İleri", "Далее", "Avançar", "Lanjut", "Avanti");
+                  T("finish", "إنهاء", "Finish", "Terminer", "Finalizar", "Fertig", "Bitir", "Готово", "Concluir", "Selesai", "Fine");
+                  T("dl_location", "مكان التحميل", "Download location", "Emplacement de téléchargement", "Ubicación de descarga",
+                          "Download-Speicherort", "İndirme konumu", "Папка загрузок", "Local de download", "Lokasi unduhan",
+                          "Posizione di download");
+                  T("delete_account", "حذف الحساب", "Delete account", "Supprimer le compte", "Eliminar cuenta", "Konto löschen",
+                          "Hesabı sil", "Удалить аккаунт", "Excluir conta", "Hapus akun", "Elimina account");
+                  T("download_size", "حجم التحميل", "Download size", "Taille du téléchargement", "Tamaño de la descarga",
+                          "Download-Größe", "İndirme boyutu", "Размер загрузки", "Tamanho do download", "Ukuran unduhan",
+                          "Dimensione download");
+                  T("permissions", "الصلاحيات المطلوبة", "Permissions", "Autorisations", "Permisos", "Berechtigungen", "İzinler",
+                          "Разрешения", "Permissões", "Izin", "Autorizzazioni");
+                  T("no_permissions", "لا توجد صلاحيات خاصة", "No special permissions", "Aucune autorisation spéciale",
+                          "Sin permisos especiales", "Keine besonderen Berechtigungen", "Özel izin yok", "Особых разрешений нет",
+                          "Sem permissões especiais", "Tidak ada izin khusus", "Nessuna autorizzazione speciale");
                   T("choose_language", "اختر اللغة", "Choose language", "Choisissez la langue", "Elige el idioma",
                           "Sprache wählen", "Dil seçin", "Выберите язык", "Escolha o idioma", "Pilih bahasa", "Scegli la lingua");
                   T("choose_folder", "اختر مكان التحميل", "Choose download location", "Choisir l'emplacement",
@@ -859,13 +889,116 @@ jobs:
               }
 
               private void finishInstall(final File staged, final AppItem a, final Button btn) {
-                  installDownloaded(this, staged, a, handler, new Runnable() {
+                  confirmInstall(this, staged, a, handler, new Runnable() {
                       public void run() {
                           btn.setEnabled(true);
                           btn.setText(actionLabel(a));
                           if (adapter != null) adapter.notifyDataSetChanged();
                       }
                   });
+              }
+
+              // Shows download size and the permissions read from the APK, then installs on "Install".
+              static void confirmInstall(final Activity act, final File staged, final AppItem a, final Handler h, final Runnable onDone) {
+                  LinearLayout box = new LinearLayout(act);
+                  box.setOrientation(LinearLayout.VERTICAL);
+                  box.setPadding(dp(act, 20), dp(act, 12), dp(act, 20), dp(act, 8));
+
+                  TextView size = new TextView(act);
+                  size.setText(s("download_size") + ": " + formatSize(staged.length()));
+                  size.setTextSize(15);
+                  size.setTextColor(0xFF222222);
+                  box.addView(size);
+
+                  TextView head = new TextView(act);
+                  head.setText(s("permissions"));
+                  head.setTextColor(GREEN_C);
+                  head.setTextSize(14);
+                  head.setTypeface(null, Typeface.BOLD);
+                  head.setPadding(0, dp(act, 14), 0, dp(act, 4));
+                  box.addView(head);
+
+                  String[] perms = requestedPermissions(act, staged);
+                  if (perms.length == 0) {
+                      TextView none = new TextView(act);
+                      none.setText(s("no_permissions"));
+                      none.setTextColor(0xFF666666);
+                      box.addView(none);
+                  }
+                  for (String p : perms) {
+                      TextView t = new TextView(act);
+                      t.setText("•  " + permissionLabel(p));
+                      t.setTextSize(14);
+                      t.setTextColor(0xFF333333);
+                      t.setPadding(0, dp(act, 3), 0, dp(act, 3));
+                      box.addView(t);
+                  }
+
+                  ScrollView sv = new ScrollView(act);
+                  sv.addView(box);
+                  new AlertDialog.Builder(act)
+                          .setTitle(a.name)
+                          .setView(sv)
+                          .setPositiveButton(s("install"), new android.content.DialogInterface.OnClickListener() {
+                              public void onClick(android.content.DialogInterface d, int w) {
+                                  installDownloaded(act, staged, a, h, onDone);
+                              }
+                          })
+                          .setNegativeButton(s("cancel"), new android.content.DialogInterface.OnClickListener() {
+                              public void onClick(android.content.DialogInterface d, int w) {
+                                  cancelDownload(staged, onDone);
+                              }
+                          })
+                          .setOnCancelListener(new android.content.DialogInterface.OnCancelListener() {
+                              public void onCancel(android.content.DialogInterface d) {
+                                  cancelDownload(staged, onDone);
+                              }
+                          })
+                          .show();
+              }
+
+              static void cancelDownload(File staged, Runnable onDone) {
+                  Installer.deleteFile(staged.getAbsolutePath());
+                  if (onDone != null) onDone.run();
+              }
+
+              // Permissions declared in the APK itself (not from the server list).
+              static String[] requestedPermissions(Context c, File apk) {
+                  try {
+                      PackageInfo pi = c.getPackageManager().getPackageArchiveInfo(
+                              apk.getAbsolutePath(), PackageManager.GET_PERMISSIONS);
+                      if (pi != null && pi.requestedPermissions != null) return pi.requestedPermissions;
+                  } catch (Throwable t) {
+                      // unreadable APK: show no permissions
+                  }
+                  return new String[0];
+              }
+
+              static String permissionLabel(String p) {
+                  String n = p.substring(p.lastIndexOf('.') + 1);
+                  if (n.equals("INTERNET")) return "Full network access";
+                  if (n.equals("ACCESS_NETWORK_STATE")) return "View network connections";
+                  if (n.equals("ACCESS_WIFI_STATE")) return "View Wi-Fi connections";
+                  if (n.equals("WRITE_EXTERNAL_STORAGE")) return "Modify or delete files on storage";
+                  if (n.equals("READ_EXTERNAL_STORAGE")) return "Read files on storage";
+                  if (n.equals("CAMERA")) return "Take pictures and videos";
+                  if (n.equals("RECORD_AUDIO")) return "Record audio";
+                  if (n.equals("ACCESS_FINE_LOCATION")) return "Precise location";
+                  if (n.equals("ACCESS_COARSE_LOCATION")) return "Approximate location";
+                  if (n.equals("READ_CONTACTS")) return "Read contacts";
+                  if (n.equals("READ_PHONE_STATE")) return "Read phone status and identity";
+                  if (n.equals("CALL_PHONE")) return "Directly call phone numbers";
+                  if (n.equals("SEND_SMS") || n.equals("RECEIVE_SMS")) return "Send and receive SMS";
+                  if (n.equals("VIBRATE")) return "Control vibration";
+                  if (n.equals("WAKE_LOCK")) return "Prevent phone from sleeping";
+                  if (n.equals("RECEIVE_BOOT_COMPLETED")) return "Run at startup";
+                  if (n.equals("BLUETOOTH") || n.equals("BLUETOOTH_ADMIN")) return "Bluetooth access";
+                  return n.replace('_', ' ').toLowerCase(Locale.US);
+              }
+
+              static String formatSize(long bytes) {
+                  if (bytes < 1024 * 1024) return (bytes / 1024) + " KB";
+                  return String.format(Locale.US, "%.1f MB", bytes / 1048576.0);
               }
 
               // Shared by the list and the detail screen: copy to chosen folder, install, free space.
@@ -1153,8 +1286,8 @@ jobs:
                               primary.setText(percent + "%");
                           }
                           public void onDone(File file) {
-                              primary.setText(s("installing"));
-                              installDownloaded(AppDetailActivity.this, file, app, handler, new Runnable() {
+                              primary.setText(s("install"));
+                              confirmInstall(AppDetailActivity.this, file, app, handler, new Runnable() {
                                   public void run() {
                                       primary.setEnabled(true);
                                       refreshButtons();
@@ -2424,6 +2557,7 @@ jobs:
                   <activity android:name=".MainActivity\$SettingsActivity" android:label="@string/app_name" />
                   <activity android:name=".MainActivity\$AccountActivity" android:label="@string/app_name" />
                   <activity android:name=".MainActivity\$SetupActivity" android:label="@string/app_name" />
+                  <activity android:name=".MainActivity\$AppDetailActivity" android:label="@string/app_name" />
               </application>
           </manifest>
           MANIFEST
