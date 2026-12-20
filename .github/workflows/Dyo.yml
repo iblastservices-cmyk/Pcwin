@@ -890,11 +890,11 @@ jobs:
                   ImageView icon = new ImageView(act);
                   icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
                   icon.setImageResource(android.R.drawable.sym_def_app_icon);
-                  top.addView(icon, new LinearLayout.LayoutParams(dp(64), dp(64)));
+                  top.addView(icon, new LinearLayout.LayoutParams(dp(act, 64), dp(act, 64)));
                   loadImage(icon, a.iconUrl, h);
                   LinearLayout col = new LinearLayout(act);
                   col.setOrientation(LinearLayout.VERTICAL);
-                  col.setPadding(dp(14), 0, 0, 0);
+                  col.setPadding(dp(act, 14), 0, 0, 0);
                   col.addView(plainText(act, a.name, 18, 0xFF222222, true));
                   col.addView(plainText(act, a.developer.length() > 0 ? a.developer : "-", 13, GREEN_C, false));
                   top.addView(col, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
