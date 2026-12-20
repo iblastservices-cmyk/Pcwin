@@ -80,6 +80,7 @@ jobs:
           import org.json.JSONObject;
 
           import java.io.BufferedReader;
+          import java.io.ByteArrayOutputStream;
           import java.io.DataOutputStream;
           import java.io.File;
           import java.io.FileInputStream;
@@ -1319,12 +1320,24 @@ jobs:
 
               public static class AccountActivity extends Activity {
                   private WebView web;
+                  private static final int REQ_PHOTO = 77;
                   private boolean required = false;
                   private boolean pushedInstalled = false;
                   private final Handler handler = new Handler(Looper.getMainLooper());
 
                   // JavaScript bridge: the web page calls Android.setUser(name)
                   public class Bridge {
+                      // Opens the photo picker (works on every Android version, unlike WebView file inputs).
+                      public void pickAvatar() {
+                          handler.post(new Runnable() {
+                              public void run() {
+                                  Intent i = new Intent(Intent.ACTION_GET_CONTENT);
+                                  i.setType("image/*");
+                                  startActivityForResult(i, REQ_PHOTO);
+                              }
+                          });
+                      }
+
                       public void setUser(final String name) {
                           handler.post(new Runnable() {
                               public void run() {
@@ -1333,6 +1346,15 @@ jobs:
                               }
                           });
                       }
+                  }
+
+                  static String downloadStream(InputStream in) throws Exception {
+                      BufferedReader r = new BufferedReader(new InputStreamReader(in, "UTF-8"));
+                      StringBuilder sb = new StringBuilder();
+                      String line;
+                      while ((line = r.readLine()) != null) sb.append(line).append('\n');
+                      r.close();
+                      return sb.toString();
                   }
 
                   void goMain() {
@@ -1456,6 +1478,72 @@ jobs:
                           // ignore bad entries
                       }
                       return arr.toString();
+                  }
+
+                  @Override
+                  protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+                      super.onActivityResult(requestCode, resultCode, data);
+                      if (requestCode == REQ_PHOTO && resultCode == RESULT_OK && data != null && data.getData() != null) {
+                          uploadAvatar(data.getData());
+                      }
+                  }
+
+                  // Sends the chosen picture to avatar_upload.php using the signed-in session cookie.
+                  private void uploadAvatar(final android.net.Uri uri) {
+                      new Thread(new Runnable() {
+                          public void run() {
+                              boolean ok = false;
+                              String reason = "";
+                              try {
+                                  InputStream in = getContentResolver().openInputStream(uri);
+                                  ByteArrayOutputStream bo = new ByteArrayOutputStream();
+                                  byte[] buf = new byte[8192];
+                                  int n;
+                                  while ((n = in.read(buf)) != -1) bo.write(buf, 0, n);
+                                  in.close();
+                                  byte[] data = bo.toByteArray();
+                                  if (data.length > 2 * 1024 * 1024) {
+                                      reason = "too big";
+                                  } else {
+                                      String boundary = "----dyo" + System.currentTimeMillis();
+                                      HttpURLConnection c = (HttpURLConnection) new URL(BASE + "avatar_upload.php").openConnection();
+                                      c.setConnectTimeout(20000);
+                                      c.setReadTimeout(20000);
+                                      c.setDoOutput(true);
+                                      c.setRequestMethod("POST");
+                                      c.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
+                                      String cookie = CookieManager.getInstance().getCookie(BASE + "account.php");
+                                      if (cookie != null) c.setRequestProperty("Cookie", cookie);
+                                      DataOutputStream os = new DataOutputStream(c.getOutputStream());
+                                      os.writeBytes("--" + boundary + "\r\n");
+                                      os.writeBytes("Content-Disposition: form-data; name=\"avatar\"; filename=\"photo.jpg\"\r\n");
+                                      os.writeBytes("Content-Type: application/octet-stream\r\n\r\n");
+                                      os.write(data);
+                                      os.writeBytes("\r\n--" + boundary + "--\r\n");
+                                      os.flush();
+                                      os.close();
+                                      String body = downloadStream(c.getInputStream());
+                                      ok = body.contains("\"ok\":true");
+                                      if (!ok) reason = body;
+                                      c.disconnect();
+                                  }
+                              } catch (Throwable t) {
+                                  reason = t.toString();
+                              }
+                              final boolean done = ok;
+                              final String why = reason;
+                              handler.post(new Runnable() {
+                                  public void run() {
+                                      if (done) {
+                                          Toast.makeText(AccountActivity.this, "OK", Toast.LENGTH_SHORT).show();
+                                          web.loadUrl(BASE + "account.php?msg=saved");
+                                      } else {
+                                          Toast.makeText(AccountActivity.this, "Photo failed: " + why, Toast.LENGTH_LONG).show();
+                                      }
+                                  }
+                              });
+                          }
+                      }).start();
                   }
 
                   @Override
