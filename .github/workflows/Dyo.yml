@@ -107,7 +107,7 @@ jobs:
           public class MainActivity extends Activity {
 
               static final String BASE = "https://dyo-market.gt.tc/";
-              static final String APPS_URL = BASE + "app1.json";
+              static final String APPS_URL = BASE + "app1.txt";
               static final String LOGIN_URL = BASE + "login.php";
               static final String[] LANG_CODES = {"ar", "en", "fr", "es", "de", "tr", "ru", "pt", "id", "it"};
               static final String[] LANG_NAMES = {"العربية", "English", "Français", "Español", "Deutsch",
@@ -774,7 +774,7 @@ jobs:
 
               private void onCatalogText(String raw) {
                   String t = (raw == null) ? "" : raw.replace("\uFEFF", "").trim();
-                  if (t.startsWith("{") || t.startsWith("[")) {
+                  if (t.length() > 0 && !t.startsWith("<")) {
                       try {
                           ArrayList<AppItem> result = JsonApps.parse(t);
                           progress.setVisibility(View.GONE);
@@ -867,9 +867,98 @@ jobs:
                       Toast.makeText(this, s("no_link"), Toast.LENGTH_SHORT).show();
                       return;
                   }
-                  final String label = actionLabel(a);
-                  final File staged = new File(Settings.stagingDir(this),
-                          a.packageName + "-" + a.versionCode + ".apk");
+                  showPermissionsThenInstall(this, a, handler, btn, new Runnable() {
+                      public void run() {
+                          btn.setEnabled(true);
+                          btn.setText(actionLabel(a));
+                          if (adapter != null) adapter.notifyDataSetChanged();
+                      }
+                  });
+              }
+
+              // Screen BEFORE download: icon, name, developer and download size. "Install" starts the download.
+              static void showPermissionsThenInstall(final Activity act, final AppItem a, final Handler h,
+                                                     final Button btn, final Runnable onFinished) {
+                  LinearLayout box = new LinearLayout(act);
+                  box.setOrientation(LinearLayout.VERTICAL);
+                  box.setBackgroundColor(0xFFFFFFFF);
+                  box.setPadding(dp(act, 20), dp(act, 20), dp(act, 20), dp(act, 8));
+
+                  LinearLayout top = new LinearLayout(act);
+                  top.setOrientation(LinearLayout.HORIZONTAL);
+                  top.setGravity(Gravity.CENTER_VERTICAL);
+                  ImageView icon = new ImageView(act);
+                  icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                  icon.setImageResource(android.R.drawable.sym_def_app_icon);
+                  top.addView(icon, new LinearLayout.LayoutParams(dp(64), dp(64)));
+                  loadImage(icon, a.iconUrl, h);
+                  LinearLayout col = new LinearLayout(act);
+                  col.setOrientation(LinearLayout.VERTICAL);
+                  col.setPadding(dp(14), 0, 0, 0);
+                  col.addView(plainText(act, a.name, 18, 0xFF222222, true));
+                  col.addView(plainText(act, a.developer.length() > 0 ? a.developer : "-", 13, GREEN_C, false));
+                  top.addView(col, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+                  box.addView(top);
+
+                  final TextView size = plainText(act, s("download_size") + ": ...", 14, 0xFF555555, false);
+                  size.setPadding(0, dp(act, 14), 0, 0);
+                  box.addView(size);
+
+                  ScrollView sv = new ScrollView(act);
+                  sv.setBackgroundColor(0xFFFFFFFF);
+                  sv.addView(box);
+
+                  final AlertDialog dialog = new AlertDialog.Builder(act)
+                          .setView(sv)
+                          .setPositiveButton(s("install"), null)
+                          .setNegativeButton(s("cancel"), new android.content.DialogInterface.OnClickListener() {
+                              public void onClick(android.content.DialogInterface d, int w) {
+                                  if (onFinished != null) onFinished.run();
+                              }
+                          })
+                          .setOnCancelListener(new android.content.DialogInterface.OnCancelListener() {
+                              public void onCancel(android.content.DialogInterface d) {
+                                  if (onFinished != null) onFinished.run();
+                              }
+                          })
+                          .create();
+                  dialog.show();
+                  dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener(
+                          new View.OnClickListener() {
+                              public void onClick(View v) {
+                                  dialog.dismiss();
+                                  startDownload(act, a, h, btn, onFinished);
+                              }
+                          });
+
+                  // download size (HTTP HEAD) shown in the screen
+                  new Thread(new Runnable() {
+                      public void run() {
+                          long bytes = -1;
+                          try {
+                              HttpURLConnection c = (HttpURLConnection) new URL(a.apkUrl).openConnection();
+                              c.setRequestMethod("HEAD");
+                              c.setConnectTimeout(10000);
+                              c.setReadTimeout(10000);
+                              bytes = c.getContentLength();
+                              c.disconnect();
+                          } catch (Throwable t) {
+                              bytes = -1;
+                          }
+                          final String text = (bytes > 0) ? formatSize(bytes) : "-";
+                          h.post(new Runnable() {
+                              public void run() {
+                                  size.setText(s("download_size") + ": " + text);
+                              }
+                          });
+                      }
+                  }).start();
+              }
+
+              static void startDownload(final Activity act, final AppItem a, final Handler h,
+                                        final Button btn, final Runnable onFinished) {
+                  final String label = btn.getText().toString();
+                  final File staged = new File(Settings.stagingDir(act), a.packageName + "-" + a.versionCode + ".apk");
                   btn.setEnabled(false);
                   btn.setText("0%");
                   DownloadManager.enqueue(a.apkUrl, staged, new DownloadManager.Listener() {
@@ -878,14 +967,24 @@ jobs:
                       }
                       public void onDone(File file) {
                           btn.setText(s("installing"));
-                          finishInstall(file, a, btn);
+                          installDownloaded(act, file, a, h, onFinished);
                       }
                       public void onError(String message) {
                           btn.setEnabled(true);
                           btn.setText(label);
-                          Toast.makeText(MainActivity.this, s("failed") + ": " + message, Toast.LENGTH_LONG).show();
+                          Toast.makeText(act, s("failed") + ": " + message, Toast.LENGTH_LONG).show();
                       }
-                  }, handler);
+                  }, h);
+              }
+
+              static TextView plainText(Context c, String text, int size, int color, boolean bold) {
+                  TextView t = new TextView(c);
+                  t.setText(text);
+                  t.setTextSize(size);
+                  t.setTextColor(color);
+                  if (bold) t.setTypeface(null, Typeface.BOLD);
+                  t.setPadding(0, dp(c, 3), 0, dp(c, 3));
+                  return t;
               }
 
               private void finishInstall(final File staged, final AppItem a, final Button btn) {
@@ -1276,30 +1375,12 @@ jobs:
                           Toast.makeText(this, s("no_link"), Toast.LENGTH_SHORT).show();
                           return;
                       }
-                      final String label = primary.getText().toString();
-                      final File staged = new File(Settings.stagingDir(this),
-                              app.packageName + "-" + app.versionCode + ".apk");
-                      primary.setEnabled(false);
-                      primary.setText("0%");
-                      DownloadManager.enqueue(app.apkUrl, staged, new DownloadManager.Listener() {
-                          public void onProgress(int percent) {
-                              primary.setText(percent + "%");
-                          }
-                          public void onDone(File file) {
-                              primary.setText(s("install"));
-                              confirmInstall(AppDetailActivity.this, file, app, handler, new Runnable() {
-                                  public void run() {
-                                      primary.setEnabled(true);
-                                      refreshButtons();
-                                  }
-                              });
-                          }
-                          public void onError(String message) {
+                      showPermissionsThenInstall(this, app, handler, primary, new Runnable() {
+                          public void run() {
                               primary.setEnabled(true);
-                              primary.setText(label);
-                              Toast.makeText(AppDetailActivity.this, s("failed") + ": " + message, Toast.LENGTH_LONG).show();
+                              refreshButtons();
                           }
-                      }, handler);
+                      });
                   }
 
                   private void confirmUninstall() {
@@ -1999,61 +2080,52 @@ jobs:
                   protected void onActivityResult(int requestCode, int resultCode, Intent data) {
                       super.onActivityResult(requestCode, resultCode, data);
                       if (requestCode == REQ_PHOTO && resultCode == RESULT_OK && data != null && data.getData() != null) {
-                          uploadAvatar(data.getData());
+                          sendPhoto(data.getData());
                       }
                   }
 
-                  // Sends the chosen picture to avatar_upload.php using the signed-in session cookie.
-                  private void uploadAvatar(final android.net.Uri uri) {
+                  // Shrinks the picture, then hands it to the page, which uploads it with the session cookie.
+                  private void sendPhoto(final android.net.Uri uri) {
                       new Thread(new Runnable() {
                           public void run() {
-                              boolean ok = false;
-                              String reason = "";
+                              String b64 = null;
+                              String why = "";
                               try {
                                   InputStream in = getContentResolver().openInputStream(uri);
-                                  ByteArrayOutputStream bo = new ByteArrayOutputStream();
-                                  byte[] buf = new byte[8192];
-                                  int n;
-                                  while ((n = in.read(buf)) != -1) bo.write(buf, 0, n);
+                                  BitmapFactory.Options probe = new BitmapFactory.Options();
+                                  probe.inJustDecodeBounds = true;
+                                  BitmapFactory.decodeStream(in, null, probe);
                                   in.close();
-                                  byte[] data = bo.toByteArray();
-                                  if (data.length > 2 * 1024 * 1024) {
-                                      reason = "too big";
+                                  int sample = 1;
+                                  int biggest = Math.max(probe.outWidth, probe.outHeight);
+                                  while (biggest / sample > 1024) sample *= 2;
+                                  BitmapFactory.Options opts = new BitmapFactory.Options();
+                                  opts.inSampleSize = sample;
+                                  in = getContentResolver().openInputStream(uri);
+                                  Bitmap bmp = BitmapFactory.decodeStream(in, null, opts);
+                                  in.close();
+                                  if (bmp == null) {
+                                      why = "not an image";
                                   } else {
-                                      String boundary = "----dyo" + System.currentTimeMillis();
-                                      HttpURLConnection c = (HttpURLConnection) new URL(BASE + "avatar_upload.php").openConnection();
-                                      c.setConnectTimeout(20000);
-                                      c.setReadTimeout(20000);
-                                      c.setDoOutput(true);
-                                      c.setRequestMethod("POST");
-                                      c.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
-                                      String cookie = CookieManager.getInstance().getCookie(BASE + "account.php");
-                                      if (cookie != null) c.setRequestProperty("Cookie", cookie);
-                                      DataOutputStream os = new DataOutputStream(c.getOutputStream());
-                                      os.writeBytes("--" + boundary + "\r\n");
-                                      os.writeBytes("Content-Disposition: form-data; name=\"avatar\"; filename=\"photo.jpg\"\r\n");
-                                      os.writeBytes("Content-Type: application/octet-stream\r\n\r\n");
-                                      os.write(data);
-                                      os.writeBytes("\r\n--" + boundary + "--\r\n");
-                                      os.flush();
-                                      os.close();
-                                      String body = downloadStream(c.getInputStream());
-                                      ok = body.contains("\"ok\":true");
-                                      if (!ok) reason = body;
-                                      c.disconnect();
+                                      int w = bmp.getWidth(), h = bmp.getHeight();
+                                      float f = Math.min(1f, 512f / Math.max(w, h));
+                                      Bitmap small = Bitmap.createScaledBitmap(bmp,
+                                              Math.max(1, (int) (w * f)), Math.max(1, (int) (h * f)), true);
+                                      ByteArrayOutputStream bo = new ByteArrayOutputStream();
+                                      small.compress(Bitmap.CompressFormat.JPEG, 85, bo);
+                                      b64 = android.util.Base64.encodeToString(bo.toByteArray(), android.util.Base64.NO_WRAP);
                                   }
                               } catch (Throwable t) {
-                                  reason = t.toString();
+                                  why = t.toString();
                               }
-                              final boolean done = ok;
-                              final String why = reason;
+                              final String data = b64;
+                              final String err = why;
                               handler.post(new Runnable() {
                                   public void run() {
-                                      if (done) {
-                                          Toast.makeText(AccountActivity.this, "OK", Toast.LENGTH_SHORT).show();
-                                          web.loadUrl(BASE + "account.php?msg=saved");
+                                      if (data != null) {
+                                          web.loadUrl("javascript:dyoUploadPhoto('" + data + "')");
                                       } else {
-                                          Toast.makeText(AccountActivity.this, "Photo failed: " + why, Toast.LENGTH_LONG).show();
+                                          Toast.makeText(AccountActivity.this, "Photo failed: " + err, Toast.LENGTH_LONG).show();
                                       }
                                   }
                               });
@@ -2360,12 +2432,15 @@ jobs:
                   String developer = "";
                   String details = "";
                   ArrayList<String> screenshots = new ArrayList<String>();
+                  ArrayList<String> permissions = new ArrayList<String>();
               }
 
               static class JsonApps {
+                  // Accepts the simple text list (app1.txt) or the older JSON list.
                   static ArrayList<AppItem> parse(String text) throws Exception {
-                      ArrayList<AppItem> out = new ArrayList<AppItem>();
                       String t = text.trim();
+                      if (!t.startsWith("{") && !t.startsWith("[")) return parseText(t);
+                      ArrayList<AppItem> out = new ArrayList<AppItem>();
                       JSONArray arr;
                       if (t.startsWith("{")) {
                           arr = new JSONObject(t).optJSONArray("apps");
@@ -2393,6 +2468,44 @@ jobs:
                                   String u = shots.optString(k, "");
                                   if (u.length() > 0) a.screenshots.add(u);
                               }
+                          }
+                          JSONArray perms = o.optJSONArray("permissions");
+                          if (perms != null) {
+                              for (int k = 0; k < perms.length(); k++) a.permissions.add(perms.optString(k, ""));
+                          }
+                          out.add(a);
+                      }
+                      return out;
+                  }
+
+                  // One app per line, 7 fields:
+                  // name|package|version|versionCode|category|developer|description
+                  // Icon, APK and screenshots are found by package name on the server:
+                  //   icons/<package>.png   apks/<package>-<version>.apk   screens/<package>-1.png, -2.png
+                  static ArrayList<AppItem> parseText(String text) {
+                      ArrayList<AppItem> out = new ArrayList<AppItem>();
+                      for (String line : text.split("\n")) {
+                          String l = line.trim();
+                          if (l.length() == 0 || l.startsWith("#")) continue;
+                          String[] f = l.split("\\|", -1);
+                          if (f.length < 4 || f[1].trim().length() == 0) continue;
+                          AppItem a = new AppItem();
+                          a.name = f[0].trim();
+                          a.packageName = f[1].trim();
+                          a.version = f[2].trim();
+                          try {
+                              a.versionCode = Integer.parseInt(f[3].trim());
+                          } catch (Exception e) {
+                              a.versionCode = 0;
+                          }
+                          a.category = f.length > 4 ? f[4].trim().toLowerCase() : "apps";
+                          a.developer = f.length > 5 ? f[5].trim() : "";
+                          a.description = f.length > 6 ? f[6].trim() : "";
+                          a.details = a.description;
+                          a.iconUrl = BASE + "icons/" + a.packageName + ".png";
+                          a.apkUrl = BASE + "apks/" + a.packageName + "-" + a.version + ".apk";
+                          for (int n = 1; n <= 3; n++) {
+                              a.screenshots.add(BASE + "screens/" + a.packageName + "-" + n + ".png");
                           }
                           out.add(a);
                       }
@@ -2426,74 +2539,15 @@ jobs:
           }
           JAVA
 
-          cat > build/template.json << 'JSON'
-          {
-            "apps": [
-              {
-                "name": "dyo market",
-                "package": "com.iBlast.dyomarket",
-                "version": "__VNAME__",
-                "versionCode": 7,
-                "minSdk": __MINSDK__,
-                "abi": "__ABI__",
-                "category": "apps",
-                "developer": "dyo market",
-                "description": "The dyo market app store",
-                "details": "dyo market is a simple app store: browse apps and games, sign in to manage your account, and keep track of your installed apps and updates.",
-                "icon": "https://dyo-market.gt.tc/icons/dyo.png",
-                "screenshots": [
-                  "https://dyo-market.gt.tc/screens/dyo1.png",
-                  "https://dyo-market.gt.tc/screens/dyo2.png"
-                ],
-                "apk": "https://dyo-market.gt.tc/apks/dyo-market-__VNAME__-__ABI__.apk"
-              },
-              {
-                "name": "Cars: Fast as Lightning",
-                "package": "com.example.cars",
-                "version": "1.0",
-                "versionCode": 1,
-                "category": "games",
-                "developer": "Example Studio",
-                "description": "Racing game",
-                "details": "Race fast cars through colourful tracks and unlock new cars.",
-                "icon": "https://dyo-market.gt.tc/icons/cars.png",
-                "screenshots": [
-                  "https://dyo-market.gt.tc/screens/cars1.png",
-                  "https://dyo-market.gt.tc/screens/cars2.png"
-                ],
-                "apk": "https://dyo-market.gt.tc/apks/cars.apk"
-              },
-              {
-                "name": "Terra Battle",
-                "package": "com.example.terra",
-                "version": "2.0",
-                "versionCode": 2,
-                "category": "games",
-                "developer": "Example Games",
-                "description": "Strategy RPG",
-                "details": "A strategy RPG with turn-based battles and a large world to explore.",
-                "icon": "https://dyo-market.gt.tc/icons/terra.png",
-                "screenshots": [
-                  "https://dyo-market.gt.tc/screens/terra1.png"
-                ],
-                "apk": "https://dyo-market.gt.tc/apks/terra.apk"
-              },
-              {
-                "name": "Sample Tool",
-                "package": "com.example.tool",
-                "version": "1.0",
-                "versionCode": 1,
-                "category": "apps",
-                "developer": "Example Tools",
-                "description": "Useful utility app",
-                "details": "A small utility app that helps with everyday tasks.",
-                "icon": "https://dyo-market.gt.tc/icons/tool.png",
-                "screenshots": [],
-                "apk": "https://dyo-market.gt.tc/apks/tool.apk"
-              }
-            ]
-          }
-          JSON
+          cat > build/template.txt << 'TXT'
+          # dyo market app list - one app per line
+          # name|package|version|versionCode|category|developer|description
+          # category: apps or games
+          dyo market|com.iBlast.dyomarket|__VNAME__|7|apps|dyo market|The dyo market app store
+          Cars: Fast as Lightning|com.example.cars|1.0|1|games|Example Studio|Racing game
+          Terra Battle|com.example.terra|2.0|2|games|Example Games|Strategy RPG
+          Sample Tool|com.example.tool|1.0|1|apps|Example Tools|Useful utility app
+          TXT
 
           base64 -d > build/logo.png << 'LOGO'
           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
@@ -2569,7 +2623,7 @@ jobs:
           </resources>
           STRINGS
 
-            sed "s|app1.json|app$N.json|" build/MainActivity.java > $W/src/MainActivity.java
+            sed "s|app1.txt|app$N.txt|" build/MainActivity.java > $W/src/MainActivity.java
 
             "$BT/aapt" package -f -m -J $W/gen -S $W/res -M $W/AndroidManifest.xml -I "$JAR"
 
@@ -2586,11 +2640,11 @@ jobs:
             "$BT/apksigner" sign --ks keys/dyo.jks --ks-key-alias dyo \
               --ks-pass env:KEY_PASSWORD --key-pass env:KEY_PASSWORD \
               --v1-signing-enabled true --v2-signing-enabled false \
-              --out out/dyo-market-$VNAME-$ABI.apk $W/aligned.apk
-            "$BT/apksigner" verify --verbose out/dyo-market-$VNAME-$ABI.apk
+              --out out/com.iBlast.dyomarket-$VNAME.apk $W/aligned.apk
+            "$BT/apksigner" verify --verbose out/com.iBlast.dyomarket-$VNAME.apk
 
-            sed -e "s/__VNAME__/$VNAME/g" -e "s/__ABI__/$ABI/g" -e "s/__MINSDK__/$MINSDK/g" \
-              build/template.json > out/app$N.json
+            sed -e "s/__VNAME__/$VNAME/g" -e "s/__ABI__/$ABI/g" \
+              build/template.txt > out/app$N.txt
           done <<VARIANTS
           1 1.0.0 1 arm5
           2 1.1.0 5 arm6
