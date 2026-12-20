@@ -945,6 +945,19 @@ jobs:
                           } catch (Throwable t) {
                               bytes = -1;
                           }
+                          if (bytes <= 0) {
+                              // some servers do not answer HEAD: read the size from a normal GET instead
+                              try {
+                                  HttpURLConnection g = (HttpURLConnection) new URL(a.apkUrl).openConnection();
+                                  g.setConnectTimeout(10000);
+                                  g.setReadTimeout(10000);
+                                  bytes = g.getContentLength();
+                                  g.getInputStream().close();
+                                  g.disconnect();
+                              } catch (Throwable t) {
+                                  bytes = -1;
+                              }
+                          }
                           final String text = (bytes > 0) ? formatSize(bytes) : "-";
                           h.post(new Runnable() {
                               public void run() {
