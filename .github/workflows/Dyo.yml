@@ -110,8 +110,9 @@ jobs:
               // (1.0 -> 4, 2.0 -> 10, 3.0 -> 13, 4.0 -> 15).
               static final int MAX_SDK = 15;
 
+              static final String BUILD_ID = "__BUILD__";
               static final String BASE = "https://dyo-market.gt.tc/";
-              static final String APPS_URL = BASE + "app1.txt";
+              static final String APPS_URL = BASE + "catalog.php";
               static final String LOGIN_URL = BASE + "login.php";
               static final String[] LANG_CODES = {"ar", "en", "fr", "es", "de", "tr", "ru", "pt", "id", "it"};
               static final String[] LANG_NAMES = {"العربية", "English", "Français", "Español", "Deutsch",
@@ -322,6 +323,11 @@ jobs:
                           "Ripeti la configurazione iniziale");
                   T("setup_section", "الإعداد", "SETUP", "CONFIGURATION", "CONFIGURACIÓN", "EINRICHTUNG", "KURULUM", "НАСТРОЙКА",
                           "CONFIGURAÇÃO", "PENGATURAN", "CONFIGURAZIONE");
+                  T("network_error", "خطأ في الشبكة", "Network error", "Erreur réseau", "Error de red", "Netzwerkfehler", "Ağ hatası", "Ошибка сети", "Erro de rede", "Kesalahan jaringan", "Errore di rete");
+                  T("retry", "إعادة المحاولة", "Retry", "Réessayer", "Reintentar", "Erneut versuchen", "Yeniden dene", "Повторить", "Tentar novamente", "Coba lagi", "Riprova");
+                  T("developer_panel", "لوحة المطور", "Developer panel", "Panneau développeur", "Panel de desarrollador", "Entwickler-Panel", "Geliştirici paneli", "Панель разработчика", "Painel do desenvolvedor", "Panel pengembang", "Pannello sviluppatore");
+                  T("developer_account", "حساب المطور", "DEVELOPER ACCOUNT", "COMPTE DÉVELOPPEUR", "CUENTA DE DESARROLLADOR", "ENTWICKLERKONTO", "GELİŞTİRİCİ HESABI", "АККАУНТ РАЗРАБОТЧИКА", "CONTA DE DESENVOLVEDOR", "AKUN PENGEMBANG", "ACCOUNT SVILUPPATORE");
+                  T("become_dev", "تحويل الحساب لمطور", "Switch account to developer", "Passer le compte en développeur", "Cambiar la cuenta a desarrollador", "Konto auf Entwickler umstellen", "Hesabı geliştiriciye çevir", "Сделать аккаунт разработчика", "Mudar conta para desenvolvedor", "Ubah akun menjadi pengembang", "Passa l'account a sviluppatore");
                   T("choose_language", "اختر اللغة", "Choose language", "Choisissez la langue", "Elige el idioma",
                           "Sprache wählen", "Dil seçin", "Выберите язык", "Escolha o idioma", "Pilih bahasa", "Scegli la lingua");
                   T("choose_folder", "اختر مكان التحميل", "Choose download location", "Choisir l'emplacement",
@@ -708,6 +714,14 @@ jobs:
                       public void onClick(View v) {
                           toggleDrawer(false);
                           startActivity(new Intent(MainActivity.this, SettingsActivity.class));
+                      }
+                  }));
+                  drawer.addView(menuItem(s("developer_panel"), new View.OnClickListener() {
+                      public void onClick(View v) {
+                          toggleDrawer(false);
+                          Intent i = new Intent(MainActivity.this, AccountActivity.class);
+                          i.putExtra("page", "console");
+                          startActivity(i);
                       }
                   }));
                   drawer.addView(menuItem(s("manage_account"), new View.OnClickListener() {
@@ -1580,6 +1594,17 @@ jobs:
                           }
                       }));
 
+                      // DEVELOPER: switch the account to a developer account from here
+                      list.addView(header(s("developer_account")));
+                      list.addView(row(s("become_dev"), Settings.user.length() > 0 ? s("developer_account") : s("not_signed_in"),
+                              new View.OnClickListener() {
+                          public void onClick(View v) {
+                              Intent i = new Intent(SettingsActivity.this, AccountActivity.class);
+                              i.putExtra("page", "developer");
+                              startActivity(i);
+                          }
+                      }));
+
                       // STORAGE
                       list.addView(header(s("storage")));
                       list.addView(row(s("dl_folder"), Settings.downloadDir(this), new View.OnClickListener() {
@@ -1611,7 +1636,7 @@ jobs:
 
                       // ABOUT
                       list.addView(header(s("about")));
-                      list.addView(row(s("build_version"), versionText(this), null));
+                      list.addView(row(s("build_version"), versionText(this) + "  ·  build " + BUILD_ID, null));
 
                       setContentView(root);
                   }
@@ -1966,7 +1991,48 @@ jobs:
 
               public static class AccountActivity extends Activity {
                   private WebView web;
+                  private LinearLayout errorBox;
+                  private String currentUrl = "";
                   private static final int REQ_PHOTO = 77;
+
+                  // Loads a page; hides the native error panel.
+                  void load(String url) {
+                      currentUrl = url;
+                      if (errorBox != null) errorBox.setVisibility(View.GONE);
+                      if (web != null) {
+                          web.setVisibility(View.VISIBLE);
+                          web.loadUrl(url);
+                      }
+                  }
+
+                  LinearLayout buildErrorBox() {
+                      LinearLayout box = new LinearLayout(this);
+                      box.setOrientation(LinearLayout.VERTICAL);
+                      box.setGravity(Gravity.CENTER);
+                      box.setPadding(dp(this, 24), dp(this, 24), dp(this, 24), dp(this, 24));
+                      box.setVisibility(View.GONE);
+                      TextView t = new TextView(this);
+                      t.setText(s("network_error"));
+                      t.setTextSize(20);
+                      t.setTextColor(0xFF222222);
+                      t.setTypeface(null, Typeface.BOLD);
+                      t.setGravity(Gravity.CENTER);
+                      box.addView(t);
+                      Button retry = new Button(this);
+                      retry.setText(s("retry"));
+                      retry.setTextColor(0xFFFFFFFF);
+                      retry.setBackgroundColor(GREEN_C);
+                      retry.setOnClickListener(new View.OnClickListener() {
+                          public void onClick(View v) {
+                              load(currentUrl.length() > 0 ? currentUrl : BASE + "login.php");
+                          }
+                      });
+                      LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(
+                              LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                      rp.setMargins(0, dp(this, 20), 0, 0);
+                      box.addView(retry, rp);
+                      return box;
+                  }
                   private boolean required = false;
                   private boolean pushedInstalled = false;
                   private final Handler handler = new Handler(Looper.getMainLooper());
@@ -2053,7 +2119,14 @@ jobs:
                           CookieManager.getInstance().setAcceptCookie(true);
                           web.addJavascriptInterface(new Bridge(), "Android");
                           web.setWebViewClient(new WebViewClient() {
+                              public void onReceivedError(WebView v, int code, String desc, String failing) {
+                                  // any load failure: show our own "Network error" screen with Retry
+                                  web.setVisibility(View.GONE);
+                                  errorBox.setVisibility(View.VISIBLE);
+                              }
+
                               public void onPageFinished(WebView v, String url) {
+                                  if (errorBox != null && errorBox.getVisibility() == View.VISIBLE) return;
                                   if (url.contains("login.php") || url.contains("register.php")
                                           || url.contains("logout.php") || url.contains("delete_account")) {
                                       if (Settings.user.length() > 0) {
@@ -2088,17 +2161,24 @@ jobs:
                           });
                           root.addView(web, new LinearLayout.LayoutParams(
                                   LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+                          errorBox = buildErrorBox();
+                          root.addView(errorBox, new LinearLayout.LayoutParams(
+                                  LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
                           setContentView(root);
 
                           String page = getIntent().getStringExtra("page");
                           if ("logout".equals(page)) {
-                              web.loadUrl(BASE + "logout.php");
+                              load(BASE + "logout.php");
                           } else if ("account".equals(page) && Settings.user.length() > 0) {
-                              web.loadUrl(BASE + "account.php");
+                              load(BASE + "account.php");
+                          } else if ("console".equals(page)) {
+                              load(BASE + "console.php");
+                          } else if ("developer".equals(page)) {
+                              load(BASE + "developer.php");
                           } else if ("login".equals(page)) {
-                              web.loadUrl(BASE + "login.php");
+                              load(BASE + "login.php");
                           } else {
-                              web.loadUrl(BASE + "register.php");
+                              load(BASE + "register.php");
                           }
                       } catch (Throwable t) {
                           TextView tv = new TextView(this);
@@ -2673,7 +2753,7 @@ jobs:
           </resources>
           STRINGS
 
-            sed -e "s|app1.txt|app$N.txt|" -e "s|static final int MAX_SDK = [0-9]*;|static final int MAX_SDK = $MAXSDK;|" build/MainActivity.java > $W/src/MainActivity.java
+            sed -e "s|app1.txt|app$N.txt|" -e "s|static final int MAX_SDK = [0-9]*;|static final int MAX_SDK = $MAXSDK;|" -e "s|__BUILD__|$(date -u +%Y%m%d-%H%M)|" build/MainActivity.java > $W/src/MainActivity.java
             grep -q "MAX_SDK = $MAXSDK;" $W/src/MainActivity.java
 
             "$BT/aapt" package -f -m -J $W/gen -S $W/res -M $W/AndroidManifest.xml -I "$JAR"
