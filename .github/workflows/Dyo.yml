@@ -377,30 +377,9 @@ jobs:
               protected void onCreate(Bundle savedInstanceState) {
                   super.onCreate(savedInstanceState);
                   System.setProperty("http.keepAlive", "false");
-                  // Refuse to run on Android versions newer than this APK was built for.
-                  int device = 0;
-                  try {
-                      device = Integer.parseInt(android.os.Build.VERSION.SDK);
-                  } catch (Throwable t) {
-                      device = 0;
-                  }
-                  if (device > MAX_SDK) {
-                      TextView msg = new TextView(this);
-                      msg.setText("dyo market: this version does not support Android " + android.os.Build.VERSION.RELEASE
-                              + ". Please use the version for your Android.");
-                      msg.setTextSize(18);
-                      msg.setPadding(40, 60, 40, 60);
-                      setContentView(msg);
-                      return;
-                  }
                   Settings.init(this);
                   if (!Settings.setupDone) {
-                      startActivity(new Intent(this, SetupActivity.class));
-                      finish();
-                      return;
-                  }
-                  if (Settings.user.length() == 0) {
-                      goRequiredLogin();
+                      openSetup(0);
                       return;
                   }
                   try {
@@ -411,11 +390,11 @@ jobs:
                   }
               }
 
-              // Registration / sign-in is required: the store cannot be used without an account.
-              void goRequiredLogin() {
-                  Intent i = new Intent(this, AccountActivity.class);
-                  i.putExtra("page", "register");
-                  i.putExtra("required", true);
+              // Setup is mandatory: welcome -> register -> done -> download location. No skipping.
+              void openSetup(int step) {
+                  Intent i = new Intent(this, SetupActivity.class);
+                  i.putExtra("start_step", step);
+                  i.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_NEW_TASK);
                   startActivity(i);
                   finish();
               }
@@ -423,8 +402,8 @@ jobs:
               @Override
               protected void onResume() {
                   super.onResume();
-                  if (Settings.user.length() == 0) {
-                      goRequiredLogin();
+                  if (!Settings.setupDone) {
+                      openSetup(0);
                       return;
                   }
                   Installer.cleanupPending(this);
@@ -1779,6 +1758,7 @@ jobs:
                   @Override
                   protected void onCreate(Bundle savedInstanceState) {
                       super.onCreate(savedInstanceState);
+                      step = getIntent().getIntExtra("start_step", 0);
                       try {
                           LinearLayout root = new LinearLayout(this);
                           root.setOrientation(LinearLayout.VERTICAL);
@@ -1852,7 +1832,7 @@ jobs:
                       box.removeAllViews();
                       header.setText(s("app_name"));
                       backBtn.setText(s("back"));
-                      backBtn.setVisibility(step == 0 || step == 2 ? View.GONE : View.VISIBLE);
+                      backBtn.setVisibility(View.GONE);
                       if (step == 0) nextBtn.setText(s("next"));
                       else if (step == 1) nextBtn.setText(s("sign_in"));
                       else if (step == 2) nextBtn.setText(s("next"));
@@ -2724,7 +2704,7 @@ jobs:
               package="com.iBlast.dyomarket"
               android:versionCode="7"
               android:versionName="$VNAME">
-              <uses-sdk android:minSdkVersion="$MINSDK" android:targetSdkVersion="$MINSDK" android:maxSdkVersion="$MAXSDK" />
+              <uses-sdk android:minSdkVersion="$MINSDK" android:targetSdkVersion="$MINSDK" />
               <uses-permission android:name="android.permission.INTERNET" />
               <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
               <application
