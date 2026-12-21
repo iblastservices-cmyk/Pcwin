@@ -385,9 +385,65 @@ jobs:
                   try {
                       buildUi();
                       loadApps();
+                      checkNotices();
                   } catch (Throwable t) {
                       showError(t);
                   }
+              }
+
+              // ---------- Notices from notices.txt (id|times|message) ----------
+              // Each notice is shown to this device "times" times, then it stops.
+              private void checkNotices() {
+                  new Thread(new Runnable() {
+                      public void run() {
+                          final ArrayList<String[]> due = new ArrayList<String[]>();
+                          try {
+                              String text = downloadText(BASE + "notices.txt");
+                              SharedPreferences p = Settings.prefs(MainActivity.this);
+                              for (String line : text.split("\n")) {
+                                  String l = line.trim();
+                                  if (l.length() == 0 || l.startsWith("#")) continue;
+                                  String[] f = l.split("\\|", 3);
+                                  if (f.length < 3) continue;
+                                  int times;
+                                  try {
+                                      times = Integer.parseInt(f[1].trim());
+                                  } catch (Exception e) {
+                                      continue;
+                                  }
+                                  String key = "notice_" + f[0].trim();
+                                  int shown = p.getInt(key, 0);
+                                  if (shown < times) due.add(new String[]{key, f[2].trim(), String.valueOf(shown + 1)});
+                              }
+                          } catch (Throwable t) {
+                              return; // no notices (or offline): nothing to show
+                          }
+                          handler.post(new Runnable() {
+                              public void run() { showNotice(due, 0); }
+                          });
+                      }
+                  }).start();
+              }
+
+              private void showNotice(final ArrayList<String[]> due, final int index) {
+                  if (index >= due.size() || isFinishing()) return;
+                  String[] n = due.get(index);
+                  // remember that it was shown, so the count goes up even if the dialog is closed
+                  Settings.prefs(this).edit().putInt(n[0], Integer.parseInt(n[2])).commit();
+                  new AlertDialog.Builder(this)
+                          .setTitle("dyo market")
+                          .setMessage(n[1])
+                          .setPositiveButton(s("ok"), new android.content.DialogInterface.OnClickListener() {
+                              public void onClick(android.content.DialogInterface d, int w) {
+                                  showNotice(due, index + 1);
+                              }
+                          })
+                          .setOnCancelListener(new android.content.DialogInterface.OnCancelListener() {
+                              public void onCancel(android.content.DialogInterface d) {
+                                  showNotice(due, index + 1);
+                              }
+                          })
+                          .show();
               }
 
               // Setup is mandatory: welcome -> register -> done -> download location. No skipping.
@@ -2619,10 +2675,6 @@ jobs:
                           if (f.length > 9 && f[9].trim().length() > 0) {
                               for (String u : f[9].split(";")) {
                                   if (u.trim().length() > 0) a.screenshots.add(u.trim());
-                              }
-                          } else {
-                              for (int n = 1; n <= 3; n++) {
-                                  a.screenshots.add(BASE + "screens/" + a.packageName + "-" + n + ".png");
                               }
                           }
                           out.add(a);
