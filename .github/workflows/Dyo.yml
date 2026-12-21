@@ -2612,10 +2612,18 @@ jobs:
                           a.developer = f.length > 5 ? f[5].trim() : "";
                           a.description = f.length > 6 ? f[6].trim() : "";
                           a.details = a.description;
-                          a.iconUrl = BASE + "icons/" + a.packageName + ".png";
-                          a.apkUrl = BASE + "apks/" + a.packageName + "-" + a.version + ".apk";
-                          for (int n = 1; n <= 3; n++) {
-                              a.screenshots.add(BASE + "screens/" + a.packageName + "-" + n + ".png");
+                          // APK and icon links come from the list (published folder); default paths if absent
+                          a.apkUrl = f.length > 7 && f[7].trim().length() > 0 ? f[7].trim() : BASE + "apks/" + a.packageName + "-" + a.version + ".apk";
+                          a.iconUrl = f.length > 8 && f[8].trim().length() > 0 ? f[8].trim() : BASE + "icons/" + a.packageName + ".png";
+                          // screenshots: links separated by ; (field 10). Without links, default names are tried.
+                          if (f.length > 9 && f[9].trim().length() > 0) {
+                              for (String u : f[9].split(";")) {
+                                  if (u.trim().length() > 0) a.screenshots.add(u.trim());
+                              }
+                          } else {
+                              for (int n = 1; n <= 3; n++) {
+                                  a.screenshots.add(BASE + "screens/" + a.packageName + "-" + n + ".png");
+                              }
                           }
                           out.add(a);
                       }
@@ -2733,7 +2741,7 @@ jobs:
           </resources>
           STRINGS
 
-            sed -e "s|app1.txt|app$N.txt|" -e "s|static final int MAX_SDK = [0-9]*;|static final int MAX_SDK = $MAXSDK;|" -e "s|__BUILD__|$(date -u +%Y%m%d-%H%M)|" build/MainActivity.java > $W/src/MainActivity.java
+            sed -e "s|app1.txt|app$N.txt|" -e "s|static final int MAX_SDK = [0-9]*;|static final int MAX_SDK = $MAXSDK;|" -e "s|APPS_URL = BASE + \"catalog.php\"|APPS_URL = BASE + \"app$N.txt\"|" -e "s|__BUILD__|$(date -u +%Y%m%d-%H%M)|" build/MainActivity.java > $W/src/MainActivity.java
             grep -q "MAX_SDK = $MAXSDK;" $W/src/MainActivity.java
 
             "$BT/aapt" package -f -m -J $W/gen -S $W/res -M $W/AndroidManifest.xml -I "$JAR"
