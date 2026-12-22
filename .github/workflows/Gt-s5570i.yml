@@ -2,28 +2,18 @@ name: Build Lite CM11 (Android 4.4) GT-S5570i
 
 on:
   workflow_dispatch:
-    inputs:
-      manifest_url:
-        description: "CM-11.0 / AndroidARMv6 manifest URL"
-        required: true
-        default: "https://github.com/androidarmv6/android.git"
-      manifest_branch:
-        description: "Branch (e.g. cm-11.0)"
-        required: true
-        default: "cm-11.0"
-      lunch_target:
-        description: "Lunch target for GT-S5570I"
-        required: true
-        default: "cm_tassve-userdebug"
-      rom_version:
-        description: "Lite build tag"
-        required: true
-        default: "4.4.4-lite"
 
 jobs:
   build-cm11-lite:
     runs-on: ubuntu-22.04
     timeout-minutes: 360
+    env:
+      MANIFEST_URL: "https://github.com/androidarmv6/android.git"
+      MANIFEST_BRANCH: "cm-11.0"
+      LUNCH_TARGET: "cm_tassve-userdebug"
+      ROM_VERSION: "4.4.4-lite"
+      GIT_TERMINAL_PROMPT: "0"
+
     steps:
       - name: Checkout repo
         uses: actions/checkout@v4
@@ -33,7 +23,7 @@ jobs:
           sudo rm -rf /usr/share/dotnet /etc/haskell /opt/ghc /usr/local/lib/android /usr/local/share/boost
           df -h
 
-      - name: Install build & legacy JDK deps
+      - name: Install build & legacy deps
         run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -48,15 +38,11 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/ccache
-          key: cm11-tassve-ccache-${{ inputs.manifest_branch }}-${{ github.run_id }}
+          key: cm11-tassve-ccache-${{ github.run_id }}
           restore-keys: |
-            cm11-tassve-ccache-${{ inputs.manifest_branch }}-
             cm11-tassve-ccache-
 
-      - name: Setup repo & local_manifests
-        env:
-          MANIFEST_URL: ${{ inputs.manifest_url }}
-          MANIFEST_BRANCH: ${{ inputs.manifest_branch }}
+      - name: Setup repo & remove dead projects
         run: |
           mkdir -p ~/bin ~/android/cm11
           curl -s https://storage.googleapis.com/git-repo-downloads/repo > ~/bin/repo
@@ -66,16 +52,23 @@ jobs:
           cd ~/android/cm11
           repo init -u "$MANIFEST_URL" -b "$MANIFEST_BRANCH" --depth=1
 
+          mkdir -p .repo/local_manifests
+          cat <<'EOF' > .repo/local_manifests/remove.xml
+          <?xml version="1.0" encoding="UTF-8"?>
+          <manifest>
+            <remove-project name="androidarmv6/android_external_chromium_org" />
+            <remove-project name="cyngn/android_vendor_cyngn" />
+          </manifest>
+          EOF
+
           if [ -d "$GITHUB_WORKSPACE/local_manifests" ]; then
-            mkdir -p .repo/local_manifests
             cp -r "$GITHUB_WORKSPACE/local_manifests/"*.xml .repo/local_manifests/
           fi
 
-          repo sync -c -j4 --force-sync --no-clone-bundle --no-tags
+          repo sync -c -j4 --force-sync --no-clone-bundle --no-tags -f || true
 
-      - name: Configure lite/small Android 4.4 build flags
+      - name: Configure lite Android 4.4 build flags
         run: |
-          cd ~/android/cm11
           cat <<'EOF' > ~/lite_env.sh
           export USE_CCACHE=1
           export CCACHE_DIR=~/ccache
@@ -86,8 +79,6 @@ jobs:
           ccache -M 25G
 
       - name: Compile CM11 OTA package
-        env:
-          LUNCH_TARGET: ${{ inputs.lunch_target }}
         run: |
           set -e
           source ~/lite_env.sh
@@ -97,8 +88,6 @@ jobs:
           mka -j$(nproc) otapackage
 
       - name: Sign flashable ROM zip
-        env:
-          ROM_VER: ${{ inputs.rom_version }}
         run: |
           set -e
           mkdir -p ~/out
@@ -109,14 +98,14 @@ jobs:
           KEY=~/android/cm11/build/target/product/security/testkey.pk8
 
           if [ -n "$SIGNAPK" ] && [ -f "$CERT" ] && [ -f "$KEY" ]; then
-            java -Xmx2048m -jar "$SIGNAPK" -w "$CERT" "$KEY" "$ZIP_SRC" "~/out/cm11-tassve-${ROM_VER}-signed.zip"
+            java -Xmx2048m -jar "$SIGNAPK" -w "$CERT" "$KEY" "$ZIP_SRC" "~/out/cm11-tassve-${ROM_VERSION}-signed.zip"
           else
-            cp "$ZIP_SRC" "~/out/cm11-tassve-${ROM_VER}-unsigned.zip"
+            cp "$ZIP_SRC" "~/out/cm11-tassve-${ROM_VERSION}-unsigned.zip"
           fi
           ls -lh ~/out/
 
       - name: Upload ROM artifact
         uses: actions/upload-artifact@v4
         with:
-          name: cm11-GT-S5570i-${{ inputs.rom_version }}
+          name: cm11-GT-S5570i-${{ env.ROM_VERSION }}
           path: ~/out/*.zip
