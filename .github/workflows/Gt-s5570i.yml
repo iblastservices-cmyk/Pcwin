@@ -1,14 +1,14 @@
-name: Build Real CM11 GT-S5570i (Dyanogenmod)
+name: Build DM11 Dyanogenmod GT-S5570i
 
 on:
   workflow_dispatch:
 
 concurrency:
-  group: cm11-tassve-${{ github.ref }}
+  group: dm11-tassve-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  build-cm11-tassve:
+  build-dm11-tassve:
     runs-on: ubuntu-22.04
     timeout-minutes: 360
     env:
@@ -16,7 +16,7 @@ jobs:
       MANIFEST_BRANCH: "cm-11.0"
       LUNCH_TARGET: "cm_tassve-userdebug"
       ROM_DATE: "20261222"
-      ROM_VERSION: "DM-20261222-tassve"
+      ROM_VERSION: "DM11-20261222-tassve"
       GIT_TERMINAL_PROMPT: "0"
       USE_CCACHE: "1"
       CCACHE_DIR: "/home/runner/ccache"
@@ -48,22 +48,22 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /home/runner/ccache
-          key: cm11-tassve-ccache-${{ env.MANIFEST_BRANCH }}-${{ github.run_id }}
+          key: dm11-tassve-ccache-${{ env.MANIFEST_BRANCH }}-${{ github.run_id }}
           restore-keys: |
-            cm11-tassve-ccache-${{ env.MANIFEST_BRANCH }}-
-            cm11-tassve-ccache-
+            dm11-tassve-ccache-${{ env.MANIFEST_BRANCH }}-
+            dm11-tassve-ccache-
 
       - name: Install repo tool
         run: |
-          mkdir -p /home/runner/bin /home/runner/android/cm11
+          mkdir -p /home/runner/bin /home/runner/android/dm11
           curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo -o /home/runner/bin/repo
           chmod a+rx /home/runner/bin/repo
           echo "/home/runner/bin" >> "$GITHUB_PATH"
 
-      - name: Init & sync CM11 source tree
+      - name: Init & sync DM11 source tree
         run: |
           set -e
-          cd /home/runner/android/cm11
+          cd /home/runner/android/dm11
           repo init -u "$MANIFEST_URL" -b "$MANIFEST_BRANCH" --depth=1
 
           mkdir -p .repo/local_manifests
@@ -81,24 +81,24 @@ jobs:
 
           repo sync -c -j4 --force-sync --no-clone-bundle --no-tags -f
 
-      - name: Verify tassve device tree before lunch
+      - name: Verify tassve device tree (cm.mk or dm.mk)
         run: |
           set -e
-          cd /home/runner/android/cm11
+          cd /home/runner/android/dm11
           ls -la device/ || true
-          if ! ls device/*/tassve/cm.mk >/dev/null 2>&1; then
-            echo "ERROR: Missing device/*/tassve/cm.mk. Add device/samsung/tassve via local_manifests/*.xml."
+          if ! ls device/*/tassve/cm.mk device/*/tassve/dm.mk >/dev/null 2>&1; then
+            echo "ERROR: Missing cm.mk or dm.mk under device/*/tassve/. Add device tree via local_manifests/*.xml."
             exit 1
           fi
 
-      - name: Apply Dyanogenmod build properties
+      - name: Apply DM11 Dyanogenmod properties
         run: |
           set -e
-          cd /home/runner/android/cm11
+          cd /home/runner/android/dm11
           mkdir -p vendor/cm/config
-          cat <<EOF > vendor/cm/config/dyanogenmod_dm.mk
+          cat <<EOF > vendor/cm/config/dm11_dyanogenmod.mk
           PRODUCT_PROPERTY_OVERRIDES += \\
-            ro.dyanogenmod.codename=DM \\
+            ro.dyanogenmod.codename=DM11 \\
             ro.dyanogenmod.version=${ROM_VERSION} \\
             ro.dyanogenmod.build.date=${ROM_DATE}
           EOF
@@ -106,7 +106,7 @@ jobs:
       - name: Configure ccache & build OTA package
         run: |
           set -e
-          cd /home/runner/android/cm11
+          cd /home/runner/android/dm11
           ccache -M "$CCACHE_MAXSIZE"
           ccache -z
           set +u
@@ -116,29 +116,29 @@ jobs:
           mka -j"$(nproc)" otapackage
           ccache -s || true
 
-      - name: Sign & collect flashable ROM
+      - name: Sign & collect flashable DM11 ROM
         run: |
           set -e
           mkdir -p /home/runner/out
-          ZIP_SRC=$(find /home/runner/android/cm11/out/target/product -type f \( -name "*tassve*ota*.zip" -o -name "*5570*ota*.zip" -o -name "cm-11*.zip" \) | head -n 1)
+          ZIP_SRC=$(find /home/runner/android/dm11/out/target/product -type f \( -name "*tassve*ota*.zip" -o -name "*5570*ota*.zip" -o -name "*dm11*.zip" -o -name "cm-11*.zip" \) | head -n 1)
           test -n "$ZIP_SRC"
 
-          SIGNAPK=$(find /home/runner/android/cm11/out/host -type f -name "signapk.jar" | head -n 1 || true)
-          CERT="/home/runner/android/cm11/build/target/product/security/testkey.x509.pem"
-          KEY="/home/runner/android/cm11/build/target/product/security/testkey.pk8"
+          SIGNAPK=$(find /home/runner/android/dm11/out/host -type f -name "signapk.jar" | head -n 1 || true)
+          CERT="/home/runner/android/dm11/build/target/product/security/testkey.x509.pem"
+          KEY="/home/runner/android/dm11/build/target/product/security/testkey.pk8"
 
           if [ -n "$SIGNAPK" ] && [ -f "$CERT" ] && [ -f "$KEY" ]; then
-            java -Xmx2048m -jar "$SIGNAPK" -w "$CERT" "$KEY" "$ZIP_SRC" "/home/runner/out/Dyanogenmod-${ROM_VERSION}-signed.zip"
+            java -Xmx2048m -jar "$SIGNAPK" -w "$CERT" "$KEY" "$ZIP_SRC" "/home/runner/out/${ROM_VERSION}-signed.zip"
           else
-            cp "$ZIP_SRC" "/home/runner/out/Dyanogenmod-${ROM_VERSION}-unsigned.zip"
+            cp "$ZIP_SRC" "/home/runner/out/${ROM_VERSION}-unsigned.zip"
           fi
 
-          find /home/runner/android/cm11/out/target/product -maxdepth 2 -type f \( -name "boot.img" -o -name "recovery.img" \) -exec cp -f {} /home/runner/out/ \;
+          find /home/runner/android/dm11/out/target/product -maxdepth 2 -type f \( -name "boot.img" -o -name "recovery.img" \) -exec cp -f {} /home/runner/out/ \;
           ls -lh /home/runner/out/
 
-      - name: Upload ROM artifact
+      - name: Upload DM11 artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Dyanogenmod-GT-S5570i-${{ env.ROM_DATE }}
+          name: DM11-GT-S5570i-${{ env.ROM_DATE }}
           path: /home/runner/out/*
           if-no-files-found: error
