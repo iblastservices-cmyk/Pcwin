@@ -1,10 +1,14 @@
-name: Build Dyanogenmod DM (2026-12-22) GT-S5570i
+name: Build Real CM11 GT-S5570i (Dyanogenmod)
 
 on:
   workflow_dispatch:
 
+concurrency:
+  group: cm11-tassve-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  build-dm-cm11:
+  build-cm11-tassve:
     runs-on: ubuntu-22.04
     timeout-minutes: 360
     env:
@@ -12,45 +16,54 @@ jobs:
       MANIFEST_BRANCH: "cm-11.0"
       LUNCH_TARGET: "cm_tassve-userdebug"
       ROM_DATE: "20261222"
-      ROM_VERSION: "DM-20261222-lite"
+      ROM_VERSION: "DM-20261222-tassve"
       GIT_TERMINAL_PROMPT: "0"
+      USE_CCACHE: "1"
+      CCACHE_DIR: "/home/runner/ccache"
+      CCACHE_MAXSIZE: "25G"
 
     steps:
-      - name: Checkout repo
+      - name: Checkout workflow repo
         uses: actions/checkout@v4
 
-      - name: Clean runner disk space
+      - name: Free disk space on runner
         run: |
-          sudo rm -rf /usr/share/dotnet /etc/haskell /opt/ghc /usr/local/lib/android /usr/local/share/boost
+          sudo rm -rf /usr/share/dotnet /etc/haskell /opt/ghc /usr/local/lib/android /usr/local/share/boost /imagegeneration
           df -h
 
-      - name: Install build & legacy deps
+      - name: Install legacy build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
-            git-core gnupg flex bison gperf build-essential zip curl \
+          sudo apt-get install -y --no-install-recommends \
+            git-core gnupg flex bison gperf build-essential zip curl ca-certificates \
             zlib1g-dev gcc-multilib g++-multilib libc6-dev-i386 \
             lib32ncurses5-dev x11proto-core-dev libx11-dev lib32z1-dev \
             libgl1-mesa-dev libxml2-utils xsltproc unzip fontconfig \
-            openjdk-8-jdk python2.7 python3 ccache squashfs-tools
+            openjdk-8-jdk python2.7 python3 ccache squashfs-tools schedtool pngcrush optipng
           sudo ln -sf /usr/bin/python2.7 /usr/bin/python
+          python --version
+          java -version
 
       - name: Restore ccache
         uses: actions/cache@v4
         with:
-          path: ~/ccache
-          key: dm-cm11-tassve-${{ env.ROM_DATE }}-${{ github.run_id }}
+          path: /home/runner/ccache
+          key: cm11-tassve-ccache-${{ env.MANIFEST_BRANCH }}-${{ github.run_id }}
           restore-keys: |
-            dm-cm11-tassve-
+            cm11-tassve-ccache-${{ env.MANIFEST_BRANCH }}-
+            cm11-tassve-ccache-
 
-      - name: Setup repo, local_manifests & remove dead projects
+      - name: Install repo tool
         run: |
-          mkdir -p ~/bin ~/android/cm11
-          curl -s https://storage.googleapis.com/git-repo-downloads/repo > ~/bin/repo
-          chmod a+rx ~/bin/repo
-          export PATH=~/bin:$PATH
+          mkdir -p /home/runner/bin /home/runner/android/cm11
+          curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo -o /home/runner/bin/repo
+          chmod a+rx /home/runner/bin/repo
+          echo "/home/runner/bin" >> "$GITHUB_PATH"
 
-          cd ~/android/cm11
+      - name: Init & sync CM11 source tree
+        run: |
+          set -e
+          cd /home/runner/android/cm11
           repo init -u "$MANIFEST_URL" -b "$MANIFEST_BRANCH" --depth=1
 
           mkdir -p .repo/local_manifests
@@ -63,78 +76,69 @@ jobs:
           EOF
 
           if [ -d "$GITHUB_WORKSPACE/local_manifests" ]; then
-            cp -r "$GITHUB_WORKSPACE/local_manifests/"*.xml .repo/local_manifests/
+            cp -f "$GITHUB_WORKSPACE/local_manifests/"*.xml .repo/local_manifests/ 2>/dev/null || true
           fi
 
-          repo sync -c -j4 --force-sync --no-clone-bundle --no-tags -f || true
+          repo sync -c -j4 --force-sync --no-clone-bundle --no-tags -f
 
-      - name: Verify device tree (tassve) & inject DM extras
+      - name: Verify tassve device tree before lunch
         run: |
           set -e
-          cd ~/android/cm11
-
-          if [ -d "$GITHUB_WORKSPACE/dyanogenmod_extras/device_tassve" ]; then
-            mkdir -p device/samsung/tassve
-            cp -r "$GITHUB_WORKSPACE/dyanogenmod_extras/device_tassve/"* device/samsung/tassve/
-          fi
-
+          cd /home/runner/android/cm11
+          ls -la device/ || true
           if ! ls device/*/tassve/cm.mk >/dev/null 2>&1; then
-            echo "ERROR: Missing device/*/tassve/cm.mk!"
-            echo "Add your device tree in local_manifests/tassve.xml or dyanogenmod_extras/device_tassve."
+            echo "ERROR: Missing device/*/tassve/cm.mk. Add device/samsung/tassve via local_manifests/*.xml."
             exit 1
           fi
 
-          if [ -d "$GITHUB_WORKSPACE/dyanogenmod_extras/overlay" ]; then
-            cp -r "$GITHUB_WORKSPACE/dyanogenmod_extras/overlay/"* .
-          fi
-
-          mkdir -p vendor/cm/config
-          cat <<EOF > ~/dm_build_id.mk
-          PRODUCT_PROPERTY_OVERRIDES += \
-            ro.dyanogenmod.codename=DM \
-            ro.dyanogenmod.build.date=${ROM_DATE} \
-            ro.dyanogenmod.version=${ROM_VERSION}
-          EOF
-
-      - name: Configure lite Android 4.4 DM flags
-        run: |
-          cat <<'EOF' > ~/lite_env.sh
-          export USE_CCACHE=1
-          export CCACHE_DIR=~/ccache
-          export CCACHE_EXEC=$(which ccache)
-          export WITH_DEXPREOPT=true
-          export CM_BUILDTYPE=DM
-          EOF
-          ccache -M 25G
-
-      - name: Compile DM CM11 OTA package
+      - name: Apply Dyanogenmod build properties
         run: |
           set -e
-          source ~/lite_env.sh
-          cd ~/android/cm11
+          cd /home/runner/android/cm11
+          mkdir -p vendor/cm/config
+          cat <<EOF > vendor/cm/config/dyanogenmod_dm.mk
+          PRODUCT_PROPERTY_OVERRIDES += \\
+            ro.dyanogenmod.codename=DM \\
+            ro.dyanogenmod.version=${ROM_VERSION} \\
+            ro.dyanogenmod.build.date=${ROM_DATE}
+          EOF
+
+      - name: Configure ccache & build OTA package
+        run: |
+          set -e
+          cd /home/runner/android/cm11
+          ccache -M "$CCACHE_MAXSIZE"
+          ccache -z
+          set +u
           source build/envsetup.sh
           lunch "$LUNCH_TARGET"
-          mka -j$(nproc) otapackage
+          set -u
+          mka -j"$(nproc)" otapackage
+          ccache -s || true
 
-      - name: Sign flashable DM ROM zip
+      - name: Sign & collect flashable ROM
         run: |
           set -e
-          mkdir -p ~/out
-          ZIP_SRC=$(find ~/android/cm11/out/target/product -name "*tassve*ota*.zip" -o -name "*5570*ota*.zip" -o -name "cm-11*.zip" | head -n 1)
+          mkdir -p /home/runner/out
+          ZIP_SRC=$(find /home/runner/android/cm11/out/target/product -type f \( -name "*tassve*ota*.zip" -o -name "*5570*ota*.zip" -o -name "cm-11*.zip" \) | head -n 1)
           test -n "$ZIP_SRC"
-          SIGNAPK=$(find ~/android/cm11/out/host -name "signapk.jar" | head -n 1)
-          CERT=~/android/cm11/build/target/product/security/testkey.x509.pem
-          KEY=~/android/cm11/build/target/product/security/testkey.pk8
+
+          SIGNAPK=$(find /home/runner/android/cm11/out/host -type f -name "signapk.jar" | head -n 1 || true)
+          CERT="/home/runner/android/cm11/build/target/product/security/testkey.x509.pem"
+          KEY="/home/runner/android/cm11/build/target/product/security/testkey.pk8"
 
           if [ -n "$SIGNAPK" ] && [ -f "$CERT" ] && [ -f "$KEY" ]; then
-            java -Xmx2048m -jar "$SIGNAPK" -w "$CERT" "$KEY" "$ZIP_SRC" "$HOME/out/Dyanogenmod-DM-tassve-${ROM_VERSION}-signed.zip"
+            java -Xmx2048m -jar "$SIGNAPK" -w "$CERT" "$KEY" "$ZIP_SRC" "/home/runner/out/Dyanogenmod-${ROM_VERSION}-signed.zip"
           else
-            cp "$ZIP_SRC" "$HOME/out/Dyanogenmod-DM-tassve-${ROM_VERSION}-unsigned.zip"
+            cp "$ZIP_SRC" "/home/runner/out/Dyanogenmod-${ROM_VERSION}-unsigned.zip"
           fi
-          ls -lh ~/out/
+
+          find /home/runner/android/cm11/out/target/product -maxdepth 2 -type f \( -name "boot.img" -o -name "recovery.img" \) -exec cp -f {} /home/runner/out/ \;
+          ls -lh /home/runner/out/
 
       - name: Upload ROM artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Dyanogenmod-DM-GT-S5570i-${{ env.ROM_VERSION }}
-          path: ~/out/*.zip
+          name: Dyanogenmod-GT-S5570i-${{ env.ROM_DATE }}
+          path: /home/runner/out/*
+          if-no-files-found: error
