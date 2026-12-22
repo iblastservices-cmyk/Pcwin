@@ -1,17 +1,18 @@
-name: Build Lite CM11 (Android 4.4) GT-S5570i
+name: Build Dyanogenmod DM (2026-12-22) GT-S5570i
 
 on:
   workflow_dispatch:
 
 jobs:
-  build-cm11-lite:
+  build-dm-cm11:
     runs-on: ubuntu-22.04
     timeout-minutes: 360
     env:
       MANIFEST_URL: "https://github.com/androidarmv6/android.git"
       MANIFEST_BRANCH: "cm-11.0"
       LUNCH_TARGET: "cm_tassve-userdebug"
-      ROM_VERSION: "4.4.4-lite"
+      ROM_DATE: "20261222"
+      ROM_VERSION: "DM-20261222-lite"
       GIT_TERMINAL_PROMPT: "0"
 
     steps:
@@ -38,11 +39,11 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/ccache
-          key: cm11-tassve-ccache-${{ github.run_id }}
+          key: dm-cm11-tassve-${{ env.ROM_DATE }}-${{ github.run_id }}
           restore-keys: |
-            cm11-tassve-ccache-
+            dm-cm11-tassve-
 
-      - name: Setup repo & remove dead projects
+      - name: Setup repo, local_manifests & remove dead projects
         run: |
           mkdir -p ~/bin ~/android/cm11
           curl -s https://storage.googleapis.com/git-repo-downloads/repo > ~/bin/repo
@@ -67,18 +68,46 @@ jobs:
 
           repo sync -c -j4 --force-sync --no-clone-bundle --no-tags -f || true
 
-      - name: Configure lite Android 4.4 build flags
+      - name: Verify device tree (tassve) & inject DM extras
+        run: |
+          set -e
+          cd ~/android/cm11
+
+          if [ -d "$GITHUB_WORKSPACE/dyanogenmod_extras/device_tassve" ]; then
+            mkdir -p device/samsung/tassve
+            cp -r "$GITHUB_WORKSPACE/dyanogenmod_extras/device_tassve/"* device/samsung/tassve/
+          fi
+
+          if ! ls device/*/tassve/cm.mk >/dev/null 2>&1; then
+            echo "ERROR: Missing device/*/tassve/cm.mk!"
+            echo "Add your device tree in local_manifests/tassve.xml or dyanogenmod_extras/device_tassve."
+            exit 1
+          fi
+
+          if [ -d "$GITHUB_WORKSPACE/dyanogenmod_extras/overlay" ]; then
+            cp -r "$GITHUB_WORKSPACE/dyanogenmod_extras/overlay/"* .
+          fi
+
+          mkdir -p vendor/cm/config
+          cat <<EOF > ~/dm_build_id.mk
+          PRODUCT_PROPERTY_OVERRIDES += \
+            ro.dyanogenmod.codename=DM \
+            ro.dyanogenmod.build.date=${ROM_DATE} \
+            ro.dyanogenmod.version=${ROM_VERSION}
+          EOF
+
+      - name: Configure lite Android 4.4 DM flags
         run: |
           cat <<'EOF' > ~/lite_env.sh
           export USE_CCACHE=1
           export CCACHE_DIR=~/ccache
           export CCACHE_EXEC=$(which ccache)
           export WITH_DEXPREOPT=true
-          export CM_BUILDTYPE=LITE
+          export CM_BUILDTYPE=DM
           EOF
           ccache -M 25G
 
-      - name: Compile CM11 OTA package
+      - name: Compile DM CM11 OTA package
         run: |
           set -e
           source ~/lite_env.sh
@@ -87,7 +116,7 @@ jobs:
           lunch "$LUNCH_TARGET"
           mka -j$(nproc) otapackage
 
-      - name: Sign flashable ROM zip
+      - name: Sign flashable DM ROM zip
         run: |
           set -e
           mkdir -p ~/out
@@ -98,14 +127,14 @@ jobs:
           KEY=~/android/cm11/build/target/product/security/testkey.pk8
 
           if [ -n "$SIGNAPK" ] && [ -f "$CERT" ] && [ -f "$KEY" ]; then
-            java -Xmx2048m -jar "$SIGNAPK" -w "$CERT" "$KEY" "$ZIP_SRC" "~/out/cm11-tassve-${ROM_VERSION}-signed.zip"
+            java -Xmx2048m -jar "$SIGNAPK" -w "$CERT" "$KEY" "$ZIP_SRC" "$HOME/out/Dyanogenmod-DM-tassve-${ROM_VERSION}-signed.zip"
           else
-            cp "$ZIP_SRC" "~/out/cm11-tassve-${ROM_VERSION}-unsigned.zip"
+            cp "$ZIP_SRC" "$HOME/out/Dyanogenmod-DM-tassve-${ROM_VERSION}-unsigned.zip"
           fi
           ls -lh ~/out/
 
       - name: Upload ROM artifact
         uses: actions/upload-artifact@v4
         with:
-          name: cm11-GT-S5570i-${{ env.ROM_VERSION }}
+          name: Dyanogenmod-DM-GT-S5570i-${{ env.ROM_VERSION }}
           path: ~/out/*.zip
