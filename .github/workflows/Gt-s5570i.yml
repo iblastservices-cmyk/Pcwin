@@ -1,14 +1,14 @@
-name: Dyanogenmod DM Complete Build & Fixes
+name: Dyanogenmod DM Build
 
 on:
   workflow_dispatch:
 
 concurrency:
-  group: dm-complete-${{ github.ref }}
+  group: dm-build-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  complete-build:
+  build:
     runs-on: ubuntu-22.04
     timeout-minutes: 360
     env:
@@ -24,15 +24,13 @@ jobs:
       CCACHE_MAXSIZE: "25G"
 
     steps:
-      - name: Checkout workflow repository
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Free runner disk space & install dependencies
+      - name: Prepare environment and dependencies
         run: |
           set -euo pipefail
           sudo rm -rf /usr/share/dotnet /etc/haskell /opt/ghc /usr/local/lib/android /usr/local/share/boost /imagegeneration || true
-          df -h
-
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             git-core gnupg flex bison gperf build-essential zip curl ca-certificates \
@@ -46,110 +44,93 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /home/runner/ccache
-          key: dm-complete-ccache-${{ env.MANIFEST_BRANCH }}-${{ github.run_id }}
-          restore-keys: |
-            dm-complete-ccache-
+          key: dm-ccache-${{ env.MANIFEST_BRANCH }}-${{ github.run_id }}
+          restore-keys:
+            - dm-ccache-
 
-      - name: Generate red CyanogenMod/DM bootanimation (240x320)
+      - name: Generate red bootanimation
         run: |
           set -euo pipefail
           ANIM_DIR="$RUNNER_TEMP/anim"
           OUT_DIR="/home/runner/out"
-          SCRIPT_PATH="$RUNNER_TEMP/make_bootanim.py"
+          PY_FILE="$RUNNER_TEMP/make_bootanim.py"
           rm -rf "$ANIM_DIR"
           mkdir -p "$ANIM_DIR/part0" "$ANIM_DIR/part1" "$OUT_DIR"
 
           printf '240 320 24\np 1 0 part0\np 0 0 part1\n' > "$ANIM_DIR/desc.txt"
 
           ICON_FILE="$ANIM_DIR/icon_src.png"
-          ICON_SKIPPED="NO"
+          SKIP_ICON="NO"
           if ! curl -fsSL --max-time 25 -A "Mozilla/5.0" "$ICON_URL" -o "$ICON_FILE"; then
-            ICON_SKIPPED="YES"
+            SKIP_ICON="YES"
           fi
 
-          cat <<'PYEOF' > "$SCRIPT_PATH"
-import math, os, sys
-from PIL import Image, ImageDraw, ImageOps
+          printf '%s\n' \
+            'import math, os, sys' \
+            'from PIL import Image, ImageDraw, ImageOps' \
+            'anim_dir, icon_path = sys.argv[1], sys.argv[2]' \
+            'w, h, frames = 240, 320, 36' \
+            'base_icon = None' \
+            'if os.path.exists(icon_path) and os.path.getsize(icon_path) > 0:' \
+            '    try:' \
+            '        im = Image.open(icon_path).convert("RGBA")' \
+            '        gray = ImageOps.grayscale(im)' \
+            '        alpha = im.split()[3]' \
+            '        red_layer = Image.new("RGBA", gray.size, (235, 20, 20, 255))' \
+            '        tint = Image.composite(red_layer, Image.new("RGBA", gray.size, (0, 0, 0, 0)), alpha)' \
+            '        lum = gray.point(lambda p: min(255, int(p * 1.15)))' \
+            '        red_detail = Image.merge("RGBA", (lum, lum.point(lambda p: int(p * 0.12)), lum.point(lambda p: int(p * 0.12)), alpha))' \
+            '        base_icon = Image.alpha_composite(tint, red_detail).resize((84, 84), Image.Resampling.LANCZOS)' \
+            '    except Exception:' \
+            '        base_icon = None' \
+            'if base_icon is None:' \
+            '    base_icon = Image.new("RGBA", (84, 84), (0, 0, 0, 0))' \
+            '    d = ImageDraw.Draw(base_icon)' \
+            '    d.ellipse((6, 6, 78, 78), outline=(255, 35, 35, 255), width=6)' \
+            'cx, cy = 120, 118' \
+            'for i in range(frames):' \
+            '    img = Image.new("RGB", (w, h), (8, 0, 0))' \
+            '    canvas = img.convert("RGBA")' \
+            '    canvas.paste(base_icon, (cx - base_icon.width // 2, cy - base_icon.height // 2), base_icon)' \
+            '    overlay = Image.new("RGBA", (w, h), (0, 0, 0, 0))' \
+            '    draw = ImageDraw.Draw(overlay)' \
+            '    start_deg = (i * 360.0 / frames) % 360.0' \
+            '    end_deg = start_deg + 250.0' \
+            '    draw.arc((24, 152, 216, 232), start=start_deg, end=end_deg, fill=(255, 35, 35, 230), width=4)' \
+            '    rad = math.radians(end_deg)' \
+            '    rx = 120 + 96 * math.cos(rad)' \
+            '    ry = 192 + 40 * math.sin(rad)' \
+            '    tx, ty = -math.sin(rad), math.cos(rad)' \
+            '    norm = math.hypot(tx, ty) or 1.0' \
+            '    tx, ty = tx / norm, ty / norm' \
+            '    nx, ny = -ty, tx' \
+            '    poly = [(rx + tx * 9, ry + ty * 9), (rx - tx * 5 + nx * 6, ry - ty * 5 + ny * 6), (rx - tx * 5 - nx * 6, ry - ty * 5 - ny * 6)]' \
+            '    draw.polygon(poly, fill=(255, 90, 90, 255))' \
+            '    draw.text((76, 185), "cyanogenmod", fill=(255, 110, 110, 255))' \
+            '    draw.text((74, 248), "dyanogenmod", fill=(255, 40, 40, 255))' \
+            '    out_frame = Image.alpha_composite(canvas, overlay).convert("RGB")' \
+            '    name = f"frame_{i:02d}.png"' \
+            '    out_frame.save(os.path.join(anim_dir, "part0", name))' \
+            '    out_frame.save(os.path.join(anim_dir, "part1", name))' \
+            > "$PY_FILE"
 
-anim_dir, icon_path = sys.argv[1], sys.argv[2]
-w, h, frames = 240, 320, 36
-
-base_icon = None
-if os.path.exists(icon_path) and os.path.getsize(icon_path) > 0:
-    try:
-        im = Image.open(icon_path).convert("RGBA")
-        gray = ImageOps.grayscale(im)
-        alpha = im.split()[3]
-        red_layer = Image.new("RGBA", gray.size, (235, 20, 20, 255))
-        tint = Image.composite(red_layer, Image.new("RGBA", gray.size, (0, 0, 0, 0)), alpha)
-        lum = gray.point(lambda p: min(255, int(p * 1.15)))
-        red_detail = Image.merge(
-            "RGBA",
-            (lum, lum.point(lambda p: int(p * 0.12)), lum.point(lambda p: int(p * 0.12)), alpha),
-        )
-        base_icon = Image.alpha_composite(tint, red_detail).resize((84, 84), Image.Resampling.LANCZOS)
-    except Exception:
-        base_icon = None
-
-if base_icon is None:
-    base_icon = Image.new("RGBA", (84, 84), (0, 0, 0, 0))
-    d = ImageDraw.Draw(base_icon)
-    d.ellipse((6, 6, 78, 78), outline=(255, 35, 35, 255), width=6)
-
-cx, cy = 120, 118
-for i in range(frames):
-    img = Image.new("RGB", (w, h), (8, 0, 0))
-    canvas = img.convert("RGBA")
-    canvas.paste(base_icon, (cx - base_icon.width // 2, cy - base_icon.height // 2), base_icon)
-
-    overlay = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(overlay)
-
-    start_deg = (i * 360.0 / frames) % 360.0
-    end_deg = start_deg + 250.0
-    arrow_box = (24, 152, 216, 232)
-    draw.arc(arrow_box, start=start_deg, end=end_deg, fill=(255, 35, 35, 230), width=4)
-
-    rad = math.radians(end_deg)
-    rx = 120 + 96 * math.cos(rad)
-    ry = 192 + 40 * math.sin(rad)
-    tx, ty = -math.sin(rad), math.cos(rad)
-    norm = math.hypot(tx, ty) or 1.0
-    tx, ty = tx / norm, ty / norm
-    nx, ny = -ty, tx
-
-    p_tip = (rx + tx * 9, ry + ty * 9)
-    p_left = (rx - tx * 5 + nx * 6, ry - ty * 5 + ny * 6)
-    p_right = (rx - tx * 5 - nx * 6, ry - ty * 5 - ny * 6)
-    draw.polygon([p_tip, p_left, p_right], fill=(255, 90, 90, 255))
-
-    draw.text((76, 185), "cyanogenmod", fill=(255, 110, 110, 255))
-    draw.text((74, 248), "dyanogenmod", fill=(255, 40, 40, 255))
-
-    out_frame = Image.alpha_composite(canvas, overlay).convert("RGB")
-    name = f"frame_{i:02d}.png"
-    out_frame.save(os.path.join(anim_dir, "part0", name))
-    out_frame.save(os.path.join(anim_dir, "part1", name))
-PYEOF
-
-          python3 "$SCRIPT_PATH" "$ANIM_DIR" "$ICON_FILE"
+          python3 "$PY_FILE" "$ANIM_DIR" "$ICON_FILE"
           (cd "$ANIM_DIR" && zip -0 -r -q "$OUT_DIR/bootanimation.zip" desc.txt part0 part1)
           zip -T "$OUT_DIR/bootanimation.zip"
-          echo "SKIP_ICON_DOWNLOAD=$ICON_SKIPPED" >> "$OUT_DIR/skip_report.txt"
+          echo "SKIP_ICON_DOWNLOAD=${SKIP_ICON}" > "$OUT_DIR/skip_report.txt"
 
-      - name: Sync source, apply fixes, build & package DM
+      - name: Sync, build, patch build.prop, and package
         run: |
           set -euo pipefail
           SRC_ROOT="/home/runner/android/dm11"
           OUT_DIR="/home/runner/out"
-          PATCH_SCRIPT="$RUNNER_TEMP/patch_prop.py"
           REPORT="$OUT_DIR/skip_report.txt"
+          PY_PATCH="$RUNNER_TEMP/patch_prop.py"
           mkdir -p /home/runner/bin "$SRC_ROOT" "$OUT_DIR" "$CCACHE_DIR"
           touch "$REPORT"
 
           log_skip() {
-            local name="$1" val="$2" reason="$3"
-            echo "SKIP_${name}=${val} | reason=${reason}" | tee -a "$REPORT"
+            echo "SKIP_$1=$2 | reason=$3" | tee -a "$REPORT"
           }
 
           curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo -o /home/runner/bin/repo
@@ -160,23 +141,22 @@ PYEOF
           repo init -u "$MANIFEST_URL" -b "$MANIFEST_BRANCH" --depth=1
 
           mkdir -p .repo/local_manifests
-          cat <<'XMLEOF' > .repo/local_manifests/remove.xml
-<?xml version="1.0" encoding="UTF-8"?>
-<manifest>
-  <remove-project name="androidarmv6/android_external_chromium_org" />
-  <remove-project name="cyngn/android_vendor_cyngn" />
-</manifest>
-XMLEOF
+          printf '%s\n' \
+            '<?xml version="1.0" encoding="UTF-8"?>' \
+            '<manifest>' \
+            '  <remove-project name="androidarmv6/android_external_chromium_org" />' \
+            '  <remove-project name="cyngn/android_vendor_cyngn" />' \
+            '</manifest>' > .repo/local_manifests/remove.xml
 
           if [ -d "$GITHUB_WORKSPACE/local_manifests" ]; then
             cp -f "$GITHUB_WORKSPACE/local_manifests/"*.xml .repo/local_manifests/ 2>/dev/null || true
             log_skip "LOCAL_MANIFESTS" "NO" "copied from workspace"
           else
-            log_skip "LOCAL_MANIFESTS" "YES" "no local_manifests directory in repo"
+            log_skip "LOCAL_MANIFESTS" "YES" "no local_manifests folder"
           fi
 
           if repo sync -c -j4 --force-sync --no-clone-bundle --no-tags -f; then
-            log_skip "REPO_SYNC_ERRORS" "NO" "synced cleanly"
+            log_skip "REPO_SYNC_ERRORS" "NO" "clean sync"
           else
             log_skip "REPO_SYNC_ERRORS" "YES" "partial sync tolerated"
           fi
@@ -184,13 +164,12 @@ XMLEOF
           HAS_TREE=0
           if ls device/*/tassve/cm.mk device/*/tassve/AndroidProducts.mk >/dev/null 2>&1; then
             HAS_TREE=1
-            log_skip "DEVICE_TREE_TASSVE" "NO" "device tree found"
+            log_skip "DEVICE_TREE_TASSVE" "NO" "found"
           else
-            log_skip "DEVICE_TREE_TASSVE" "YES" "missing device/*/tassve tree"
+            log_skip "DEVICE_TREE_TASSVE" "YES" "missing device/*/tassve"
           fi
 
           ccache -M "$CCACHE_MAXSIZE"
-          BUILT_ZIP=""
 
           if [ "$HAS_TREE" -eq 1 ] && [ -f build/envsetup.sh ]; then
             log_skip "FULL_BUILD" "NO" "running lunch and mka"
@@ -205,39 +184,34 @@ XMLEOF
             BUILT_ZIP=$(find "$OUT_PROD" -maxdepth 1 -type f \( -name "*ota*.zip" -o -name "cm-11*.zip" \) | head -n 1 || true)
 
             if [ -f "$PROP_FILE" ]; then
-              cat <<'PYEOF' > "$PATCH_SCRIPT"
-import sys
-path, dm_tag, rom_date = sys.argv[1], sys.argv[2], sys.argv[3]
-with open(path, "r", encoding="utf-8", errors="replace") as f:
-    lines = f.read().splitlines()
-out, seen = [], set()
-for line in lines:
-    if "=" in line and not line.lstrip().startswith("#"):
-        k, v = line.split("=", 1)
-        nk = k.replace("cyanogenmod", "dyanogenmod").replace(".cm.", ".dm.")
-        if nk in ("ro.cm.version", "ro.cm.display.version"):
-            nk = "ro.dm.version"
-        nv = v.replace("CyanogenMod", "Dyanogenmod").replace("cyanogenmod", "dyanogenmod").replace("cm-", "dm-")
-        if k in ("ro.modversion", "ro.cm.version", "ro.cm.display.version"):
-            nv = dm_tag
-        line = f"{nk}={nv}"
-        seen.add(nk)
-    out.append(line)
-for k, v in {
-    "ro.dm.version": dm_tag,
-    "ro.dm.display.version": dm_tag,
-    "ro.dm.build.date": rom_date,
-    "ro.modversion": dm_tag,
-}.items():
-    if k not in seen:
-        out.append(f"{k}={v}")
-with open(path, "w", encoding="utf-8") as f:
-    f.write("\n".join(out) + "\n")
-PYEOF
-              python3 "$PATCH_SCRIPT" "$PROP_FILE" "$DM_TAG" "$ROM_DATE"
-              log_skip "BUILD_PROP_PATCH" "NO" "patched build.prop"
+              printf '%s\n' \
+                'import sys' \
+                'path, dm_tag, rom_date = sys.argv[1], sys.argv[2], sys.argv[3]' \
+                'with open(path, "r", encoding="utf-8", errors="replace") as f:' \
+                '    lines = f.read().splitlines()' \
+                'out, seen = [], set()' \
+                'for line in lines:' \
+                '    if "=" in line and not line.lstrip().startswith("#"):' \
+                '        k, v = line.split("=", 1)' \
+                '        nk = k.replace("cyanogenmod", "dyanogenmod").replace(".cm.", ".dm.")' \
+                '        if nk in ("ro.cm.version", "ro.cm.display.version"):' \
+                '            nk = "ro.dm.version"' \
+                '        nv = v.replace("CyanogenMod", "Dyanogenmod").replace("cyanogenmod", "dyanogenmod").replace("cm-", "dm-")' \
+                '        if k in ("ro.modversion", "ro.cm.version", "ro.cm.display.version"):' \
+                '            nv = dm_tag' \
+                '        line = f"{nk}={nv}"' \
+                '        seen.add(nk)' \
+                '    out.append(line)' \
+                'for k, v in {"ro.dm.version": dm_tag, "ro.dm.display.version": dm_tag, "ro.dm.build.date": rom_date, "ro.modversion": dm_tag}.items():' \
+                '    if k not in seen:' \
+                '        out.append(f"{k}={v}")' \
+                'with open(path, "w", encoding="utf-8") as f:' \
+                '    f.write("\n".join(out) + "\n")' > "$PY_PATCH"
+
+              python3 "$PY_PATCH" "$PROP_FILE" "$DM_TAG" "$ROM_DATE"
+              log_skip "BUILD_PROP_PATCH" "NO" "patched"
             else
-              log_skip "BUILD_PROP_PATCH" "YES" "build.prop not generated"
+              log_skip "BUILD_PROP_PATCH" "YES" "build.prop missing"
             fi
 
             if [ -n "$BUILT_ZIP" ] && [ -f "$BUILT_ZIP" ]; then
@@ -257,52 +231,46 @@ PYEOF
 
               if [ -n "$SIGNAPK" ] && [ -f "$CERT" ] && [ -f "$KEY" ]; then
                 java -Xmx2048m -jar "$SIGNAPK" -w "$CERT" "$KEY" "$UNSIGNED_ZIP" "$OUT_DIR/Dyanogenmod-${DM_TAG}-signed.zip"
-                log_skip "SIGNING" "NO" "signed with testkey"
+                log_skip "SIGNING" "NO" "signed"
               else
                 cp -f "$UNSIGNED_ZIP" "$OUT_DIR/Dyanogenmod-${DM_TAG}-unsigned.zip"
                 log_skip "SIGNING" "YES" "signapk or testkey missing"
               fi
-              log_skip "REPACK" "NO" "repacked OTA zip"
+              log_skip "REPACK" "NO" "repacked"
             else
-              log_skip "REPACK" "YES" "no OTA zip produced"
+              log_skip "REPACK" "YES" "no OTA zip"
+              log_skip "SIGNING" "YES" "no OTA zip"
             fi
           else
             log_skip "FULL_BUILD" "YES" "missing device tree or build/envsetup.sh"
-            log_skip "BUILD_PROP_PATCH" "YES" "skipped with FULL_BUILD"
-            log_skip "REPACK" "YES" "skipped with FULL_BUILD"
-            log_skip "SIGNING" "YES" "skipped with FULL_BUILD"
+            log_skip "BUILD_PROP_PATCH" "YES" "skipped"
+            log_skip "REPACK" "YES" "skipped"
+            log_skip "SIGNING" "YES" "skipped"
           fi
 
           if ! ls "$OUT_DIR"/Dyanogenmod-*.zip >/dev/null 2>&1; then
-            log_skip "FALLBACK_PACKAGE" "NO" "created fallback package.zip"
+            log_skip "FALLBACK_PACKAGE" "NO" "created fallback package"
             STAGE_DIR="$RUNNER_TEMP/fallback_stage"
             rm -rf "$STAGE_DIR"
             mkdir -p "$STAGE_DIR/system/media" "$STAGE_DIR/system/etc"
             cp -f "$OUT_DIR/bootanimation.zip" "$STAGE_DIR/system/media/bootanimation.zip"
             cp -f "$REPORT" "$STAGE_DIR/system/etc/skip_report.txt"
-            cat <<EOF > "$STAGE_DIR/system/build.prop"
-ro.product.brand=Dyanogenmod
-ro.product.model=GT-S5570I
-ro.product.device=tassve
-ro.modversion=${DM_TAG}
-ro.dm.version=${DM_TAG}
-ro.dm.build.date=${ROM_DATE}
-EOF
+            printf 'ro.product.brand=Dyanogenmod\nro.product.model=GT-S5570I\nro.product.device=tassve\nro.modversion=%s\nro.dm.version=%s\nro.dm.build.date=%s\n' \
+              "$DM_TAG" "$DM_TAG" "$ROM_DATE" > "$STAGE_DIR/system/build.prop"
             FALLBACK_ZIP="$OUT_DIR/Dyanogenmod-${DM_TAG}-package.zip"
             (cd "$STAGE_DIR" && zip -r9 -q "$FALLBACK_ZIP" .)
             zip -T "$FALLBACK_ZIP"
           else
-            log_skip "FALLBACK_PACKAGE" "YES" "real build zip already exists"
+            log_skip "FALLBACK_PACKAGE" "YES" "real build zip exists"
           fi
 
           for z in "$OUT_DIR"/*.zip; do
             openssl dgst -sha256 "$z" | awk '{print $2}' > "$z.sha256"
           done
-          echo "=== SKIP REPORT ==="
           cat "$REPORT"
           ls -lh "$OUT_DIR"
 
-      - name: Upload all DM artifacts
+      - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
           name: Dyanogenmod-DM-${{ env.ROM_DATE }}
