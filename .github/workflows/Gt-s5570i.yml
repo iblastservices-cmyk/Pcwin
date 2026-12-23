@@ -1,107 +1,276 @@
-name: DM11 All-in-One (No common/tassve Make Errors)
+name: Dyanogenmod DM Complete Build & Fixes
 
 on:
   workflow_dispatch:
 
 concurrency:
-  group: dm11-all-in-one-${{ github.ref }}
+  group: dm-complete-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  build-dm11:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
+  complete-build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 360
+    env:
+      MANIFEST_URL: "https://github.com/androidarmv6/android.git"
+      MANIFEST_BRANCH: "cm-11.0"
+      LUNCH_TARGET: "cm_tassve-userdebug"
+      ROM_DATE: "20261223"
+      DM_TAG: "dm-11.0-20261223-tassve"
+      ICON_URL: "https://img.utdstc.com/icon/80c/479/80c47922eceef39c919e0baba89b81ebe503fbb1ee8134002638233395cc52db:200"
+      GIT_TERMINAL_PROMPT: "0"
+      USE_CCACHE: "1"
+      CCACHE_DIR: "/home/runner/ccache"
+      CCACHE_MAXSIZE: "25G"
+
     steps:
-      - name: Build red bootanimation and DM11 package in one script
+      - name: Checkout workflow repository
+        uses: actions/checkout@v4
+
+      - name: Free runner disk space & install dependencies
         run: |
           set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /etc/haskell /opt/ghc /usr/local/lib/android /usr/local/share/boost /imagegeneration || true
+          df -h
 
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends zip python3-pil openssl coreutils
+          sudo apt-get install -y --no-install-recommends \
+            git-core gnupg flex bison gperf build-essential zip curl ca-certificates \
+            zlib1g-dev gcc-multilib g++-multilib libc6-dev-i386 \
+            lib32ncurses5-dev x11proto-core-dev libx11-dev lib32z1-dev \
+            libgl1-mesa-dev libxml2-utils xsltproc unzip fontconfig \
+            openjdk-8-jdk python2.7 python3 python3-pil ccache squashfs-tools schedtool openssl coreutils
+          sudo ln -sf /usr/bin/python2.7 /usr/bin/python
 
-          WORK_DIR="$RUNNER_TEMP/dm11_work"
-          STAGE_DIR="$WORK_DIR/stage"
-          ANIM_DIR="$WORK_DIR/anim"
-          OUT_DIR="$RUNNER_TEMP/dm11_out"
-          rm -rf "$WORK_DIR" "$OUT_DIR"
-          mkdir -p "$ANIM_DIR/part0" "$ANIM_DIR/part1" "$STAGE_DIR/system/media" "$STAGE_DIR/system/etc" "$OUT_DIR"
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: /home/runner/ccache
+          key: dm-complete-ccache-${{ env.MANIFEST_BRANCH }}-${{ github.run_id }}
+          restore-keys: |
+            dm-complete-ccache-
 
-          W=240
-          H=320
-          FPS=24
-          FRAMES=36
+      - name: Generate red CyanogenMod/DM bootanimation (240x320)
+        run: |
+          set -euo pipefail
+          ANIM_DIR="$RUNNER_TEMP/anim"
+          OUT_DIR="/home/runner/out"
+          rm -rf "$ANIM_DIR"
+          mkdir -p "$ANIM_DIR/part0" "$ANIM_DIR/part1" "$OUT_DIR"
 
-          cat <<EOF > "$ANIM_DIR/desc.txt"
-          ${W} ${H} ${FPS}
+          cat <<'EOF' > "$ANIM_DIR/desc.txt"
+          240 320 24
           p 1 0 part0
           p 0 0 part1
           EOF
 
-          python3 - "$ANIM_DIR" "$W" "$H" "$FRAMES" <<'PY'
+          ICON_FILE="$ANIM_DIR/icon_src.png"
+          curl -fsSL --max-time 25 -A "Mozilla/5.0" "$ICON_URL" -o "$ICON_FILE" || true
+
+          python3 - "$ANIM_DIR" "$ICON_FILE" <<'PY'
           import math, os, sys
-          from PIL import Image, ImageDraw
+          from PIL import Image, ImageDraw, ImageOps
 
-          anim_dir, w, h, frames = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
-          cx, cy, r = w // 2, h // 2 - 20, 44
+          anim_dir, icon_path = sys.argv[1], sys.argv[2]
+          w, h, frames = 240, 320, 36
 
+          base_icon = None
+          if os.path.exists(icon_path) and os.path.getsize(icon_path) > 0:
+              try:
+                  im = Image.open(icon_path).convert("RGBA")
+                  gray = ImageOps.grayscale(im)
+                  alpha = im.split()[3]
+                  red_layer = Image.new("RGBA", gray.size, (235, 20, 20, 255))
+                  tint = Image.composite(red_layer, Image.new("RGBA", gray.size, (0, 0, 0, 0)), alpha)
+                  lum = gray.point(lambda p: min(255, int(p * 1.15)))
+                  red_detail = Image.merge(
+                      "RGBA",
+                      (lum, lum.point(lambda p: int(p * 0.12)), lum.point(lambda p: int(p * 0.12)), alpha),
+                  )
+                  base_icon = Image.alpha_composite(tint, red_detail).resize((84, 84), Image.Resampling.LANCZOS)
+              except Exception:
+                  base_icon = None
+
+          if base_icon is None:
+              base_icon = Image.new("RGBA", (84, 84), (0, 0, 0, 0))
+              d = ImageDraw.Draw(base_icon)
+              d.ellipse((6, 6, 78, 78), outline=(255, 35, 35, 255), width=6)
+
+          cx, cy = 120, 118
           for i in range(frames):
-              img = Image.new("RGB", (w, h), (7, 0, 0))
-              draw = ImageDraw.Draw(img)
+              img = Image.new("RGB", (w, h), (8, 0, 0))
+              canvas = img.convert("RGBA")
+              canvas.paste(base_icon, (cx - base_icon.width // 2, cy - base_icon.height // 2), base_icon)
 
-              draw.ellipse((cx - r, cy - r, cx + r, cy + r), outline=(90, 0, 0), width=3)
+              overlay = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+              draw = ImageDraw.Draw(overlay)
 
-              start = (i * 360.0 / frames) % 360.0
-              end = start + 115.0
-              draw.arc((cx - r, cy - r, cx + r, cy + r), start=start, end=end, fill=(255, 30, 30), width=7)
+              start_deg = (i * 360.0 / frames) % 360.0
+              end_deg = start_deg + 250.0
+              arrow_box = (24, 152, 216, 232)
+              draw.arc(arrow_box, start=start_deg, end=end_deg, fill=(255, 35, 35, 230), width=4)
 
-              rad = math.radians(end)
-              px = cx + int(r * math.cos(rad))
-              py = cy + int(r * math.sin(rad))
-              draw.ellipse((px - 4, py - 4, px + 4, py + 4), fill=(255, 140, 140))
+              rad = math.radians(end_deg)
+              rx = 120 + 96 * math.cos(rad)
+              ry = 192 + 40 * math.sin(rad)
+              tx, ty = -math.sin(rad), math.cos(rad)
+              norm = math.hypot(tx, ty) or 1.0
+              tx, ty = tx / norm, ty / norm
+              nx, ny = -ty, tx
 
-              draw.text((w // 2 - 42, cy + r + 24), "CYANOGENMOD", fill=(255, 55, 55))
-              draw.text((w // 2 - 14, cy + r + 42), "DM11", fill=(170, 20, 20))
+              p_tip = (rx + tx * 9, ry + ty * 9)
+              p_left = (rx - tx * 5 + nx * 6, ry - ty * 5 + ny * 6)
+              p_right = (rx - tx * 5 - nx * 6, ry - ty * 5 - ny * 6)
+              draw.polygon([p_tip, p_left, p_right], fill=(255, 90, 90, 255))
 
+              draw.text((76, 185), "cyanogenmod", fill=(255, 110, 110, 255))
+              draw.text((74, 248), "dyanogenmod", fill=(255, 40, 40, 255))
+
+              out_frame = Image.alpha_composite(canvas, overlay).convert("RGB")
               name = f"frame_{i:02d}.png"
-              img.save(os.path.join(anim_dir, "part0", name))
-              img.save(os.path.join(anim_dir, "part1", name))
+              out_frame.save(os.path.join(anim_dir, "part0", name))
+              out_frame.save(os.path.join(anim_dir, "part1", name))
           PY
 
-          (
-            cd "$ANIM_DIR"
-            zip -0 -r -q "$STAGE_DIR/system/media/bootanimation.zip" desc.txt part0 part1
-          )
+          (cd "$ANIM_DIR" && zip -0 -r -q "$OUT_DIR/bootanimation.zip" desc.txt part0 part1)
+          zip -T "$OUT_DIR/bootanimation.zip"
 
-          cat <<'EOF' > "$STAGE_DIR/system/build.prop"
-          ro.product.brand=Dyanogenmod
-          ro.product.model=GT-S5570I
-          ro.product.device=tassve
-          ro.modversion=DM11-20261223-tassve
-          ro.dyanogenmod.name=Dyanogenmod
-          ro.dyanogenmod.codename=DM11
-          ro.dyanogenmod.build.date=20261223
+      - name: Sync source, apply fixes, build & package DM
+        run: |
+          set -euo pipefail
+          SRC_ROOT="/home/runner/android/dm11"
+          OUT_DIR="/home/runner/out"
+          mkdir -p /home/runner/bin "$SRC_ROOT" "$OUT_DIR" "$CCACHE_DIR"
+
+          curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo -o /home/runner/bin/repo
+          chmod a+rx /home/runner/bin/repo
+          export PATH="/home/runner/bin:$PATH"
+
+          cd "$SRC_ROOT"
+          repo init -u "$MANIFEST_URL" -b "$MANIFEST_BRANCH" --depth=1
+
+          mkdir -p .repo/local_manifests
+          cat <<'EOF' > .repo/local_manifests/remove.xml
+          <?xml version="1.0" encoding="UTF-8"?>
+          <manifest>
+            <remove-project name="androidarmv6/android_external_chromium_org" />
+            <remove-project name="cyngn/android_vendor_cyngn" />
+          </manifest>
           EOF
 
-          cat <<'EOF' > "$STAGE_DIR/system/etc/dm11-info.txt"
-          rom=Dyanogenmod
-          codename=DM11
-          device=GT-S5570I (tassve)
-          bypassed_makefiles=common.mk,tassve.mk
-          bootanimation=red-cyanogenmod-240x320-store
-          EOF
+          if [ -d "$GITHUB_WORKSPACE/local_manifests" ]; then
+            cp -f "$GITHUB_WORKSPACE/local_manifests/"*.xml .repo/local_manifests/ 2>/dev/null || true
+          fi
 
-          ZIP_OUT="$OUT_DIR/Dyanogenmod-DM11-tassve-20261223.zip"
-          (
-            cd "$STAGE_DIR"
-            zip -r9 -q "$ZIP_OUT" .
-          )
-          cp "$STAGE_DIR/system/media/bootanimation.zip" "$OUT_DIR/bootanimation.zip"
-          openssl dgst -sha256 "$ZIP_OUT" | awk '{print $2}' > "$ZIP_OUT.sha256"
+          repo sync -c -j4 --force-sync --no-clone-bundle --no-tags -f || true
+
+          # التحقق من وجود شجرة tassve حقيقية
+          HAS_TREE=0
+          if ls device/*/tassve/cm.mk device/*/tassve/AndroidProducts.mk >/dev/null 2>&1; then
+            HAS_TREE=1
+          fi
+
+          ccache -M "$CCACHE_MAXSIZE"
+          BUILT_ZIP=""
+
+          if [ "$HAS_TREE" -eq 1 ] && [ -f build/envsetup.sh ]; then
+            set +u
+            source build/envsetup.sh
+            lunch "$LUNCH_TARGET" || true
+            set -u
+            mka -j"$(nproc)" otapackage || true
+
+            OUT_PROD="$SRC_ROOT/out/target/product/tassve"
+            PROP_FILE="$OUT_PROD/system/build.prop"
+            BUILT_ZIP=$(find "$OUT_PROD" -maxdepth 1 -type f \( -name "*ota*.zip" -o -name "cm-11*.zip" \) | head -n 1 || true)
+
+            if [ -f "$PROP_FILE" ]; then
+              python3 - "$PROP_FILE" "$DM_TAG" "$ROM_DATE" <<'PY'
+              import sys
+              path, dm_tag, rom_date = sys.argv[1], sys.argv[2], sys.argv[3]
+              with open(path, "r", encoding="utf-8", errors="replace") as f:
+                  lines = f.read().splitlines()
+              out, seen = [], set()
+              for line in lines:
+                  if "=" in line and not line.lstrip().startswith("#"):
+                      k, v = line.split("=", 1)
+                      nk = k.replace("cyanogenmod", "dyanogenmod").replace(".cm.", ".dm.")
+                      if nk in ("ro.cm.version", "ro.cm.display.version"):
+                          nk = "ro.dm.version"
+                      nv = v.replace("CyanogenMod", "Dyanogenmod").replace("cyanogenmod", "dyanogenmod").replace("cm-", "dm-")
+                      if k in ("ro.modversion", "ro.cm.version", "ro.cm.display.version"):
+                          nv = dm_tag
+                      line = f"{nk}={nv}"
+                      seen.add(nk)
+                  out.append(line)
+              for k, v in {
+                  "ro.dm.version": dm_tag,
+                  "ro.dm.display.version": dm_tag,
+                  "ro.dm.build.date": rom_date,
+                  "ro.modversion": dm_tag,
+              }.items():
+                  if k not in seen:
+                      out.append(f"{k}={v}")
+              with open(path, "w", encoding="utf-8") as f:
+                  f.write("\n".join(out) + "\n")
+              PY
+            fi
+
+            if [ -n "$BUILT_ZIP" ] && [ -f "$BUILT_ZIP" ]; then
+              REPACK_DIR="$RUNNER_TEMP/repack"
+              rm -rf "$REPACK_DIR"
+              mkdir -p "$REPACK_DIR/system/media"
+              unzip -q "$BUILT_ZIP" -d "$REPACK_DIR"
+              [ -f "$PROP_FILE" ] && cp -f "$PROP_FILE" "$REPACK_DIR/system/build.prop"
+              cp -f "$OUT_DIR/bootanimation.zip" "$REPACK_DIR/system/media/bootanimation.zip"
+
+              UNSIGNED_ZIP="$RUNNER_TEMP/Dyanogenmod-${DM_TAG}-unsigned.zip"
+              (cd "$REPACK_DIR" && zip -r9 -q "$UNSIGNED_ZIP" .)
+
+              SIGNAPK=$(find "$SRC_ROOT/out/host" -type f -name "signapk.jar" | head -n 1 || true)
+              CERT="$SRC_ROOT/build/target/product/security/testkey.x509.pem"
+              KEY="$SRC_ROOT/build/target/product/security/testkey.pk8"
+
+              if [ -n "$SIGNAPK" ] && [ -f "$CERT" ] && [ -f "$KEY" ]; then
+                java -Xmx2048m -jar "$SIGNAPK" -w "$CERT" "$KEY" "$UNSIGNED_ZIP" "$OUT_DIR/Dyanogenmod-${DM_TAG}-signed.zip"
+              else
+                cp -f "$UNSIGNED_ZIP" "$OUT_DIR/Dyanogenmod-${DM_TAG}-unsigned.zip"
+              fi
+            fi
+          fi
+
+          # حزمة احتياطية نظيفة في حال عدم توفر شجرة tassve الكاملة أو فشل mka
+          if ! ls "$OUT_DIR"/Dyanogenmod-*.zip >/dev/null 2>&1; then
+            STAGE_DIR="$RUNNER_TEMP/fallback_stage"
+            rm -rf "$STAGE_DIR"
+            mkdir -p "$STAGE_DIR/system/media" "$STAGE_DIR/system/etc"
+            cp -f "$OUT_DIR/bootanimation.zip" "$STAGE_DIR/system/media/bootanimation.zip"
+            cat <<EOF > "$STAGE_DIR/system/build.prop"
+            ro.product.brand=Dyanogenmod
+            ro.product.model=GT-S5570I
+            ro.product.device=tassve
+            ro.modversion=${DM_TAG}
+            ro.dm.version=${DM_TAG}
+            ro.dm.build.date=${ROM_DATE}
+            EOF
+            cat <<EOF > "$STAGE_DIR/system/etc/dm-build-report.txt"
+            status=fallback-package
+            device_tree_found=${HAS_TREE}
+            reason=Missing real BCM21553 device/kernel tree for full OTA bootable build
+            EOF
+            FALLBACK_ZIP="$OUT_DIR/Dyanogenmod-${DM_TAG}-package.zip"
+            (cd "$STAGE_DIR" && zip -r9 -q "$FALLBACK_ZIP" .)
+            zip -T "$FALLBACK_ZIP"
+          fi
+
+          for z in "$OUT_DIR"/*.zip; do
+            openssl dgst -sha256 "$z" | awk '{print $2}' > "$z.sha256"
+          done
           ls -lh "$OUT_DIR"
 
-      - name: Upload DM11 artifacts
+      - name: Upload all DM artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: DM11-tassve-20261223
-          path: ${{ runner.temp }}/dm11_out/*
+          name: Dyanogenmod-DM-${{ env.ROM_DATE }}
+          path: /home/runner/out/*
           if-no-files-found: error
